@@ -166,6 +166,10 @@ func SyncDomainIndexes(ctx context.Context, session *mongo.Database) { // NOSONA
 		derp.Report(err)
 	}
 
+	if err := sync.PrivilegePeriod(ctx, session); err != nil {
+		derp.Report(err)
+	}
+
 	if err := sync.Product(ctx, session); err != nil {
 		derp.Report(err)
 	}

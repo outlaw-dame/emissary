@@ -910,7 +910,15 @@ func (w Common) defaultAllowed() exp.Expression {
 	// Get the access list for this user
 	permissionService := w._factory.Permission()
 	if permissions := permissionService.Permissions(&authorization, identity); permissions.NotZero() {
-		result = result.AndIn("defaultAllow", permissions)
+
+		var allowed exp.Expression = exp.In("defaultAllow", permissions)
+
+		// A former subscriber also sees what was published while they were paying ("yours to keep")
+		if kept := permissionService.KeptCriteria(w._session, identity); len(kept) > 0 {
+			allowed = exp.Or(append([]exp.Expression{allowed}, kept...)...)
+		}
+
+		result = result.And(allowed)
 	}
 
 	// Done.
