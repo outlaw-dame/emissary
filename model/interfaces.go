@@ -76,3 +76,13 @@ type JSONLDGetter interface {
 type WebhookDataGetter interface {
 	GetWebhookData() mapof.Any
 }
+
+// Keepable is an AccessLister whose paid access can outlive a subscription ("yours to keep").
+// A reader who held a purchased Privilege granting the object's role when it was published keeps
+// that access after the purchase ends (see PrivilegePeriod).
+type Keepable interface {
+
+	// KeepDate returns the moment (Unix epoch, SECONDS) that decides what a former subscriber
+	// keeps, or 0 when nothing about the object can be kept
+	KeepDate() int64
+}

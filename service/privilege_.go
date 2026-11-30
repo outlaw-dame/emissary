@@ -2,8 +2,10 @@ package service
 
 import (
 	"iter"
+	"time"
 
 	"github.com/EmissarySocial/emissary/model"
+	"github.com/EmissarySocial/emissary/queries"
 	"github.com/benpate/data"
 	"github.com/benpate/data/option"
 	"github.com/benpate/derp"
@@ -126,6 +128,11 @@ func (service *Privilege) Save(session data.Session, privilege *model.Privilege,
 		return derp.Wrap(err, location, "Saving Privilege", privilege, note)
 	}
 
+	// Record when this purchase was active, so a former subscriber keeps what was published meanwhile
+	if err := service.openPeriod(session, privilege); err != nil {
+		return derp.Wrap(err, location, "Opening privilege period", privilege.PrivilegeID)
+	}
+
 	// Recalculate the privileges for the identityID
 	if err := service.identityService.RefreshPrivileges(session, privilege.IdentityID); err != nil {
 
@@ -154,6 +161,11 @@ func (service *Privilege) Delete(session data.Session, privilege *model.Privileg
 	// Delete this Privilege
 	if err := service.collection(session).Delete(privilege, note); err != nil {
 		return derp.Wrap(err, location, "Deleting Privilege", privilege, note)
+	}
+
+	// Close this purchase's period. What was published while it was open stays the subscriber's.
+	if err := service.closePeriod(session, privilege); err != nil {
+		return derp.Wrap(err, location, "Closing privilege period", privilege.PrivilegeID)
 	}
 
 	// Recalculate the privileges for the identityID
@@ -474,6 +486,76 @@ func (service *Privilege) DeleteByCircle(session data.Session, circleID primitiv
 /******************************************
  * Helper Methods
  ******************************************/
+
+// openPeriod opens (or refreshes) the PrivilegePeriod of a purchased Privilege. Privileges that
+// were not purchased, such as a Circle membership granted by hand, record no period: only paid
+// content is "yours to keep".
+func (service *Privilege) openPeriod(session data.Session, privilege *model.Privilege) error {
+
+	if !privilege.IsPurchase() || privilege.IsDeleted() {
+		return nil
+	}
+
+	return queries.OpenPrivilegePeriod(session.Context(), session, privilege, privilege.CreateDate)
+}
+
+// closePeriod ends the PrivilegePeriod of a purchased Privilege at the moment it was deleted
+func (service *Privilege) closePeriod(session data.Session, privilege *model.Privilege) error {
+
+	if !privilege.IsPurchase() {
+		return nil
+	}
+
+	endDate := privilege.DeleteDate
+
+	// RULE: A Privilege deleted without a delete date still ends now, never "never"
+	if endDate <= 0 {
+		endDate = time.Now().UnixMilli()
+	}
+
+	return queries.ClosePrivilegePeriod(session.Context(), session, privilege.PrivilegeID, endDate)
+}
+
+// KeepsAccess returns TRUE if the Identity held a purchased Privilege granting any of the provided
+// Circle or Product IDs at the moment `publishDate` (Unix epoch, SECONDS) — that is, if something
+// published then is "yours to keep" although the purchase has since ended.
+func (service *Privilege) KeepsAccess(session data.Session, identity *model.Identity, publishDate int64, privilegeIDs ...primitive.ObjectID) (bool, error) {
+
+	const location = "service.Privilege.KeepsAccess"
+
+	if identity == nil || len(privilegeIDs) == 0 {
+		return false, nil
+	}
+
+	periods, err := queries.QueryEndedPrivilegePeriods(session.Context(), session, identity)
+
+	if err != nil {
+		return false, derp.Wrap(err, location, "Loading ended privilege periods", identity.IdentityID)
+	}
+
+	for _, period := range periods {
+		if period.Grant(privilegeIDs...) && period.Covers(publishDate) {
+			return true, nil
+		}
+	}
+
+	return false, nil
+}
+
+// EndedPeriods returns every PrivilegePeriod that has ended for the Identity, for building
+// "yours to keep" query criteria
+func (service *Privilege) EndedPeriods(session data.Session, identity *model.Identity) ([]model.PrivilegePeriod, error) {
+
+	const location = "service.Privilege.EndedPeriods"
+
+	result, err := queries.QueryEndedPrivilegePeriods(session.Context(), session, identity)
+
+	if err != nil {
+		return nil, derp.Wrap(err, location, "Loading ended privilege periods")
+	}
+
+	return result, nil
+}
 
 // maybeCreateIdentity guarantees that the provided Privilege is connected to a valid Identity.
 // If the IdentityID field is zero, then a matching Identity is located or created.

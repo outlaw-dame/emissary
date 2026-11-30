@@ -1,12 +1,15 @@
 package service
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/http"
+	"slices"
 
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/benpate/data"
 	"github.com/benpate/derp"
+	"github.com/benpate/exp"
 	"github.com/benpate/hannibal/sigs"
 )
 
@@ -249,7 +252,98 @@ func (service *Permission) hasPrivilege(session data.Session, authorization *mod
 	}
 
 	// Return TRUE if the identity includes one or more of the required privileges
-	return identity.HasPrivilege(requiredPrivileges...), nil
+	if identity.HasPrivilege(requiredPrivileges...) {
+		return true, nil
+	}
+
+	// Otherwise, a purchase that has ended still grants what was published while it was active
+	keepable, isKeepable := accessLister.(model.Keepable)
+
+	if !isKeepable {
+		return false, nil
+	}
+
+	keepDate := keepable.KeepDate()
+
+	if keepDate <= 0 {
+		return false, nil
+	}
+
+	kept, err := service.privilegeService.KeepsAccess(session, &identity, keepDate, requiredPrivileges...)
+
+	if err != nil {
+		return false, derp.Wrap(err, location, "Checking kept access", identity.IdentityID)
+	}
+
+	return kept, nil
+}
+
+// keptCriteriaLimit bounds how many ended periods one query names. A reader with more than this
+// many lapsed purchases still keeps everything when opening a post (hasPrivilege reads every
+// period); only lists stop at the newest periods.
+const keptCriteriaLimit = 100
+
+// KeptCriteria returns the query clauses that let lists include what the Identity keeps from
+// purchases that have ended: one clause per ended period, matching Streams shared with what the
+// period granted and published while it was active.  It returns an empty slice when there is
+// nothing to keep.  It mirrors PrivilegePeriod.Covers, which hasPrivilege applies to one Stream.
+func (service *Permission) KeptCriteria(session data.Session, identity *model.Identity) []exp.Expression {
+
+	const location = "service.Permission.KeptCriteria"
+
+	result := make([]exp.Expression, 0)
+
+	if identity == nil {
+		return result
+	}
+
+	periods, err := service.privilegeService.EndedPeriods(session, identity)
+
+	if err != nil {
+		derp.Report(derp.Wrap(err, location, "Loading ended privilege periods", identity.IdentityID))
+		return result
+	}
+
+	// Newest periods first, so a long history keeps its most recent purchases in lists
+	slices.SortFunc(periods, func(a, b model.PrivilegePeriod) int {
+		return cmp.Compare(b.EndDate, a.EndDate)
+	})
+
+	for _, period := range periods {
+
+		if len(result) >= keptCriteriaLimit {
+			break
+		}
+
+		if period.Grants.IsEmpty() || period.EndDate <= 0 {
+			continue
+		}
+
+		// Stream.PublishDate is in seconds and periods are in milliseconds. Rounding both bounds
+		// up keeps the same answer as Covers: start inclusive, end exclusive.
+		from := ceilSeconds(period.StartDate)
+		until := ceilSeconds(period.EndDate)
+
+		if from >= until {
+			continue
+		}
+
+		result = append(result, exp.In("defaultAllow", period.Grants).
+			AndGreaterOrEqual("publishDate", from).
+			AndLessThan("publishDate", until))
+	}
+
+	return result
+}
+
+// ceilSeconds converts Unix milliseconds to seconds, rounding up
+func ceilSeconds(millis int64) int64 {
+
+	if millis <= 0 {
+		return 0
+	}
+
+	return (millis + 999) / 1000
 }
 
 // UserInGroup returns TRUE if the user is a member of the specified group
