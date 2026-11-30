@@ -12,7 +12,7 @@ func StreamToGorillaFeed(stream model.Stream) *feeds.Item {
 	result := &feeds.Item{
 		Title:       stream.Label,
 		Description: stream.Summary,
-		Content:     stream.Content.HTML,
+		Content:     stream.PublishedContentHTML(),
 		Link: &feeds.Link{
 			Href: stream.URL,
 		},

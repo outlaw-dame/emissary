@@ -97,7 +97,7 @@ func TestDeliver_StripsBlindRecipients(t *testing.T) {
 	}
 
 	permissions := model.Permissions{model.MagicGroupIDAnonymous}
-	err := outboxService.Deliver(session, model.FollowerTypeUser, userID, activity, permissions, nil, false)
+	err := outboxService.Deliver(session, model.FollowerTypeUser, userID, activity, permissions, nil, false, PaywallDelivery{})
 	require.Nil(t, err)
 
 	// Exactly one delivery reaches the follower, and it carries no blind-recipient lists
@@ -197,7 +197,7 @@ func TestDeliver_UnserializableActivity(t *testing.T) {
 	}
 
 	permissions := model.Permissions{model.MagicGroupIDAnonymous}
-	err := outboxService.Deliver(session, model.FollowerTypeUser, primitive.NewObjectID(), activity, permissions, nil, false)
+	err := outboxService.Deliver(session, model.FollowerTypeUser, primitive.NewObjectID(), activity, permissions, nil, false, PaywallDelivery{})
 	require.Error(t, err)
 	require.True(t, derp.IsClientError(err))
 	require.Empty(t, spool.Drain())

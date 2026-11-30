@@ -52,7 +52,20 @@ func OutboxPublish(factory *service.Factory, session data.Session, args mapof.An
 
 	// Fan out. Per-recipient failures are logged inside Deliver and do not fail the task; the
 	// actual deliveries are independently retryable OutboxSendToSingleRecipient sub-tasks.
-	if err := factory.Outbox().Deliver(session, actorType, actorID, activity, permissions, recipients, hasRecipients); err != nil {
+	// The paywalled Stream whose whole body goes to the email Followers who may read it (if any)
+	paywall := service.PaywallDelivery{}
+
+	if streamID, err := primitive.ObjectIDFromHex(args.GetString("paywallStreamId")); err == nil {
+		paywall.StreamID = streamID
+
+		for _, permissionHex := range convert.SliceOfString(args.GetAny("paywallPermissions")) {
+			if permissionID, err := primitive.ObjectIDFromHex(permissionHex); err == nil {
+				paywall.Permissions = append(paywall.Permissions, permissionID)
+			}
+		}
+	}
+
+	if err := factory.Outbox().Deliver(session, actorType, actorID, activity, permissions, recipients, hasRecipients, paywall); err != nil {
 
 		// A client error, such as an activity that cannot be serialized, fails the same way on every retry
 		if derp.IsClientError(err) {

@@ -70,8 +70,9 @@ func (service *Stream) JSONLD(session data.Session, stream *model.Stream) mapof.
 		result[vocab.PropertySummary] = stream.Summary
 	} */
 
-	if stream.Content.HTML != "" {
-		result[vocab.PropertyContent] = stream.Content.HTML
+	// The preview, and for a paywalled Stream a link to the rest: never the restricted body
+	if published := stream.PublishedContentHTML(); published != "" {
+		result[vocab.PropertyContent] = published
 	}
 
 	if stream.Context != "" {

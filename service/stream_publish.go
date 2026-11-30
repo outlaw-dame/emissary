@@ -165,7 +165,7 @@ func (service *Stream) publish_outbox_user(session data.Session, user *model.Use
 
 	document := streams.NewDocument(activity)
 
-	if err := service.outboxService.Publish(session, model.FollowerTypeUser, user.UserID, document, stream.DefaultAllow); err != nil {
+	if err := service.outboxService.Publish(session, model.FollowerTypeUser, user.UserID, document, stream.DefaultAllow, service.paywallOptions(stream)...); err != nil {
 		return derp.Wrap(err, location, "Publishing activity to user's outbox", activity)
 	}
 
@@ -239,4 +239,53 @@ func (service *Stream) inReplyToAuthorURL(stream *model.Stream) string {
 	}
 
 	return parent.AttributedTo().ID()
+}
+
+// paywallOptions sends a paywalled Stream's whole body to the email Followers who may read it.  A
+// Stream with no restricted body, or whose Template names no paywallAction, publishes its preview to
+// everyone, exactly as before.
+func (service *Stream) paywallOptions(stream *model.Stream) []PublishOption {
+
+	permissions := service.PaywallPermissions(stream)
+
+	if len(permissions) == 0 {
+		return nil
+	}
+
+	return []PublishOption{WithPaywall(stream.StreamID, permissions)}
+}
+
+// PaywallPermissions returns the Groups and Privileges (Circles and Products) that may read the
+// Stream's body below its paywall: those granted the roles of its Template's paywallAction in the
+// Stream's current state.  It returns nothing when there is no restricted body, no paywallAction, or
+// no such action, so a misconfigured Template sends the restricted body to nobody.
+func (service *Stream) PaywallPermissions(stream *model.Stream) model.Permissions {
+
+	const location = "service.Stream.PaywallPermissions"
+
+	if stream == nil || !stream.HasRestrictedContent() {
+		return nil
+	}
+
+	template, err := service.templateService.Load(stream.TemplateID)
+
+	if err != nil {
+		derp.Report(derp.Wrap(err, location, "Loading Template", stream.TemplateID))
+		return nil
+	}
+
+	action, exists := template.Actions[template.PaywallAction]
+
+	if template.PaywallAction == "" || !exists {
+		return nil
+	}
+
+	roles := action.AllowedRoles(stream.StateID)
+
+	if len(roles) == 0 {
+		return nil
+	}
+
+	result := append(stream.RolesToGroupIDs(roles...), stream.RolesToPrivilegeIDs(roles...)...)
+	return result.Compact()
 }

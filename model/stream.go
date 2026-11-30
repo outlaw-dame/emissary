@@ -2,9 +2,11 @@ package model
 
 import (
 	"fmt"
+	"html"
 	"math"
 	"net/url"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/EmissarySocial/emissary/tools/datetime"
@@ -136,7 +138,25 @@ func (stream Stream) SummaryOrContent() string {
 		return stream.Summary
 	}
 
-	return stream.Content.HTML
+	return stream.PublishedContentHTML()
+}
+
+// HasRestrictedContent returns TRUE if this Stream has a body below its paywall
+func (stream Stream) HasRestrictedContent() bool {
+	return strings.TrimSpace(stream.ContentRestricted.HTML) != ""
+}
+
+// PublishedContentHTML is the body every public channel carries: ActivityPub, the Mastodon API,
+// feeds, and oEmbed.  It is Content.HTML, and for a paywalled Stream a link to the rest of it,
+// which readers who may see the restricted body follow to the page.  It never holds the
+// restricted body.
+func (stream Stream) PublishedContentHTML() string {
+
+	if !stream.HasRestrictedContent() || stream.URL == "" {
+		return stream.Content.HTML
+	}
+
+	return stream.Content.HTML + `<p><a href="` + html.EscapeString(stream.URL) + `">Continue reading &rarr;</a></p>`
 }
 
 // WidgetsByLocation returns every Widget that this Stream places in the named location
@@ -516,7 +536,7 @@ func (stream Stream) Toot(host string) object.Status {
 		URI:         stream.ActivityPubURL(),
 		CreatedAt:   MastodonDate(time.Unix(stream.PublishDate, 0)),
 		Account:     stream.AttributedTo.Toot(host),
-		Content:     stream.Content.HTML,
+		Content:     stream.PublishedContentHTML(),
 		Visibility:  "public",
 		SpoilerText: stream.Label,
 		Sensitive:   stream.Label != "",

@@ -263,7 +263,9 @@ func (service *DomainEmail) SendFollowerConfirmation(actor model.PersonLink, fol
 }
 
 // SendFollowerActivity emails an activity to a Follower who subscribed by email
-func (service *DomainEmail) SendFollowerActivity(follower *model.Follower, activity mapof.Any) error {
+// fullBody, when not empty, is a paywalled Stream's whole body for a Follower who may read it, and
+// replaces the preview the activity carries.
+func (service *DomainEmail) SendFollowerActivity(follower *model.Follower, activity mapof.Any, fullBody string) error {
 
 	const location = "service.DomainEmail.SendFollowerActivity"
 
@@ -286,6 +288,9 @@ func (service *DomainEmail) SendFollowerActivity(follower *model.Follower, activ
 
 			// Activity info available to the template
 			"Activity": activity,
+
+			// A paywalled Stream's whole body, for a subscriber; empty for everyone else
+			"FullBody": fullBody,
 
 			// Unsubscribe links available to the template (D18: two forms, two consumers)
 			"Unsubscribe":             follower.UnsubscribeLink(readOnlyDomain.Host()),
