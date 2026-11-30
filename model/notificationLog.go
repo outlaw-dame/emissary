@@ -20,3 +20,11 @@ type NotificationLogEntry struct {
 	Type           string             `bson:"type"`           // The Notification's Type (REPLY, LIKE, FOLLOW ...)
 	CreateDate     int64              `bson:"createDate"`     // Unix milliseconds when the entry was appended
 }
+
+// NotificationLogPage is what a reader at one offset needs from a NotificationLog. It is computed by a
+// projection (queries.LoadNotificationLogAfter) and never stored.
+type NotificationLogPage struct {
+	Sequence int64                  `bson:"seq"`      // The number given to the newest entry (0 = nothing ever appended)
+	Earliest int64                  `bson:"earliest"` // The number of the oldest retained entry (0 = the log is empty)
+	Entries  []NotificationLogEntry `bson:"entries"`  // Entries numbered above the reader's offset, oldest first, at most the page's limit
+}

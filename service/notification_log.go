@@ -26,6 +26,21 @@ func (service *Notification) AppendLog(ctx context.Context, session data.Session
 	return sequence, nil
 }
 
+// LoadLogAfter returns the page of the User's NotificationLog that a reader at `after` needs: the counters,
+// and at most `limit` entries numbered above `after`. A User who never had a notification gets an empty page.
+func (service *Notification) LoadLogAfter(ctx context.Context, session data.Session, userID primitive.ObjectID, after int64, limit int) (model.NotificationLogPage, error) {
+
+	const location = "service.Notification.LoadLogAfter"
+
+	result, err := queries.LoadNotificationLogAfter(ctx, session, userID, after, limit)
+
+	if err != nil {
+		return model.NotificationLogPage{}, derp.Wrap(err, location, "Loading notification log page", userID)
+	}
+
+	return result, nil
+}
+
 // LoadLog returns the User's NotificationLog. A User who never had a notification gets an empty log.
 func (service *Notification) LoadLog(ctx context.Context, session data.Session, userID primitive.ObjectID) (model.NotificationLog, error) {
 

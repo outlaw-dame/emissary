@@ -74,8 +74,11 @@ func (watcher changeWatcher) run(ctx context.Context, server data.Server) {
 			return
 		}
 
-		// RULE: A standalone server can never open a change stream, so stop trying
+		// RULE: A standalone server can never open a change stream, so stop trying.  Say so once, because
+		// nothing else will: live updates that depend on this watcher (on any server) are slower or absent,
+		// e.g. the durable notification stream falls back to its 10-second re-read.
 		if isNotReplicaSet(err) {
+			log.Warn().Str("loc", location).Str("collection", watcher.collection).Msg("MongoDB is not a replica set, so this change stream cannot run. Live updates that depend on it will be delayed or missing.")
 			return
 		}
 

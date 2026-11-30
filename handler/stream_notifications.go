@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"sync"
 
@@ -50,34 +51,43 @@ type notificationLogMessage struct {
 	CreateDate     int64  `json:"createDate"`
 }
 
-// Read implements durablestream.Log
+// Read implements durablestream.Log. MongoDB returns only the entries numbered above `after`, so a live
+// reader that re-reads on every wake-up and every poll interval moves a page, not the whole retained log.
 func (reader notificationLogReader) Read(ctx context.Context, after uint64, limit int) (durablestream.Batch, error) {
 
 	const location = "handler.notificationLogReader.Read"
 
-	notificationLog, err := reader.service.LoadLog(ctx, reader.session, reader.userID)
+	// RULE: No sequence exceeds MaxInt64, so a larger offset is past the tail whatever it is
+	afterSequence := int64(math.MaxInt64)
+
+	if after < math.MaxInt64 {
+		afterSequence = int64(after)
+	}
+
+	page, err := reader.service.LoadLogAfter(ctx, reader.session, reader.userID, afterSequence, limit)
 
 	if err != nil {
 		return durablestream.Batch{}, derp.Wrap(err, location, "Loading notification log", reader.userID)
 	}
 
-	return notificationLogBatch(notificationLog, after, limit), nil
+	return notificationLogBatch(page, after, limit), nil
 }
 
-// notificationLogBatch turns a loaded log into the batch a reader at `after` should receive
-func notificationLogBatch(notificationLog model.NotificationLog, after uint64, limit int) durablestream.Batch {
+// notificationLogBatch turns a loaded page into the batch a reader at `after` should receive. The page is
+// already filtered in the database; this filters again so the batch is right for any page it is given.
+func notificationLogBatch(page model.NotificationLogPage, after uint64, limit int) durablestream.Batch {
 
 	result := durablestream.Batch{}
 
-	if notificationLog.Sequence > 0 {
-		result.Tail = uint64(notificationLog.Sequence)
+	if page.Sequence > 0 {
+		result.Tail = uint64(page.Sequence)
 	}
 
-	if len(notificationLog.Entries) > 0 && notificationLog.Entries[0].Sequence > 0 {
-		result.Earliest = uint64(notificationLog.Entries[0].Sequence)
+	if page.Earliest > 0 {
+		result.Earliest = uint64(page.Earliest)
 	}
 
-	for _, entry := range notificationLog.Entries {
+	for _, entry := range page.Entries {
 
 		if len(result.Messages) >= limit {
 			break

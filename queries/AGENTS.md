@@ -48,7 +48,15 @@ Service `Rule.Save` keys ACTOR rules by the resolved canonical actor URL, but [u
 
 ## A NotificationLog is one document per User, and that is what orders it
 
-[notificationLog.go](notificationLog.go) keeps each User's counter and newest 200 entries in a single document. An append reads the counter and writes `seq+1` with a filter on the old `seq` (compare-and-set), retrying when another server won. A counter in one document and entries in another would let a reader see entry 6 before a slower writer stored entry 5, and skip 5 for good; in one document a reader sees 1..N or nothing new. `TestNotificationLog_ConcurrentAppendsHaveNoGapsOrDuplicates` races eight writers on the local replica set. The append uses plain operators, never an update pipeline (see the broadcasting `$set` below).
+[notificationLog.go](notificationLog.go) keeps each User's counter and newest 200 entries in a single document. An append is ONE atomic update: a two-stage update pipeline that increments `seq` and pushes the entry numbered with the new value, then slices to the newest 200. A counter in one document and entries in another would let a reader see entry 6 before a slower writer stored entry 5, and skip 5 for good; in one document a reader sees 1..N or nothing new. `TestNotificationLog_ConcurrentAppendsHaveNoGapsOrDuplicates` races sixteen writers on the local replica set.
+
+**It used to be a read-then-compare-and-set with eight retries, and that lost entries.** On a real replica set, eight concurrent writers exhausted the retries and the losing append was dropped (2026-11-30). Do not go back to an optimistic retry loop for a hot per-User document.
+
+**The pipeline is safe from the broadcasting `$set` below** because `seq` is a scalar and `entries` is rebuilt with `$concatArrays`, which treats the stored array as one array. Every value from Go goes through `$literal`, so a string beginning with `$` is stored as text, not read as a field path (`TestNotificationLog_StoresDollarStringsLiterally`).
+
+**Readers get a page, never the whole log.** `LoadNotificationLogAfter` filters and slices the entries in a find projection (aggregation expressions there need MongoDB 4.4+), and computes the oldest retained sequence as `earliest`. Every open stream re-reads on each wake-up and every 10 seconds, so loading all 200 entries each time is what this avoids.
+
+**Without a replica set, the log still works but wakes slowly.** `WatchNotificationLog` needs a change stream; on a standalone MongoDB the watcher logs one warning and stops, and readers see new entries only on the stream's 10-second re-read.
 
 ## Nothing purges SearchResults by age
 

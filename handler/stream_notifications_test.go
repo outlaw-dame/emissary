@@ -14,8 +14,9 @@ func TestNotificationLogBatch(t *testing.T) {
 
 	first, second, third := primitive.NewObjectID(), primitive.NewObjectID(), primitive.NewObjectID()
 
-	log := model.NotificationLog{
+	log := model.NotificationLogPage{
 		Sequence: 7,
+		Earliest: 5,
 		Entries: []model.NotificationLogEntry{
 			{Sequence: 5, NotificationID: first, Type: "LIKE", CreateDate: 1},
 			{Sequence: 6, NotificationID: second, Type: "REPLY", CreateDate: 2},
@@ -53,7 +54,7 @@ func TestNotificationLogBatch(t *testing.T) {
 	})
 
 	t.Run("EmptyLog", func(t *testing.T) {
-		batch := notificationLogBatch(model.NotificationLog{}, 0, 100)
+		batch := notificationLogBatch(model.NotificationLogPage{}, 0, 100)
 		require.Empty(t, batch.Messages)
 		require.Zero(t, batch.Tail)
 		require.Zero(t, batch.Earliest)

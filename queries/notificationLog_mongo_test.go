@@ -53,8 +53,9 @@ func TestNotificationLog_ConcurrentAppendsHaveNoGapsOrDuplicates(t *testing.T) {
 	database := newWatchTestDatabase(t)
 	userID := primitive.NewObjectID()
 
-	const writers = 8
-	const perWriter = 5
+	// Sixteen writers is twice what exhausted the old compare-and-set's retries on a real replica set
+	const writers = 16
+	const perWriter = 10
 
 	var waitGroup sync.WaitGroup
 	errs := make(chan error, writers*perWriter)
@@ -177,4 +178,74 @@ func TestDocumentKey(t *testing.T) {
 
 	_, ok = documentKey(bson.Raw{})
 	require.False(t, ok)
+}
+
+// TestNotificationLog_PageAfter pins the page a reader at an offset receives: only newer entries, capped
+// at the limit, with the counter and the oldest retained sequence alongside
+func TestNotificationLog_PageAfter(t *testing.T) {
+
+	session := mongodb.NewSession(newWatchTestDatabase(t))
+	ctx := context.Background()
+	userID := primitive.NewObjectID()
+
+	// A User with no log reads as an empty page
+	empty, err := LoadNotificationLogAfter(ctx, session, userID, 0, 10)
+	require.NoError(t, err)
+	require.Equal(t, model.NotificationLogPage{}, empty)
+
+	total := NotificationLogRetain + 5
+
+	for count := 0; count < total; count++ {
+		_, err := AppendNotificationLog(ctx, session, userID, model.NotificationLogEntry{NotificationID: primitive.NewObjectID(), Type: "LIKE"})
+		require.NoError(t, err)
+	}
+
+	t.Run("NewerEntriesOnly", func(t *testing.T) {
+		page, err := LoadNotificationLogAfter(ctx, session, userID, int64(total-3), 100)
+		require.NoError(t, err)
+		require.Equal(t, int64(total), page.Sequence)
+		require.Equal(t, int64(6), page.Earliest, "the oldest five fell off")
+		require.Len(t, page.Entries, 3)
+		require.Equal(t, int64(total-2), page.Entries[0].Sequence)
+		require.Equal(t, "LIKE", page.Entries[0].Type)
+	})
+
+	t.Run("Limit", func(t *testing.T) {
+		page, err := LoadNotificationLogAfter(ctx, session, userID, 0, 4)
+		require.NoError(t, err)
+		require.Len(t, page.Entries, 4)
+		require.Equal(t, int64(6), page.Entries[0].Sequence)
+	})
+
+	t.Run("CountersOnly", func(t *testing.T) {
+		page, err := LoadNotificationLogAfter(ctx, session, userID, 0, 0)
+		require.NoError(t, err)
+		require.Empty(t, page.Entries)
+		require.Equal(t, int64(total), page.Sequence)
+		require.Equal(t, int64(6), page.Earliest)
+	})
+
+	t.Run("AtTheTail", func(t *testing.T) {
+		page, err := LoadNotificationLogAfter(ctx, session, userID, int64(total), 100)
+		require.NoError(t, err)
+		require.Empty(t, page.Entries)
+		require.Equal(t, int64(total), page.Sequence)
+	})
+}
+
+// TestNotificationLog_StoresDollarStringsLiterally pins the $literal wrapping in the append pipeline: a value
+// that looks like a field path is stored as text, not evaluated against the document
+func TestNotificationLog_StoresDollarStringsLiterally(t *testing.T) {
+
+	session := mongodb.NewSession(newWatchTestDatabase(t))
+	ctx := context.Background()
+	userID := primitive.NewObjectID()
+
+	_, err := AppendNotificationLog(ctx, session, userID, model.NotificationLogEntry{NotificationID: primitive.NewObjectID(), Type: "$seq"})
+	require.NoError(t, err)
+
+	log, err := LoadNotificationLog(ctx, session, userID)
+	require.NoError(t, err)
+	require.Len(t, log.Entries, 1)
+	require.Equal(t, "$seq", log.Entries[0].Type)
 }
