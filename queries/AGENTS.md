@@ -53,7 +53,7 @@ Service `Rule.Save` keys ACTOR rules by the resolved canonical actor URL, but [u
 - **Only purchases record periods** (`RemotePurchaseID != ""`). A Circle membership granted by hand keeps nothing once removed.
 - **Dates are milliseconds, `Stream.PublishDate` is seconds.** `PrivilegePeriod.Covers` (one Stream, used by `Permission.hasPrivilege`) and `Permission.KeptCriteria` (lists, used by `build.Common.defaultAllowed`) round the same way: start inclusive, end exclusive. `TestKeptAccess_ListsAndSingleChecksAgree` holds the two together on a real database; change both or neither.
 - **Version38 backfilled existing purchases.** Lapsed purchases already recycled before it ran cannot be recovered.
-- **Not yet covered:** the Mastodon API's list criteria (`service/stream_mastodon.go`) carry no guest Identity, so a kept post opens there only through the per-item check.
+- **Not yet covered: the Mastodon API.** Its calls carry no guest Identity (`service/stream_mastodon.go`), so neither current nor kept paid access reaches it; it serves only what is shared with the caller's groups.
 
 ## Nothing purges SearchResults by age
 
