@@ -114,7 +114,7 @@ func joinEditorJSPaywall(preview string, restricted string) string {
 
 	marker, _ := json.Marshal(map[string]any{"type": ContentPaywallBlock, "data": map[string]any{}})
 
-	blocks := make([]json.RawMessage, 0, len(previewBlocks)+len(restrictedBlocks)+1)
+	blocks := make([]json.RawMessage, 0, len(previewBlocks))
 	blocks = append(blocks, previewBlocks...)
 	blocks = append(blocks, marker)
 	blocks = append(blocks, restrictedBlocks...)
@@ -155,7 +155,7 @@ func parseEditorJS(raw string) (editorJSDocument, []json.RawMessage, bool) {
 // withBlocks returns a copy of the document holding the provided blocks
 func withBlocks(document editorJSDocument, blocks []json.RawMessage) (string, bool) {
 
-	result := make(editorJSDocument, len(document)+1)
+	result := make(editorJSDocument, len(document))
 
 	for key, value := range document {
 		result[key] = value
