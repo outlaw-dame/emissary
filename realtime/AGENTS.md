@@ -37,3 +37,5 @@ Git-backed template folders are pinned at process start (`Filesystem.Watch` only
 ## The broker is per-process state
 
 Each domain factory owns one `Broker`, and it only knows about sockets attached to this process. Anything that must reach clients on another node cannot go through this package as it stands — which is also why the `PublishRealtimeMessage` task runs inline instead of through queue storage.
+
+**The durable notification stream is the exception, because it does not ride the broker's messages.** `/@me/streams/notifications` ([../handler/stream_notifications.go](../handler/stream_notifications.go)) reads each User's `NotificationLog` from MongoDB, so a reader on any server sees an entry written on any other, and a reader that missed entries asks for them by offset. The broker only wakes its readers: every server's `queries.WatchNotificationLog` sends `TopicNotificationLog` (13) when any server appends, and a lost wake-up costs at most the stream's 10-second re-read. Its `Event` is `notification-log`, never empty, because `/@me/sse` subscribes with `TopicAll` and an empty event would fire every `sse:message` trigger on that connection.

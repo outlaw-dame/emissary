@@ -10,6 +10,8 @@ Because the loop never ends on its own, whoever owns the context owns its lifeti
 
 ## The realtime watchers see inserts and replacements, never `$set`
 
+`WatchNotificationLog` is the exception: its appends are `$set`/`$push` updates, so it sets the watcher's `onKey`, which hands over each event's `documentKey` (every insert, update, replace, and delete carries one) instead of a document. The log's `_id` is the User's ID, which is all its wake-up needs.
+
 `WatchStreams`, `WatchUsers`, and `WatchImports` open without `UpdateLookup`, so an update written with `$set` carries no document and sends no browser nudge; only whole-document saves do. `WatchDomain` does use `UpdateLookup`, because the upgrade runner writes `databaseVersion` with `$set` and never touches the cached record, so the watcher is the only thing that brings the cache up to date. A stale cached version is harmless on its own, because every whole-document save starts from a `Domain.Load` of the stored record rather than from the cache (see [../service/AGENTS.md](../service/AGENTS.md)), but `UpgradeMongoDB` reads its starting version from the cache at boot, and a version that never arrived would re-run migrations after the next restart (see [BOOT-MIGRATIONS](../../emissary-specs/projects/BOOT-MIGRATIONS.md) §2).
 
 ## The Domain record's `_id` is the zero ObjectID
@@ -43,6 +45,10 @@ This package exists for Mongo-only features (aggregation pipelines, raw multi-do
 ## v027 keys ACTOR rules by the RAW trigger — both MatchKey shapes live on disk
 
 Service `Rule.Save` keys ACTOR rules by the resolved canonical actor URL, but [upgrades/v027.go](upgrades/v027.go) computes `model.RuleMatchKey(record.Type, record.Trigger)` from the raw stored trigger, because a migration cannot resolve handles over the network per-row. Both shapes persist, and point lookups probe both (`loadActorRule` in [../service/rule_blocks.go](../service/rule_blocks.go)). Do not write a migration that "fixes" raw-keyed rules by resolving them — that re-introduces network calls into a migration — and see [../model/AGENTS.md](../model/AGENTS.md) for the matching-engine side of this contract.
+
+## A NotificationLog is one document per User, and that is what orders it
+
+[notificationLog.go](notificationLog.go) keeps each User's counter and newest 200 entries in a single document. An append reads the counter and writes `seq+1` with a filter on the old `seq` (compare-and-set), retrying when another server won. A counter in one document and entries in another would let a reader see entry 6 before a slower writer stored entry 5, and skip 5 for good; in one document a reader sees 1..N or nothing new. `TestNotificationLog_ConcurrentAppendsHaveNoGapsOrDuplicates` races eight writers on the local replica set. The append uses plain operators, never an update pipeline (see the broadcasting `$set` below).
 
 ## Nothing purges SearchResults by age
 

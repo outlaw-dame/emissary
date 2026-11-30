@@ -615,6 +615,8 @@ func makeApplicationRoutes(factory *server.Factory, e *echo.Echo) {
 	e.GET("/@me/intent/continue", handler.WithAuthenticatedUser(factory, handler.GetIntent_Continue))
 	e.HEAD("/@me/intent/continue", handler.WithAuthenticatedUser(factory, handler.GetIntent_Continue))
 
+	e.GET("/@me/streams/notifications", handler.WithAuthenticatedUser(factory, handler.GetNotificationStream))
+	e.HEAD("/@me/streams/notifications", handler.WithAuthenticatedUser(factory, handler.GetNotificationStream))
 	e.GET("/@me/sse", handler.WithAuthenticatedUser(factory, handler.ServerSentEvent_Me))
 	e.HEAD("/@me/sse", handler.WithAuthenticatedUser(factory, handler.ServerSentEvent_Me))
 	e.GET("/@me/sse/updated", handler.WithAuthenticatedUser(factory, handler.ServerSentEvent_Me_Updated))

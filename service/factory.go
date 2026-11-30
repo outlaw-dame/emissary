@@ -331,6 +331,9 @@ func (factory *Factory) Refresh(newConfig config.Domain, attachmentOriginals afe
 		// Watch for updates to User records
 		go queries.WatchUsers(refreshContext, factory.server, factory.sseUpdateChannel)
 
+		// Wake durable notification streams when any server appends to a User's NotificationLog
+		go queries.WatchNotificationLog(refreshContext, factory.server, factory.sseUpdateChannel)
+
 		// Watch for updates to the Domain record, which may be saved by another server
 		go queries.WatchDomain(refreshContext, factory.server, factory.domainService.publish)
 
