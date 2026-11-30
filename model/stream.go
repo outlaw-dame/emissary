@@ -479,6 +479,17 @@ func (stream Stream) ActivityPubResponses(responseType string) string {
  * Publishing MetaData
  ******************************************/
 
+// KeepDate implements the Keepable interface: a published Stream is kept by everyone who was
+// paying for it when it was published. An unpublished Stream keeps nothing.
+func (stream Stream) KeepDate() int64 {
+
+	if !stream.IsPublished() {
+		return 0
+	}
+
+	return stream.PublishDate
+}
+
 // IsPublished returns TRUE if this Stream is currently published
 func (stream Stream) IsPublished() bool {
 

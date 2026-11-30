@@ -58,6 +58,17 @@ Service `Rule.Save` keys ACTOR rules by the resolved canonical actor URL, but [u
 
 **Without a replica set, the log still works but wakes slowly.** `WatchNotificationLog` needs a change stream; on a standalone MongoDB the watcher logs one warning and stops, and readers see new entries only on the stream's 10-second re-read.
 
+## A PrivilegePeriod outlives its Privilege, and is never recycled
+
+[privilegePeriod.go](privilegePeriod.go) records when each **purchased** Privilege was active, so a former subscriber keeps what was published while they were paying ("yours to keep"). Privileges are soft-deleted when a subscription lapses and `RecycleDomain` purges them 30 days later, so the history lives in its own `PrivilegePeriod` collection, which is deliberately **not** in `service.Factory.Collections()`. Adding it there would let the nightly recycle erase every reader's kept access a month after they cancel.
+
+- **One open period per Privilege.** `service.Privilege.Save` opens (or refreshes) it with an upsert, and a unique partial index on `privilegeId` where `endDate == 0` makes two servers saving at once produce one period; the loser's duplicate-key error retries as an update. `TestPrivilegePeriod_ConcurrentOpensMakeOnePeriod` races sixteen writers. `service.Privilege.Delete` closes it at the Privilege's `deleteDate`; resubscribing opens a new one.
+- **Grants only grow.** An open period `$addToSet`s the Privilege's Circle and Product IDs, so removing a Circle from a purchase (`DeleteByCircle`) never takes back what was already kept.
+- **Only purchases record periods** (`RemotePurchaseID != ""`). A Circle membership granted by hand keeps nothing once removed.
+- **Dates are milliseconds, `Stream.PublishDate` is seconds.** `PrivilegePeriod.Covers` (one Stream, used by `Permission.hasPrivilege`) and `Permission.KeptCriteria` (lists, used by `build.Common.defaultAllowed`) round the same way: start inclusive, end exclusive. `TestKeptAccess_ListsAndSingleChecksAgree` holds the two together on a real database; change both or neither.
+- **Version38 backfilled existing purchases.** Lapsed purchases already recycled before it ran cannot be recovered.
+- **Not yet covered: the Mastodon API.** Its calls carry no guest Identity (`service/stream_mastodon.go`), so neither current nor kept paid access reaches it; it serves only what is shared with the caller's groups.
+
 ## Nothing purges SearchResults by age
 
 There is no global time-based purge. The daily tasks are PurgeActivityStreamCache, PurgeErrors, PurgeDomeLog, Shuffle, RecycleDomain, PurgeImports, and PurgeNotifications; hourly is PollFollowing-Index; startup queues only the Stripe Connect repair ([BUG-179](../../emissary-specs/bugs/_done/BUG-179-Stripe-Connect-Webhook-Secret-Never-Stored.md)), which purges nothing. `queries.Recycle` only touches rows with `deleteDate > 0` older than 30 days, and SearchResults are **hard** deleted, so they never carry a deleteDate — and there is no TTL index on the collection. A SearchResult therefore lives forever unless something deletes it explicitly. Do not assume a retention window exists when reasoning about growth or about stale rows.
