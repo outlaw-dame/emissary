@@ -349,6 +349,36 @@ func (w Stream) ContentRaw() string {
 	return w._stream.Content.Raw
 }
 
+// ContentEditable returns this Stream's whole body in its source format, for an editor: the
+// preview, the paywall marker, and the restricted body, joined back into one document.  Without a
+// restricted body it is ContentSource.  Only an editing view may use it, because it carries the
+// restricted body to whoever can open the page.
+func (w Stream) ContentEditable() string {
+	return model.JoinPaywall(w._stream.Content.Format, w._stream.Content.Raw, w._stream.ContentRestricted.Raw)
+}
+
+// HasRestrictedContent returns TRUE if this Stream has a body below its paywall
+func (w Stream) HasRestrictedContent() bool {
+	return strings.TrimSpace(w._stream.ContentRestricted.HTML) != ""
+}
+
+// RestrictedContentHTML returns the body below the paywall, but only to a visitor who can run the
+// named action (the Template's role for reading paid content, such as "view-premium").  Everyone
+// else gets an empty string, so a page can never show the restricted body by mistake: the check
+// lives here, not in the template that calls it.
+func (w Stream) RestrictedContentHTML(actionID string) template.HTML {
+
+	if !w.HasRestrictedContent() {
+		return ""
+	}
+
+	if !w.UserCan(actionID) {
+		return ""
+	}
+
+	return template.HTML(w._stream.ContentRestricted.HTML) // #nosec G203 -- ContentRestricted.HTML is produced and sanitized by service.Content.New
+}
+
 // ContentSource returns this Stream's content in its source format, or an empty string.  Text editors use
 // it instead of ContentRaw, whose empty JSON object is meant for EditorJS.
 func (w Stream) ContentSource() string {

@@ -27,6 +27,7 @@ type StepEditContent struct {
 	Format         string
 	MaxLength      int
 	RequireContent bool
+	Paywall        bool
 }
 
 // Get renders this step during a GET request. Implements the Step interface.
@@ -130,7 +131,26 @@ func (step StepEditContent) Post(builder Builder, _ io.Writer) PipelineBehavior 
 
 	// Set the new Content value in the Stream
 	contentService := builder.factory().Content()
-	stream.Content = contentService.New(step.Format, rawContent)
+
+	if step.Paywall {
+
+		// Split at the paywall marker.  The preview is the body every channel publishes; the
+		// rest is stored apart, and only the roles that can see restricted content read it.
+		preview, restricted, found := model.SplitPaywall(step.Format, rawContent)
+		stream.Content = contentService.New(step.Format, preview)
+		stream.ContentRestricted = model.NewContent()
+
+		if found {
+			// RULE: Test the rendered HTML, not its text: a paid section of images alone has no text
+			// The restricted body is stored without markers: rendering stops at the first one it meets
+			if content := contentService.New(step.Format, model.StripPaywall(step.Format, restricted)); strings.TrimSpace(content.HTML) != "" {
+				stream.ContentRestricted = content
+			}
+		}
+
+	} else {
+		stream.Content = contentService.New(step.Format, rawContent)
+	}
 
 	// Try to save the object back to the database
 	if err := builder.service().ObjectSave(builder.session(), stream, "Content edited"); err != nil {

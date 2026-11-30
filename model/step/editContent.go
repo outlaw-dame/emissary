@@ -33,6 +33,7 @@ type EditContent struct {
 	Format         string
 	MaxLength      int  // Maximum length (in runes) of the submitted content.  Submissions longer than this are rejected.
 	RequireContent bool // If TRUE, then the submitted content must not be empty. Otherwise, the step halts with an error.
+	Paywall        bool // If TRUE, then content is split at its paywall marker: the preview goes to `content`, the rest to `contentRestricted`
 }
 
 // NewEditContent parses and validates the configuration for an "edit-content" step,
@@ -69,6 +70,7 @@ func NewEditContent(stepInfo mapof.Any) (EditContent, error) {
 		Format:         first(stepInfo.GetString("format"), "editorjs"),
 		MaxLength:      maxLength,
 		RequireContent: stepInfo.GetBool("require-content"),
+		Paywall:        stepInfo.GetBool("paywall"),
 	}, nil
 }
 
@@ -88,6 +90,7 @@ func StepEditContentSchema() schema.Element {
 			},
 			"max-length":      schema.Integer{},
 			"require-content": schema.Boolean{},
+			"paywall":         schema.Boolean{},
 		},
 	}
 }
