@@ -533,7 +533,7 @@ func TestSSE_StreamsHistoryThenLiveData(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 
 	if response.Header.Get("Content-Type") != "text/event-stream" {
 		t.Fatalf("Content-Type %q", response.Header.Get("Content-Type"))
@@ -592,7 +592,7 @@ func TestSSE_CatchesUpInBatchesWithoutWaiting(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 
 	got := readEvents(t, response.Body, 4)
 
@@ -625,7 +625,7 @@ func TestSSE_NowStartsAtTheTailAndClosesAfterItsLifetime(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 
 	// No count: read until the server ends the connection
 	got := readEvents(t, response.Body, 0)
