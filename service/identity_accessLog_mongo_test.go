@@ -95,3 +95,55 @@ func TestSamePrivileges(t *testing.T) {
 	require.False(t, samePrivileges(id.Slice{a, b}, id.Slice{a, c}))
 	require.False(t, samePrivileges(id.Slice{a, b}, id.Slice{a, a}))
 }
+
+// TestIdentity_Save_MergedPrivilegesAreStoredAndAnnounced covers the other way an Identity's access changes:
+// saving an Identity whose identifier already holds a purchase moves that Privilege onto it (uniquify).  The
+// recalculated list must be stored, and the Identity's open pages told, as RefreshPrivileges does.
+func TestIdentity_Save_MergedPrivilegesAreStoredAndAnnounced(t *testing.T) {
+
+	database := newDomainTestDatabase(t)
+	realSession := newStreamTokenSession(t, database)
+	tasks := postcommit.NewTasks()
+	session := spoolingSession{Session: realSession, tasks: tasks}
+	ctx := context.Background()
+
+	privilegeService := &Privilege{}
+	identityService := &Identity{privilegeService: privilegeService, host: "https://example.test"}
+	privilegeService.identityService = identityService
+
+	// A purchase made under an email address, held by an older Identity
+	older := model.NewIdentity()
+	older.EmailAddress = "reader@example.test"
+	older.CreateDate = 1
+	_, err := database.Collection("Identity").InsertOne(ctx, older)
+	require.NoError(t, err)
+
+	circleID := primitive.NewObjectID()
+	privilege := model.NewPrivilege()
+	privilege.IdentityID = older.IdentityID
+	privilege.CircleID = circleID
+	privilege.IdentifierType = model.IdentifierTypeEmail
+	privilege.IdentifierValue = "reader@example.test"
+	privilege.CreateDate = 1 // already saved
+	_, err = database.Collection("Privilege").InsertOne(ctx, privilege)
+	require.NoError(t, err)
+
+	// A new Identity claims the same address
+	newer := model.NewIdentity()
+	newer.EmailAddress = "reader@example.test"
+	require.NoError(t, identityService.Save(session, &newer, "Claimed by guest code"))
+
+	// The merged Privilege is stored on the new Identity, not only held in memory
+	stored := model.NewIdentity()
+	require.NoError(t, identityService.LoadByID(realSession, newer.IdentityID, &stored))
+	require.Contains(t, stored.PrivilegeIDs, circleID)
+
+	// And its open pages are told
+	announced := 0
+	for _, task := range tasks.Drain() {
+		if task.Name == "AppendAccessLog" && task.Arguments.GetString("identityId") == newer.IdentityID.Hex() {
+			announced++
+		}
+	}
+	require.Equal(t, 1, announced)
+}

@@ -131,9 +131,12 @@ func (service *Identity) Save(session data.Session, identity *model.Identity, no
 		return derp.Wrap(err, location, "Validating Identity", identity)
 	}
 
+	// What this Identity could read before this save, so a change can be reported to its open pages
+	before := slices.Clone(identity.PrivilegeIDs)
+
 	// Save the identity to the database
 	if err := service.collection(session).Save(identity, note); err != nil {
-		return derp.Wrap(err, location, "Saving Identity", identity, note)
+		return derp.Wrap(err, location, "Saving Identity", identity.IdentityID, note)
 	}
 
 	// Remove duplicate identifiers from other identities
@@ -149,7 +152,19 @@ func (service *Identity) Save(session data.Session, identity *model.Identity, no
 	// Recalculates privilegeIDs stored in Identity.  This probably duplicates
 	// logic from above, but this is a more comprehensive/idempotent calculation.
 	if err := service.refreshPrivileges(session, identity); err != nil {
-		return derp.Wrap(err, location, "Recalculating privileges for Identity", identity)
+		return derp.Wrap(err, location, "Recalculating privileges for Identity", identity.IdentityID)
+	}
+
+	// RULE: uniquify can move other Identities' Privileges onto this one, so the list recalculated above can
+	// differ from the one just saved.  Save it again, and tell this Identity's open pages, or the stored list
+	// stays stale until some later RefreshPrivileges, and a merged-in purchase never unlocks an open page.
+	if !samePrivileges(before, identity.PrivilegeIDs) {
+
+		if err := service.collection(session).Save(identity, "Refreshed Privileges"); err != nil {
+			return derp.Wrap(err, location, "Saving recalculated privileges", identity.IdentityID)
+		}
+
+		service.appendAccessLog(session, identity.IdentityID)
 	}
 
 	return nil
@@ -184,7 +199,12 @@ func (service *Identity) SaveOrDelete(session data.Session, identity *model.Iden
 
 		// Delete the identity directly from the datbase (no business logic applied)
 		if err := service.collection(session).Delete(identity, note); err != nil {
-			return derp.Wrap(err, location, "Deleting empty Identity", identity, note)
+			return derp.Wrap(err, location, "Deleting empty Identity", identity.IdentityID, note)
+		}
+
+		// Its access log goes with it, as in Delete
+		if err := queries.DeleteAccessLog(session.Context(), session, identity.IdentityID); err != nil {
+			derp.Report(derp.Wrap(err, location, "Deleting access log", identity.IdentityID))
 		}
 
 		return nil
@@ -192,7 +212,7 @@ func (service *Identity) SaveOrDelete(session data.Session, identity *model.Iden
 
 	// Otherwise, save the Identity directly to the DB (no business logic applied)
 	if err := service.collection(session).Save(identity, note); err != nil {
-		return derp.Wrap(err, location, "Saving Identity", identity, note)
+		return derp.Wrap(err, location, "Saving Identity", identity.IdentityID, note)
 	}
 
 	return nil
