@@ -122,3 +122,13 @@ Rosetta bounds a list's length only through the schema, never in its accessors (
 `User.GetJSONLD` normally lists `vocab.ContextTypeSocialWebMLS` (`https://purl.archive.org/socialweb/mls`). That address now redirects to `swicg.github.io/activitypub-e2ee/context/0.4.0.jsonld`, which declares `"Topology": {"@type": "id"}` where JSON-LD requires `"@id"`. A strict processor rejects the whole context, so the whole actor fails to expand. Funkwhale expands every actor with pyld, which throws `invalid type mapping`, so no Funkwhale user can follow any Emissary actor. Mastodon reads the actor as plain JSON and does not notice. The bad line arrived upstream on 2026-08-25; 0.3.0 is clean.
 
 The actor uses no `mls:` terms, so dropping the context costs nothing. Restore it once upstream fixes 0.4.0, and verify first by expanding a live actor with pyld 2.0.4. `service/keyPackage.go` still carries the context, so KeyPackage documents are equally unexpandable until then. `CalcProfileFingerprint` hashes the whole actor including `@context`, so either change federates one `Update` per User on their next profile save.
+
+## Three hashtag normalizations exist, and each has one job
+
+`ToToken` keeps hyphens and serves SearchTags and TAG rule keys. `NormalizeHashtag` ([hashtagNormalize.go](hashtagNormalize.go)) is Mastodon's `HashtagNormalizer` step for step (NFKC, lowercase, Mastodon's ASCII folding table, drop everything but letters, digits, Thai tone marks, and Mastodon's joiners; no letter means invalid) and is the identity of a followed tag, so a tag followed here matches what Mastodon tags with it. buzzrelay's (deunicode, lowercase, strip whitespace and `-`) transliterates every script and is never computed here: a relay actor's id comes from its own GET (see [../service/AGENTS.md](../service/AGENTS.md)). Do not merge any two of them; `TestInterestHashtags_AreNormalized` keeps the onboarding list in `NormalizeHashtag` form.
+
+A tag's NewsItem has `Origin.Type == OriginTypeTag`, an origin that names the post's AUTHOR rather than a Following, and the followed tags in `MatchedTags`. `IsFromTag` means nothing but a tag brought it.
+
+## A document's `tag` array is walked with `Range()`, never `Next()`
+
+`streams.Document.Next()` reads the AS2 `next` property, not the following array element. `DocumentMatchKeys` and `service.quoteURLs` walked `tag.Next()` until 2026-12-01, so on any post with several tags only the first counted: a TAG rule muting a post's second hashtag never fired, and a quote-post link after its first tag was never checked. Both now use `document.Tag().Range()`; `TestDocumentMatchKeys_EveryHashtag` pins it. `tools/asnormalizer/tags.go` still walks a tag's `rel` with `Next()`.

@@ -50,3 +50,7 @@ Template `view` audit (2026-07-04): the restriction machinery itself is sound. `
 - **`getStreamFromURL` hostname trust**, per the section above.
 - **`GetAccount` ignores `user.IsPublic`.** Any token can resolve any local profile URL to public-field data (`User.Toot()` exposes no email). This matches Mastodon semantics, but revisit if Emissary ever promises non-discoverable profiles.
 - **`PostStatus` ignores `ScheduledAt` semantics.** It sets `PublishDate` from the field, then publishes immediately anyway. Feature gap, not a security issue.
+
+## Followed hashtags
+
+`POST /api/v1/tags/:name/follow` and `/unfollow` ([tags.go](tags.go)) and `GET /api/v1/followed_tags` ([followed_tags.go](followed_tags.go)) are caller-scoped (shape 1) over `service.TagFollow`: the User is always `auth.UserID`. Follow and unfollow are idempotent, accept a tag this server has never seen, and answer 404 for a name that is not a hashtag (Mastodon's answer) and 403 for one the domain owner blocked. `followed_tags` defaults to 100 and caps at 200, as Mastodon does, newest first, paged by the follow's creation time. `GetTag` fills `following`. Mastodon has no call that follows several tags at once, so a client follows an onboarding list one tag at a time; the htmx `follow-tags` step takes a list.
