@@ -1,6 +1,8 @@
 package activitypub_user
 
 import (
+	"net/http"
+
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/service"
 	"github.com/EmissarySocial/emissary/tools/headers"
@@ -19,7 +21,7 @@ func GetFeaturedTagsCollection(ctx *steranko.Context, factory *service.Factory, 
 		return derp.NotFound(location, "User not found")
 	}
 
-	headers.SetVariant(ctx.Response().Header(), headers.VariantActivityPub)
-	ctx.Response().Header().Set("Content-Type", "application/activity+json")
-	return ctx.JSON(200, user.FeaturedTagsCollectionJSONLD())
+	// The collection is built from the User record alone, so the User's validators describe it
+	headers.SetAll(ctx.Response().Header(), headers.VariantActivityPub, user)
+	return ctx.JSON(http.StatusOK, user.FeaturedTagsCollectionJSONLD())
 }

@@ -1,8 +1,12 @@
 package mastodon
 
 import (
+	"time"
+
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/server"
+	"github.com/EmissarySocial/emissary/service"
+	"github.com/benpate/data"
 	"github.com/benpate/derp"
 	"github.com/benpate/toot/object"
 	"github.com/benpate/toot/txn"
@@ -31,22 +35,43 @@ func GetFeaturedTags(serverFactory *server.Factory) func(model.Authorization, tx
 			return nil, derp.Wrap(err, location, "Loading User", auth.UserID)
 		}
 
-		return featuredTags(&user), nil
+		return featuredTags(factory, session, auth, &user), nil
 	}
 }
 
-// featuredTags returns a User's featured hashtags as the Mastodon API shows them
-func featuredTags(user *model.User) []object.FeaturedTag {
+// featuredTags returns a User's featured hashtags as the Mastodon API shows them, with the number of the
+// User's posts that carry each one and the date of the newest, as the caller may see them.
+//
+// toot's FeaturedTag declares last_status_at as a string, so a tag with no posts writes "" where Mastodon
+// writes null.  A failed count is reported and leaves the tag at zero, since it should not fail the list.
+func featuredTags(factory *service.Factory, session data.Session, auth model.Authorization, user *model.User) []object.FeaturedTag {
+
+	const location = "handler.mastodon.featuredTags"
 
 	tags := user.FeaturedTags()
 	result := make([]object.FeaturedTag, 0, len(tags))
 
 	for _, tag := range tags {
-		result = append(result, object.FeaturedTag{
+
+		featuredTag := object.FeaturedTag{
 			ID:   tag,
 			Name: tag,
-			URL:  model.HashtagURL(user.Host(), user.TagURL, tag),
-		})
+			URL:  user.FeaturedTagURL(tag),
+		}
+
+		count, newest, err := factory.Stream().SummarizeHashtagByUser(session, auth, user.UserID, hashtagSpellings(factory, session, tag))
+
+		if err != nil {
+			derp.Report(derp.Wrap(err, location, "Counting posts", user.UserID, tag))
+		}
+
+		featuredTag.StatusesCount = int(count)
+
+		if newest > 0 {
+			featuredTag.LastStatusAt = time.Unix(newest, 0).UTC().Format("2006-01-02")
+		}
+
+		result = append(result, featuredTag)
 	}
 
 	return result

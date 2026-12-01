@@ -876,6 +876,10 @@ func GetAccount_Endorsements(serverFactory *server.Factory) func(model.Authoriza
 // GetAccount_FeaturedTags implements the Mastodon "get account featured tags" endpoint for a local account.
 // A remote account's featured hashtags are not read yet, so it returns an empty list, as Mastodon does for an
 // account it cannot show.
+//
+// Mastodon documents this endpoint as FeaturedTag[] (id, name, url, statuses_count, last_status_at), but
+// toot's API fixes its return type as Tag[] (name, url, history, following).  Until toot changes, every
+// value is one a client can read: url is never empty, and history is an empty list rather than null.
 func GetAccount_FeaturedTags(serverFactory *server.Factory) func(model.Authorization, txn.GetAccount_FeaturedTags) ([]object.Tag, toot.PageInfo, error) {
 
 	const location = "handler.mastodon.GetAccount_FeaturedTags"
@@ -901,7 +905,11 @@ func GetAccount_FeaturedTags(serverFactory *server.Factory) func(model.Authoriza
 		result := make([]object.Tag, 0, len(tags))
 
 		for _, tag := range tags {
-			result = append(result, object.Tag{Name: tag, URL: model.HashtagURL(user.Host(), user.TagURL, tag)})
+			result = append(result, object.Tag{
+				Name:    tag,
+				URL:     user.FeaturedTagURL(tag),
+				History: []object.TagHistory{},
+			})
 		}
 
 		return result, toot.PageInfo{}, nil
