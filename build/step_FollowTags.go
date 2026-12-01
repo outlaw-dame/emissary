@@ -2,8 +2,11 @@ package build
 
 import (
 	"io"
+	"net/http"
 
+	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/model/step"
+	"github.com/EmissarySocial/emissary/service"
 	"github.com/EmissarySocial/emissary/tools/formdata"
 	"github.com/benpate/derp"
 )
@@ -18,8 +21,9 @@ func (s StepFollowTags) Get(builder Builder, _ io.Writer) PipelineBehavior {
 
 // Post follows or unfollows the posted hashtags.  The User is always the signed-in User, never the
 // object being built, and every value comes from the request body (never the query string, so a
-// crafted link cannot add a tag): "tag" (any number) for follow and unfollow, "interest" (any
-// number) and "consent" for interests.
+// crafted link cannot add a tag): "tag" (at most service.TagFollowMaxPerRequest) for follow and
+// unfollow, "interest" (at most one per model.Interests) and "consent" for interests.  A longer list
+// is refused with a 422, as is a follow past service.TagFollowMaxPerUser.
 func (s StepFollowTags) Post(builder Builder, _ io.Writer) PipelineBehavior {
 
 	const location = "build.StepFollowTags.Post"
@@ -33,6 +37,15 @@ func (s StepFollowTags) Post(builder Builder, _ io.Writer) PipelineBehavior {
 
 	if err != nil {
 		return Halt().WithError(derp.Wrap(err, location, "Parsing form values"))
+	}
+
+	// RULE: One request follows or unfollows a bounded number of tags, and names each interest once
+	if len(values["tag"]) > service.TagFollowMaxPerRequest {
+		return Halt().WithError(derp.BadRequest(location, "Too many hashtags in one request", len(values["tag"]), derp.WithCode(http.StatusUnprocessableEntity)))
+	}
+
+	if len(values["interest"]) > len(model.Interests()) {
+		return Halt().WithError(derp.BadRequest(location, "Too many interests in one request", len(values["interest"]), derp.WithCode(http.StatusUnprocessableEntity)))
 	}
 
 	userID := builder.AuthenticatedID()

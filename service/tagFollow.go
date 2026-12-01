@@ -1,7 +1,9 @@
 package service
 
 import (
+	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -49,6 +51,16 @@ const tagFanOutMaxSkew = 5 * time.Minute
 func TagFanOutMaxAge() time.Duration {
 	return tagFanOutMaxAge
 }
+
+// TagFollowMaxPerUser is the most hashtags one User may follow.  Mastodon sets no such limit (it
+// rate-limits follows to 400 a day instead), but every new follow here reaches other servers: a
+// relay Follow and a backfill of up to four tag timelines.  A hundred is more than any onboarding
+// list asks for (model.Interests maps to fewer), and enough for a reader of many topics.
+const TagFollowMaxPerUser = 100
+
+// TagFollowMaxPerRequest is the most hashtags one request may follow or unfollow.  Mastodon's API
+// takes one tag per call; this bounds the htmx step, which takes a list.
+const TagFollowMaxPerRequest = 20
 
 // tagItemRetention is how long a NewsItem that only a followed hashtag brought stays in the feed
 // once nobody has responded to it.  Nothing else ages these out (see queries.NewsFeedPurgeTagItems).
@@ -236,9 +248,9 @@ func (service *TagFollow) DistinctValues(session data.Session) ([]string, error)
 
 // Follow makes the User follow a hashtag, as Mastodon's POST /api/v1/tags/:name/follow does.  It is
 // idempotent: following a tag already followed returns the existing record and queues nothing.  An
-// invalid name is a 400, and a tag the domain owner has blocked (a BLOCKED SearchTag) is a 403.  A
-// new follow queues, post-commit, the relay subscription sync for the tag and a backfill for this
-// User.
+// invalid name is a 400, a tag the domain owner has blocked (a BLOCKED SearchTag) is a 403, and a new
+// tag past TagFollowMaxPerUser is a 422.  A new follow queues, post-commit, the relay subscription
+// sync for the tag and a backfill for this User.
 func (service *TagFollow) Follow(session data.Session, userID primitive.ObjectID, name string) (model.TagFollow, error) {
 
 	const location = "service.TagFollow.Follow"
@@ -273,6 +285,19 @@ func (service *TagFollow) Follow(session data.Session, userID primitive.ObjectID
 		return result, derp.Wrap(err, location, "Loading TagFollow", value)
 	}
 
+	// RULE: A User follows at most TagFollowMaxPerUser hashtags.  This is a count and then an insert,
+	// so two follows on two servers at the same moment can each pass it once; the bound, not the
+	// exact number, is what keeps one account from sending thousands of relay Follows and backfills.
+	count, err := service.Count(session, exp.Equal("userId", userID))
+
+	if err != nil {
+		return result, derp.Wrap(err, location, "Counting TagFollows", userID)
+	}
+
+	if count >= TagFollowMaxPerUser {
+		return result, errTagFollowLimit(location, value)
+	}
+
 	result.UserID = userID
 	result.Name = hashtagDisplayName(name, value)
 	result.Value = value
@@ -299,7 +324,9 @@ func (service *TagFollow) Follow(session data.Session, userID primitive.ObjectID
 }
 
 // FollowInterests follows the hashtags for the named onboarding interests (model.InterestHashtags),
-// skipping any the domain owner has blocked.  The caller is responsible for the User's consent.
+// skipping any the domain owner has blocked, and stopping quietly at TagFollowMaxPerUser, so a User
+// who already follows many tags still finishes onboarding.  The caller is responsible for the User's
+// consent.
 func (service *TagFollow) FollowInterests(session data.Session, userID primitive.ObjectID, interestNames ...string) ([]model.TagFollow, error) {
 
 	const location = "service.TagFollow.FollowInterests"
@@ -314,6 +341,11 @@ func (service *TagFollow) FollowInterests(session data.Session, userID primitive
 		// A blocked tag is skipped, so one moderation decision does not break onboarding
 		if derp.IsForbidden(err) {
 			continue
+		}
+
+		// The User follows as many tags as they may; the rest are left unfollowed
+		if IsTagFollowLimit(err) {
+			break
 		}
 
 		if err != nil {
@@ -389,6 +421,17 @@ func (service *TagFollow) DeleteByUserID(session data.Session, userID primitive.
 	}
 
 	return nil
+}
+
+// errTagFollowLimit is the 422 that a follow past TagFollowMaxPerUser gets (Mastodon answers an
+// invalid follow with 422)
+func errTagFollowLimit(location string, value string) error {
+	return derp.BadRequest(location, "You can follow at most "+strconv.Itoa(TagFollowMaxPerUser)+" hashtags", value, derp.WithCode(http.StatusUnprocessableEntity))
+}
+
+// IsTagFollowLimit returns TRUE if the error refused a follow past TagFollowMaxPerUser
+func IsTagFollowLimit(err error) bool {
+	return derp.ErrorCode(err) == http.StatusUnprocessableEntity
 }
 
 // isBlocked returns TRUE if the domain owner has blocked this hashtag (a BLOCKED SearchTag).  This is
@@ -598,8 +641,22 @@ func orderLike(values []string, reference []string) []string {
 	return result
 }
 
-// PurgeTagItems ages out the NewsItems that only a followed hashtag brought (tagItemRetention)
+// PurgeTagItems ages out the NewsItems that only a followed hashtag brought (tagItemRetention), and
+// the backfill ledger rows that no limit counts any more
 func (service *TagFollow) PurgeTagItems(session data.Session, now time.Time) (int64, error) {
+
+	const location = "service.TagFollow.PurgeTagItems"
+
 	cutoff := now.Add(-tagItemRetention).UnixMilli()
-	return queries.NewsFeedPurgeTagItems(session.Context(), session.Collection("NewsFeed"), cutoff, now.UnixMilli())
+	purged, err := queries.NewsFeedPurgeTagItems(session.Context(), session.Collection("NewsFeed"), cutoff, now.UnixMilli())
+
+	if err != nil {
+		return purged, derp.Wrap(err, location, "Purging tag items")
+	}
+
+	if _, err := queries.TagBackfillPurge(session.Context(), service.backfillLedger(session), now.Add(-tagBackfillRepeatWindow).Unix()); err != nil {
+		return purged, derp.Wrap(err, location, "Purging backfill ledger")
+	}
+
+	return purged, nil
 }

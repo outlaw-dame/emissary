@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/EmissarySocial/emissary/model"
+	"github.com/EmissarySocial/emissary/queries"
 	"github.com/benpate/data"
 	"github.com/benpate/derp"
 	"github.com/benpate/remote"
@@ -24,7 +26,18 @@ const (
 	tagBackfillMaxAge      = 7 * 24 * time.Hour // Oldest post a backfill brings
 	tagBackfillHostTimeout = 6 * time.Second    // Longest one server may take to answer
 	tagBackfillMaxResponse = 4 << 20            // Largest timeline page read
+
+	tagBackfillRepeatWindow       = 24 * time.Hour   // A tag backfills once per User in this long
+	tagBackfillMaxPerUser         = 100              // Backfills one User may start in tagBackfillRepeatWindow
+	tagBackfillDomainWindow       = 10 * time.Minute // The window the domain-wide limit counts in
+	tagBackfillMaxPerDomainWindow = 120              // Backfills the whole domain may start in tagBackfillDomainWindow
 )
+
+// TagBackfillBusyDelay returns how long a backfill waits when the domain has started its quota of
+// backfills already
+func TagBackfillBusyDelay() time.Duration {
+	return tagBackfillDomainWindow
+}
 
 // tagTimelineStatus is the part of a Mastodon API Status that a backfill reads.  Only the URI is
 // trusted, and only as an address: the post itself is loaded through the ActivityPub client, and
@@ -46,6 +59,16 @@ type tagTimelineStatus struct {
 //
 // It runs outside any transaction (a dozen fetches can outlast MongoDB's transaction limit), and does
 // nothing if the User has stopped following the tag in the meantime.
+//
+// Every backfill reaches other servers, so three limits bound them, all counted in the TagBackfill
+// ledger (queries.TagBackfillClaim), never in memory: one backfill per User per tag per day, so
+// unfollowing and following again does not ask again; at most tagBackfillMaxPerUser a day for one
+// User, so cycling through many tags is bounded; and at most tagBackfillMaxPerDomainWindow for the
+// whole domain every tagBackfillDomainWindow, past which this returns a 429 and the task waits
+// TagBackfillBusyDelay.  That keeps each backfill server well under Mastodon's default limit for
+// unauthenticated API calls (300 in five minutes per address).  The two counts are reads followed by
+// a write, so servers starting backfills at the same moment can pass them by a few; the claim itself
+// is one upsert on a unique index, so the same (User, tag) is never backfilled twice at once.
 func (service *TagFollow) Backfill(session data.Session, userID primitive.ObjectID, value string) (int, error) {
 
 	const location = "service.TagFollow.Backfill"
@@ -62,6 +85,17 @@ func (service *TagFollow) Backfill(session data.Session, userID primitive.Object
 	}
 
 	hosts := service.backfillHosts()
+
+	if len(hosts) == 0 {
+		return 0, nil
+	}
+
+	allowed, err := service.claimBackfill(session, userID, value, time.Now())
+
+	if (err != nil) || !allowed {
+		return 0, err
+	}
+
 	uris := service.fetchTagTimelines(hosts, value, time.Now())
 	count := 0
 
@@ -87,6 +121,55 @@ func (service *TagFollow) Backfill(session data.Session, userID primitive.Object
 	}
 
 	return count, nil
+}
+
+// claimBackfill records a backfill of one tag for one User in the ledger, and returns FALSE when a
+// limit refuses it: the same tag backfilled for this User within the day, or this User's daily quota
+// spent.  The domain's quota is an error (429), so the caller waits and tries again.
+func (service *TagFollow) claimBackfill(session data.Session, userID primitive.ObjectID, value string, now time.Time) (bool, error) {
+
+	const location = "service.TagFollow.claimBackfill"
+
+	ctx := session.Context()
+	ledger := service.backfillLedger(session)
+
+	domainCount, err := queries.TagBackfillCount(ctx, ledger, primitive.NilObjectID, now.Add(-tagBackfillDomainWindow).Unix())
+
+	if err != nil {
+		return false, derp.Wrap(err, location, "Counting the domain's backfills")
+	}
+
+	if domainCount >= tagBackfillMaxPerDomainWindow {
+		return false, derp.BadRequest(location, "Too many backfills; try again later", value, derp.WithCode(http.StatusTooManyRequests))
+	}
+
+	userCount, err := queries.TagBackfillCount(ctx, ledger, userID, now.Add(-tagBackfillRepeatWindow).Unix())
+
+	if err != nil {
+		return false, derp.Wrap(err, location, "Counting the User's backfills", userID)
+	}
+
+	if userCount >= tagBackfillMaxPerUser {
+		log.Debug().Str("userId", userID.Hex()).Str("tag", value).Msg("Skipping a backfill past the User's daily limit")
+		return false, nil
+	}
+
+	claimed, err := queries.TagBackfillClaim(ctx, ledger, userID, value, now.Unix(), now.Add(-tagBackfillRepeatWindow).Unix())
+
+	if err != nil {
+		return false, derp.Wrap(err, location, "Claiming backfill", userID, value)
+	}
+
+	if !claimed {
+		log.Debug().Str("userId", userID.Hex()).Str("tag", value).Msg("Skipping a tag backfilled for this User within the day")
+	}
+
+	return claimed, nil
+}
+
+// backfillLedger returns the TagBackfill ledger collection
+func (service *TagFollow) backfillLedger(session data.Session) data.Collection {
+	return session.Collection("TagBackfill")
 }
 
 // fetchTagTimelines asks every host for its public posts under a tag, concurrently, and returns the

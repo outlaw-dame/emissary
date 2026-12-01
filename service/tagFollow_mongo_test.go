@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/EmissarySocial/emissary/model"
+	"github.com/EmissarySocial/emissary/queries"
 	querysync "github.com/EmissarySocial/emissary/queries/sync"
 	"github.com/EmissarySocial/emissary/tools/postcommit"
 	"github.com/benpate/data"
@@ -88,6 +90,7 @@ func newTagTestHarness(t *testing.T) *tagTestHarness {
 
 	require.NoError(t, querysync.TagFollow(ctx, database))
 	require.NoError(t, querysync.RelaySubscription(ctx, database))
+	require.NoError(t, querysync.TagBackfill(ctx, database))
 	require.NoError(t, querysync.NewsFeed(ctx, database))
 
 	harness := &tagTestHarness{
@@ -303,6 +306,46 @@ func TestTagFollow_FollowRefusesInvalidAndBlocked(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, result, 1)
 	require.Equal(t, "essays", result[0].Value)
+}
+
+// TestTagFollow_FollowStopsAtTheLimit refuses a new tag past TagFollowMaxPerUser with a 422, still
+// answers a tag already followed, and lets onboarding finish quietly at the limit
+func TestTagFollow_FollowStopsAtTheLimit(t *testing.T) {
+
+	harness := newTagTestHarness(t)
+	session := harness.plainSession(t)
+	userID := primitive.NewObjectID()
+
+	for index := range TagFollowMaxPerUser {
+		_, err := harness.tagFollow.Follow(session, userID, fmt.Sprintf("tag%d", index))
+		require.NoError(t, err)
+	}
+
+	_, err := harness.tagFollow.Follow(session, userID, "onemore")
+	require.Equal(t, http.StatusUnprocessableEntity, derp.ErrorCode(err))
+	require.True(t, IsTagFollowLimit(err))
+
+	// A tag already followed is still idempotent at the limit
+	_, err = harness.tagFollow.Follow(session, userID, "#TAG0")
+	require.NoError(t, err)
+
+	result, err := harness.tagFollow.FollowInterests(session, userID, "Essays", "Design")
+	require.NoError(t, err)
+	require.Empty(t, result)
+
+	count, err := harness.tagFollow.Count(session, exp.Equal("userId", userID))
+	require.NoError(t, err)
+	require.Equal(t, int64(TagFollowMaxPerUser), count)
+
+	// Another User is not affected, and an unfollow makes room again
+	_, err = harness.tagFollow.Follow(session, primitive.NewObjectID(), "onemore")
+	require.NoError(t, err)
+
+	_, err = harness.tagFollow.Unfollow(session, userID, "tag1")
+	require.NoError(t, err)
+
+	_, err = harness.tagFollow.Follow(session, userID, "onemore")
+	require.NoError(t, err)
 }
 
 // TestTagFollow_ConcurrentFollowsMakeOneRow races sixteen follows of one tag for one User, as two
@@ -661,6 +704,137 @@ func TestTagFollow_BackfillOffersOnlyToTheFollower(t *testing.T) {
 	count, err = harness.tagFollow.Backfill(session, oldFollower, "apple")
 	require.NoError(t, err)
 	require.Zero(t, count)
+}
+
+// TestTagFollow_BackfillIsBounded backfills one tag once a day per User, stops a User past their daily
+// quota, and answers 429 once the domain has started its quota for the window
+func TestTagFollow_BackfillIsBounded(t *testing.T) {
+
+	harness := newTagTestHarness(t)
+	session := harness.plainSession(t)
+	ledger := session.Collection("TagBackfill")
+
+	requests := 0
+	var lock sync.Mutex
+
+	stub := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		lock.Lock()
+		requests++
+		lock.Unlock()
+		response.Header().Set("Content-Type", "application/json")
+		_, _ = response.Write([]byte(`[]`))
+	}))
+
+	defer stub.Close()
+
+	harness.backfill = []string{strings.TrimPrefix(stub.URL, "http://")}
+
+	requestCount := func() int {
+		lock.Lock()
+		defer lock.Unlock()
+		return requests
+	}
+
+	userID := primitive.NewObjectID()
+	_, err := harness.tagFollow.Follow(session, userID, "apple")
+	require.NoError(t, err)
+
+	// The first backfill asks; following again within the day (or a retried task) does not
+	_, err = harness.tagFollow.Backfill(session, userID, "apple")
+	require.NoError(t, err)
+	require.Equal(t, 1, requestCount())
+
+	_, err = harness.tagFollow.Unfollow(session, userID, "apple")
+	require.NoError(t, err)
+	_, err = harness.tagFollow.Follow(session, userID, "apple")
+	require.NoError(t, err)
+
+	_, err = harness.tagFollow.Backfill(session, userID, "apple")
+	require.NoError(t, err)
+	require.Equal(t, 1, requestCount(), "the same tag backfills once a day")
+
+	// A day later it may ask again
+	_, err = queries.TagBackfillPurge(context.Background(), ledger, time.Now().Add(time.Second).Unix())
+	require.NoError(t, err)
+
+	_, err = harness.tagFollow.Backfill(session, userID, "apple")
+	require.NoError(t, err)
+	require.Equal(t, 2, requestCount())
+
+	// A User whose daily quota is spent gets no more backfills
+	busyUser := primitive.NewObjectID()
+	_, err = harness.tagFollow.Follow(session, busyUser, "pear")
+	require.NoError(t, err)
+
+	old := time.Now().Add(-time.Hour).Unix()
+
+	for index := range tagBackfillMaxPerUser {
+		claimed, err := queries.TagBackfillClaim(context.Background(), ledger, busyUser, fmt.Sprintf("tag%d", index), old, old-1)
+		require.NoError(t, err)
+		require.True(t, claimed)
+	}
+
+	_, err = harness.tagFollow.Backfill(session, busyUser, "pear")
+	require.NoError(t, err)
+	require.Equal(t, 2, requestCount(), "a User past their daily quota")
+
+	// The whole domain past its quota for the window: a 429, and nothing asked
+	for index := range tagBackfillMaxPerDomainWindow {
+		claimed, err := queries.TagBackfillClaim(context.Background(), ledger, primitive.NewObjectID(), "busy", time.Now().Unix(), 0)
+		require.NoError(t, err, index)
+		require.True(t, claimed)
+	}
+
+	newUser := primitive.NewObjectID()
+	_, err = harness.tagFollow.Follow(session, newUser, "plum")
+	require.NoError(t, err)
+
+	_, err = harness.tagFollow.Backfill(session, newUser, "plum")
+	isTooMany, _ := derp.IsTooManyRequests(err)
+	require.True(t, isTooMany)
+	require.Equal(t, 2, requestCount())
+}
+
+// TestTagBackfillClaim_ConcurrentClaimsWinOnce races sixteen claims of one (User, tag), as servers
+// running the same backfill at once would, and exactly one wins
+func TestTagBackfillClaim_ConcurrentClaimsWinOnce(t *testing.T) {
+
+	harness := newTagTestHarness(t)
+	userID := primitive.NewObjectID()
+	now := time.Now().Unix()
+
+	var waitGroup sync.WaitGroup
+	start := make(chan struct{})
+	wins := make([]bool, 16)
+	errs := make([]error, 16)
+
+	for index := range 16 {
+		waitGroup.Add(1)
+		go func(index int) {
+			defer waitGroup.Done()
+			session, err := harness.server.Session(context.Background())
+			if err != nil {
+				errs[index] = err
+				return
+			}
+			<-start
+			wins[index], errs[index] = queries.TagBackfillClaim(context.Background(), session.Collection("TagBackfill"), userID, "apple", now, now-86400)
+		}(index)
+	}
+
+	close(start)
+	waitGroup.Wait()
+
+	count := 0
+
+	for index := range 16 {
+		require.NoError(t, errs[index])
+		if wins[index] {
+			count++
+		}
+	}
+
+	require.Equal(t, 1, count)
 }
 
 /******************************************

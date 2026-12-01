@@ -92,7 +92,8 @@ func TagFollowFanOut(factory *service.Factory, session data.Session, args mapof.
 // TagFollowBackfill fills a newly followed hashtag with recent public posts for one User.  It runs
 // through WithFactory and its own plain session, deliberately not WithSession: it asks several
 // servers and loads a dozen posts, which can outlast MongoDB's 60-second transaction limit.  Each
-// NewsItem it saves is idempotent, so a retry adds nothing twice.
+// NewsItem it saves is idempotent, so a retry adds nothing twice.  A backfill past the domain's quota
+// is requeued for the next window (see service.TagFollow.Backfill for the limits).
 func TagFollowBackfill(factory *service.Factory, args mapof.Any) queue.Result {
 
 	const location = "consumer.TagFollowBackfill"
@@ -118,6 +119,12 @@ func TagFollowBackfill(factory *service.Factory, args mapof.Any) queue.Result {
 	defer cancel()
 
 	if _, err := factory.TagFollow().Backfill(session, userID, value); err != nil {
+
+		// The domain has started its quota of backfills; this one waits for the next window
+		if isTooMany, _ := derp.IsTooManyRequests(err); isTooMany {
+			return queue.Requeue(service.TagBackfillBusyDelay())
+		}
+
 		return queue.Error(derp.Wrap(err, location, "Backfilling hashtag", value))
 	}
 
