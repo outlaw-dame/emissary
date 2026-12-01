@@ -43,6 +43,7 @@
 							{type:"text", path:"emailAddress", label:"Email Address", description:"Used to sign in and support your account. Not shared. (PRIVATE)"}
 							{type:"textarea", path:"statusMessage", label:"About Me", description:"Displayed on your profile page. Markdown is allowed. (PUBLIC)", options:{rows:12, showLimit:true}}
 							{type:"text", path:"location", label:"Location", description:"City, State, or whatever you want. (PUBLIC)"}
+							{type:"select", path:"accountType", label:"Account Type", description:"Writers, journalists, creators, and organizations appear in their readers' Subscriptions. A follower sees only your free, public posts; a subscriber sees what your subscribers can. An organization appears as an Organization on other servers. (PUBLIC)", options:{enum:[{value:"standard", label:"Standard"}, {value:"writer", label:"Writer"}, {value:"journalist", label:"Journalist"}, {value:"creator", label:"Creator"}, {value:"organization", label:"Organization (publication)"}]}}
 							{type:"text", path:"data.tags", label:"Hashtags", description:"Enter #Hashtags separated by spaces.  (PUBLIC)"}
 						]
 					}

@@ -27,6 +27,17 @@ func Privilege(ctx context.Context, database *mongo.Database) error {
 			},
 		},
 
+		// idx_Privilege_Identifier_CI serves the Newsfeed's subscription signal, which matches a Privilege's
+		// identifier without regard to case (Following.PublicationIDs).  A query with a collation can use only
+		// an index with the same collation, so this one matches option.CaseSensitive(false).
+		"idx_Privilege_Identifier_CI": mongo.IndexModel{
+			Keys: bson.D{
+				{Key: "identifierType", Value: 1},
+				{Key: "identifierValue", Value: 1},
+			},
+			Options: options.Index().SetCollation(&options.Collation{Locale: "en", Strength: 2}),
+		},
+
 		"idx_Privilege_Identity": mongo.IndexModel{
 			Keys: bson.D{
 				{Key: "identityId", Value: 1},

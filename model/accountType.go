@@ -1,0 +1,108 @@
+package model
+
+import (
+	"slices"
+
+	"github.com/benpate/hannibal/streams"
+	"github.com/benpate/hannibal/vocab"
+)
+
+// Account types: what kind of account a User says they are.  A User picks one when they set up
+// their profile (Qwerty's onboarding asks), and it decides which Newsfeed segment their posts
+// land in for the people who follow them.  An empty value reads as AccountTypeStandard, so every
+// User saved before the field existed is a standard account.
+const (
+	// AccountTypeStandard is a person who reads, posts notes, and follows others.  The default.
+	AccountTypeStandard = "standard"
+
+	// AccountTypeWriter publishes long-form writing, often as a publication with free or paid tiers.
+	AccountTypeWriter = "writer"
+
+	// AccountTypeJournalist is a professional account: a journalist or staff member, often on a
+	// server their employer runs.
+	AccountTypeJournalist = "journalist"
+
+	// AccountTypeCreator publishes media (podcasts, video, art) with free or paid tiers.
+	AccountTypeCreator = "creator"
+
+	// AccountTypeOrganization is a publication or other organization.  It federates as an
+	// ActivityStreams Organization.
+	AccountTypeOrganization = "organization"
+)
+
+// AccountTypeProperty is the actor property that carries an account type to other servers.  It is a plain
+// term, declared in the actor's @context (ContextAccountType), never "emissary:accountType": every remote load
+// passes through assanitizer, which strips the reserved "emissary:" namespace at the trust boundary, so a
+// prefixed property would never reach the server reading it.  Only
+// servers that understand it read it; everyone else sees the actor's ordinary `type`.
+const AccountTypeProperty = "accountType"
+
+// ContextAccountType declares the accountType term for JSON-LD readers, under Emissary's own namespace
+var ContextAccountType = map[string]any{
+	AccountTypeProperty: "https://emissary.dev/ns#accountType",
+}
+
+// AccountTypes returns every account type, in the order a form lists them.
+func AccountTypes() []string {
+	return []string{
+		AccountTypeStandard,
+		AccountTypeWriter,
+		AccountTypeJournalist,
+		AccountTypeCreator,
+		AccountTypeOrganization,
+	}
+}
+
+// NormalizeAccountType returns the account type as stored, reading an empty or unknown value as
+// AccountTypeStandard, so a missing value and a value from a newer server both fail closed.
+func NormalizeAccountType(accountType string) string {
+
+	if slices.Contains(AccountTypes(), accountType) {
+		return accountType
+	}
+
+	return AccountTypeStandard
+}
+
+// PublicationAccountTypes returns the account types whose posts belong in a reader's Subscriptions
+func PublicationAccountTypes() []string {
+	return []string{AccountTypeWriter, AccountTypeJournalist, AccountTypeCreator, AccountTypeOrganization}
+}
+
+// IsPublicationAccountType returns TRUE for the account types whose posts belong in a reader's
+// Subscriptions: writers, journalists, creators, and organizations.  Following one of them shows
+// only their free and public posts; subscribing adds whatever their subscribers can see.
+func IsPublicationAccountType(accountType string) bool {
+
+	return slices.Contains(PublicationAccountTypes(), accountType)
+}
+
+// AccountTypeOfActor reads the account type and automation flag from a remote actor document.
+// A declared `accountType` wins; otherwise an ActivityStreams Organization is an
+// organization and everyone else is standard.  An Application or Service actor is automated,
+// whatever its account type, as Mastodon reads `bot`.
+func AccountTypeOfActor(actor streams.Document) (accountType string, isBot bool) {
+
+	actorType := actor.Type()
+	isBot = (actorType == vocab.ActorTypeApplication) || (actorType == vocab.ActorTypeService)
+
+	if declared := actor.Get(AccountTypeProperty).String(); declared != "" {
+		return NormalizeAccountType(declared), isBot
+	}
+
+	if actorType == vocab.ActorTypeOrganization {
+		return AccountTypeOrganization, isBot
+	}
+
+	return AccountTypeStandard, isBot
+}
+
+// ActorTypeOfAccountType returns the ActivityStreams actor type a User federates as.
+func ActorTypeOfAccountType(accountType string) string {
+
+	if accountType == AccountTypeOrganization {
+		return vocab.ActorTypeOrganization
+	}
+
+	return vocab.ActorTypePerson
+}
