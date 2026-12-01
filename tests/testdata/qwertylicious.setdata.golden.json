@@ -2544,103 +2544,129 @@
 		"template:qwerty-article/properties/0:as-modal.SubSteps/2:if.Then/0:if.Otherwise/0:set-data": {
 			"fields": [
 				"content.html (values, schema.String)",
-				"content.raw (values, schema.String)"
+				"content.raw (values, schema.String)",
+				"contentRestricted.format (values, schema.String)",
+				"contentRestricted.html (values, schema.String)",
+				"contentRestricted.raw (values, schema.String)"
 			],
 			"values": {
 				"content.html": " (literal)",
-				"content.raw": " (literal)"
+				"content.raw": " (literal)",
+				"contentRestricted.format": " (literal)",
+				"contentRestricted.html": " (literal)",
+				"contentRestricted.raw": " (literal)"
 			},
 			"results": {
 				"GET/empty": {},
 				"GET/hostile": {
-					"changes": {
-						"content.html": "string \"\u003cimg src=\\\"x\\\"\u003e\\u202e\\txxxxxxxxxxxxxxxxxxxxxxxxx\"... (1048543 bytes, sha256 0bb3ade30228)",
-						"content.raw": "string \"\u003cscript\u003ealert(1)\u003c/script\u003e\u003cimg src=x oner\"... (1048578 bytes, sha256 0ac4d76d7883)"
-					}
+					"error": ": contentRestricted.format: Must be one of the specified values",
+					"orderDependent": true
 				},
 				"GET/literal": {},
 				"GET/prefilled": {
 					"changes": {
 						"content.html": "string ",
-						"content.raw": "string "
+						"content.raw": "string ",
+						"contentRestricted.format": "string ",
+						"contentRestricted.html": "string ",
+						"contentRestricted.raw": "string "
 					}
 				},
 				"GET/typical": {
 					"changes": {
 						"content.html": "string Sample content.html",
-						"content.raw": "string Sample content.raw"
+						"content.raw": "string Sample content.raw",
+						"contentRestricted.format": "string HTML",
+						"contentRestricted.html": "string Sample contentRestricted.html",
+						"contentRestricted.raw": "string Sample contentRestricted.raw"
 					}
 				},
 				"POST/empty": {},
 				"POST/hostile": {
-					"changes": {
-						"content.html": "string \"\u003cimg src=\\\"x\\\"\u003e\\u202e\\txxxxxxxxxxxxxxxxxxxxxxxxx\"... (1048543 bytes, sha256 0bb3ade30228)",
-						"content.raw": "string \"\u003cscript\u003ealert(1)\u003c/script\u003e\u003cimg src=x oner\"... (1048578 bytes, sha256 0ac4d76d7883)"
-					}
+					"error": ": contentRestricted.format: Must be one of the specified values",
+					"orderDependent": true
 				},
 				"POST/literal": {},
 				"POST/prefilled": {
 					"changes": {
 						"content.html": "string ",
-						"content.raw": "string "
+						"content.raw": "string ",
+						"contentRestricted.format": "string ",
+						"contentRestricted.html": "string ",
+						"contentRestricted.raw": "string "
 					}
 				},
 				"POST/typical": {
 					"changes": {
 						"content.html": "string Sample content.html",
-						"content.raw": "string Sample content.raw"
+						"content.raw": "string Sample content.raw",
+						"contentRestricted.format": "string HTML",
+						"contentRestricted.html": "string Sample contentRestricted.html",
+						"contentRestricted.raw": "string Sample contentRestricted.raw"
 					}
 				}
 			}
 		},
 		"template:qwerty-article/properties/0:as-modal.SubSteps/2:if.Then/0:if.Then/0:set-data": {
 			"fields": [
-				"content.raw (values, schema.String)"
+				"content.raw (values, schema.String)",
+				"contentRestricted.format (values, schema.String)",
+				"contentRestricted.raw (values, schema.String)"
 			],
 			"values": {
-				"content.raw": "{{.ContentHTML}} (renders against the builder; mocked)"
+				"content.raw": "{{.ContentHTML}} (renders against the builder; mocked)",
+				"contentRestricted.format": "HTML (literal)",
+				"contentRestricted.raw": "{{.RestrictedContentHTML `view-premium`}} (renders against the builder; mocked)"
 			},
 			"results": {
 				"GET/empty": {},
 				"GET/hostile": {
-					"changes": {
-						"content.raw": "string \"\u003cscript\u003ealert(1)\u003c/script\u003e\u003cimg src=x oner\"... (1048578 bytes, sha256 0ac4d76d7883)"
-					}
+					"error": ": contentRestricted.format: Must be one of the specified values",
+					"orderDependent": true
 				},
 				"GET/literal": {
 					"changes": {
-						"content.raw": "string \u003cno value\u003e"
+						"content.raw": "string \u003cno value\u003e",
+						"contentRestricted.format": "string HTML",
+						"contentRestricted.raw": "string \u003cno value\u003e"
 					}
 				},
 				"GET/prefilled": {
 					"changes": {
-						"content.raw": "string \u003cno value\u003e"
+						"content.raw": "string \u003cno value\u003e",
+						"contentRestricted.raw": "string \u003cno value\u003e"
 					}
 				},
 				"GET/typical": {
 					"changes": {
-						"content.raw": "string Sample content.raw"
+						"content.raw": "string Sample content.raw",
+						"contentRestricted.format": "string HTML",
+						"contentRestricted.raw": "string Sample contentRestricted.raw"
 					}
 				},
 				"POST/empty": {},
 				"POST/hostile": {
-					"changes": {
-						"content.raw": "string \"\u003cscript\u003ealert(1)\u003c/script\u003e\u003cimg src=x oner\"... (1048578 bytes, sha256 0ac4d76d7883)"
-					}
+					"error": ": contentRestricted.format: Must be one of the specified values",
+					"orderDependent": true
 				},
 				"POST/literal": {
 					"changes": {
-						"content.raw": "string \u003cno value\u003e"
+						"content.raw": "string \u003cno value\u003e",
+						"contentRestricted.format": "string HTML",
+						"contentRestricted.raw": "string \u003cno value\u003e"
 					}
 				},
 				"POST/prefilled": {
 					"changes": {
-						"content.raw": "string \u003cno value\u003e"
+						"content.raw": "string \u003cno value\u003e",
+						"contentRestricted.raw": "string \u003cno value\u003e"
 					}
 				},
 				"POST/typical": {
 					"changes": {
-						"content.raw": "string Sample content.raw"
+						"content.raw": "string Sample content.raw",
+						"contentRestricted.format": "string HTML",
+						"contentRestricted.raw": "string Sample contentRestricted.raw"
 					}
 				}
 			}

@@ -5740,34 +5740,40 @@
 		},
 		"template:qwerty-outbox/publish/0:as-modal.SubSteps/0:edit": {
 			"fields": [
+				"isDiscoverable (toggle, schema.Boolean)",
 				"isIndexable (toggle, schema.Boolean)",
 				"isPublic (toggle, schema.Boolean)"
 			],
 			"scenarios": {
 				"absent": {
 					"types": {
+						"isDiscoverable": "bool",
 						"isIndexable": "bool",
 						"isPublic": "bool"
 					}
 				},
 				"empty": {
 					"types": {
+						"isDiscoverable": "bool",
 						"isIndexable": "bool",
 						"isPublic": "bool"
 					}
 				},
 				"hostile": {
 					"types": {
+						"isDiscoverable": "bool",
 						"isIndexable": "bool",
 						"isPublic": "bool"
 					}
 				},
 				"typical": {
 					"changes": {
+						"isDiscoverable": "bool true",
 						"isIndexable": "bool true",
 						"isPublic": "bool true"
 					},
 					"types": {
+						"isDiscoverable": "bool",
 						"isIndexable": "bool",
 						"isPublic": "bool"
 					}
@@ -5776,6 +5782,7 @@
 		},
 		"template:qwerty-outbox/settings-general-form/0:edit": {
 			"fields": [
+				"accountType (select, schema.String)",
 				"data.hardWraps (toggle, schema.String)",
 				"data.tags (text, schema.String)",
 				"displayName (text, schema.String)",
@@ -5787,6 +5794,7 @@
 			"scenarios": {
 				"absent": {
 					"types": {
+						"accountType": "string",
 						"data.hardWraps": "unreadable",
 						"data.tags": "unreadable",
 						"displayName": "string",
@@ -5798,6 +5806,7 @@
 				},
 				"empty": {
 					"types": {
+						"accountType": "string",
 						"data.hardWraps": "unreadable",
 						"data.tags": "unreadable",
 						"displayName": "string",
@@ -5816,6 +5825,7 @@
 						"statusMessage": "string \"alert(1)\\u202e\\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (8154 bytes, sha256 f35be94a9c79)"
 					},
 					"types": {
+						"accountType": "string",
 						"data.hardWraps": "unreadable",
 						"data.tags": "string",
 						"displayName": "string",
@@ -5827,6 +5837,7 @@
 				},
 				"typical": {
 					"changes": {
+						"accountType": "string standard",
 						"data": "removed",
 						"data.hardWraps": "string true",
 						"data.tags": "string Sample data.tags",
@@ -5837,6 +5848,7 @@
 						"username": "string visitor_name"
 					},
 					"types": {
+						"accountType": "string",
 						"data.hardWraps": "string",
 						"data.tags": "string",
 						"displayName": "string",
@@ -10120,6 +10132,7 @@
 		"template:qwerty-collection/add/1:if.Otherwise/0:if.Otherwise/0:if.Then/0:add-stream": "not pinned: sets with-data values rendered from templates, not POSTed fields",
 		"template:qwerty-collection/add/1:if.Otherwise/0:if.Then/0:add-stream": "not pinned: sets with-data values rendered from templates, not POSTed fields",
 		"template:qwerty-collection/add/1:if.Then/0:add-stream": "not pinned: sets with-data values rendered from templates, not POSTed fields",
+		"template:qwerty-collection/paid-access/1:as-modal.SubSteps/0:set-circle-sharing": "not pinned: reads circle IDs that must exist in the database",
 		"template:qwerty-collection/settings-about/5:with-parent.SubSteps": "not pinned: the sub-builder's template belongs to a related Stream, known only at runtime",
 		"template:qwerty-collection/sharing/1:as-modal.SubSteps/0:if.Otherwise/0:if.Otherwise/0:if.Otherwise/0:if.Otherwise/0:set-circle-sharing": "not pinned: reads circle IDs that must exist in the database",
 		"template:qwerty-collection/sharing/1:as-modal.SubSteps/0:if.Otherwise/0:if.Otherwise/0:if.Otherwise/0:if.Then/0:set-circle-sharing": "not pinned: reads circle IDs that must exist in the database",
