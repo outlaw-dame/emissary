@@ -327,40 +327,44 @@ func (service *TagFollow) FollowInterests(session data.Session, userID primitive
 }
 
 // Unfollow stops the User following a hashtag, as Mastodon's POST /api/v1/tags/:name/unfollow does.
-// It is idempotent.  The NewsItems that only this tag brought are removed, and every other item just
-// loses the tag (Mastodon's UnfollowTagService removes the statuses whose only reason was the tag).
-func (service *TagFollow) Unfollow(session data.Session, userID primitive.ObjectID, name string) error {
+// It is idempotent, and returns the follow it removed, or, for a tag the User did not follow, one
+// named by the normalized value, so a caller can answer with the tag's stored spelling either way.
+// The NewsItems that only this tag brought are removed, and every other item just loses the tag
+// (Mastodon's UnfollowTagService removes the statuses whose only reason was the tag).
+func (service *TagFollow) Unfollow(session data.Session, userID primitive.ObjectID, name string) (model.TagFollow, error) {
 
 	const location = "service.TagFollow.Unfollow"
 
+	tagFollow := model.NewTagFollow()
 	value, ok := model.NormalizeHashtag(name)
 
 	if !ok {
-		return derp.BadRequest(location, "Invalid hashtag", name)
+		return tagFollow, derp.BadRequest(location, "Invalid hashtag", name)
 	}
-
-	tagFollow := model.NewTagFollow()
 
 	if err := service.LoadByValue(session, userID, value, &tagFollow); err != nil {
 
 		if derp.IsNotFound(err) {
-			return nil
+			tagFollow.UserID = userID
+			tagFollow.Name = value
+			tagFollow.Value = value
+			return tagFollow, nil
 		}
 
-		return derp.Wrap(err, location, "Loading TagFollow", value)
+		return tagFollow, derp.Wrap(err, location, "Loading TagFollow", value)
 	}
 
 	if err := service.hardDelete(session, &tagFollow); err != nil {
-		return derp.Wrap(err, location, "Deleting TagFollow", value)
+		return tagFollow, derp.Wrap(err, location, "Deleting TagFollow", value)
 	}
 
 	if _, err := queries.NewsFeedRemoveMatchedTag(session.Context(), session.Collection("NewsFeed"), userID, value, time.Now().UnixMilli()); err != nil {
-		return derp.Wrap(err, location, "Removing the tag's items from the newsfeed", value)
+		return tagFollow, derp.Wrap(err, location, "Removing the tag's items from the newsfeed", value)
 	}
 
 	// The User may have been the tag's last follower
 	service.publishSync(session, model.RelaySubscriptionKindTag, value)
-	return nil
+	return tagFollow, nil
 }
 
 // DeleteByUserID removes every hashtag a User follows, and re-checks each tag's relay subscription.

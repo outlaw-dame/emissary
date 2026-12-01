@@ -250,9 +250,18 @@ func TestTagFollow_FollowIsIdempotentAndNormalized(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, following)
 
-	// Unfollowing is idempotent too
-	require.NoError(t, harness.tagFollow.Unfollow(session, userID, "Apple"))
-	require.NoError(t, harness.tagFollow.Unfollow(session, userID, "Apple"))
+	// Unfollowing is idempotent too, and names the tag as it was followed, or else by its value
+	removed, err := harness.tagFollow.Unfollow(session, userID, "＃ＡＰＰＬＥ")
+	require.NoError(t, err)
+	require.Equal(t, "Apple", removed.Toot(tagTestHost).Name)
+
+	removed, err = harness.tagFollow.Unfollow(session, userID, "#APPLE")
+	require.NoError(t, err)
+	require.Equal(t, "apple", removed.Toot(tagTestHost).Name)
+	require.Equal(t, tagTestHost+"/tags/apple", removed.Toot(tagTestHost).URL)
+
+	_, err = harness.tagFollow.Unfollow(session, userID, "2026")
+	require.True(t, derp.IsBadRequest(err))
 
 	following, err = harness.tagFollow.IsFollowing(session, userID, "apple")
 	require.NoError(t, err)
@@ -364,7 +373,8 @@ func TestTagFollow_FollowQueuesSyncAndBackfillOnce(t *testing.T) {
 	require.Empty(t, spool.Drain())
 
 	// Unfollowing queues the sync, which will Undo the relay if this was the last follower
-	require.NoError(t, harness.tagFollow.Unfollow(session, userID, "apple"))
+	_, err = harness.tagFollow.Unfollow(session, userID, "apple")
+	require.NoError(t, err)
 	require.Len(t, tasksNamed(spool.Drain(), TaskRelaySubscriptionSync), 1)
 }
 
@@ -551,7 +561,8 @@ func TestTagFollow_UnfollowRemovesOnlyTheTagsItems(t *testing.T) {
 	require.NoError(t, err)
 
 	// Unfollow #apple
-	require.NoError(t, harness.tagFollow.Unfollow(session, userID, "#apple"))
+	_, err = harness.tagFollow.Unfollow(session, userID, "#apple")
+	require.NoError(t, err)
 
 	remaining := make(map[string]model.NewsItem)
 	for _, item := range harness.newsItems(t, userID) {
@@ -644,7 +655,8 @@ func TestTagFollow_BackfillOffersOnlyToTheFollower(t *testing.T) {
 	require.Empty(t, harness.newsItems(t, oldFollower), "a backfill is for the new follower alone")
 
 	// A User who unfollowed before the backfill ran gets nothing
-	require.NoError(t, harness.tagFollow.Unfollow(session, oldFollower, "apple"))
+	_, err = harness.tagFollow.Unfollow(session, oldFollower, "apple")
+	require.NoError(t, err)
 
 	count, err = harness.tagFollow.Backfill(session, oldFollower, "apple")
 	require.NoError(t, err)
@@ -743,12 +755,14 @@ func TestRelaySubscription_DemandTransitions(t *testing.T) {
 	require.Equal(t, model.RelaySubscriptionStateActive, harness.loadSubscription(t, "apple").StateID)
 
 	// 2 -> 1: still wanted, nothing sent
-	require.NoError(t, harness.tagFollow.Unfollow(session, alice, "apple"))
+	_, err = harness.tagFollow.Unfollow(session, alice, "apple")
+	require.NoError(t, err)
 	require.NoError(t, harness.relay.Sync(session, model.RelaySubscriptionKindTag, "apple"))
 	require.Empty(t, sentActivities(spool.Drain(), vocab.ActivityTypeUndo))
 
 	// 1 -> 0: one Undo of our Follow, addressed to the relay actor
-	require.NoError(t, harness.tagFollow.Unfollow(session, bob, "apple"))
+	_, err = harness.tagFollow.Unfollow(session, bob, "apple")
+	require.NoError(t, err)
 	require.NoError(t, harness.relay.Sync(session, model.RelaySubscriptionKindTag, "apple"))
 
 	undos := sentActivities(spool.Drain(), vocab.ActivityTypeUndo)

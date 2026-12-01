@@ -55,7 +55,7 @@ func (s StepFollowTags) Post(builder Builder, _ io.Writer) PipelineBehavior {
 	case step.FollowTagsActionUnfollow:
 
 		for _, tag := range values["tag"] {
-			if err := tagFollowService.Unfollow(session, userID, tag); err != nil {
+			if _, err := tagFollowService.Unfollow(session, userID, tag); err != nil {
 				return Halt().WithError(derp.Wrap(err, location, "Unfollowing hashtag", tag))
 			}
 		}

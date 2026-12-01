@@ -1,15 +1,11 @@
 package mastodon
 
 import (
-	"net/url"
-	"strings"
-
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/server"
 	"github.com/benpate/derp"
 	"github.com/benpate/toot/object"
 	"github.com/benpate/toot/txn"
-	"github.com/benpate/uri"
 )
 
 // https://docs.joinmastodon.org/methods/tags/#follow
@@ -45,7 +41,8 @@ func PostTag_Follow(serverFactory *server.Factory) func(model.Authorization, txn
 // https://docs.joinmastodon.org/methods/tags/#unfollow
 //
 // PostTag_Unfollow stops the caller following a hashtag.  It is idempotent, and removes from the home
-// timeline the posts that only this tag brought.
+// timeline the posts that only this tag brought.  It answers with the tag as Follow does: the
+// spelling the User followed it under, or the normalized value for a tag they did not follow.
 func PostTag_Unfollow(serverFactory *server.Factory) func(model.Authorization, txn.PostTag_Unfollow) (object.Tag, error) {
 
 	const location = "handler.mastodon.PostTag_Unfollow"
@@ -60,18 +57,16 @@ func PostTag_Unfollow(serverFactory *server.Factory) func(model.Authorization, t
 
 		defer cancel()
 
-		if err := factory.TagFollow().Unfollow(session, auth.UserID, t.ID); err != nil {
+		tagFollow, err := factory.TagFollow().Unfollow(session, auth.UserID, t.ID)
+
+		if err != nil {
 			return object.Tag{}, tagError(err, location, t.ID)
 		}
 
-		name := strings.TrimLeft(strings.TrimSpace(t.ID), "#")
-
-		return object.Tag{
-			Name:      name,
-			URL:       uri.GuessProtocolForHostname(t.Host) + t.Host + "/tags/" + url.PathEscape(name),
-			History:   []object.TagHistory{},
-			Following: false,
-		}, nil
+		// The tag as Follow names it: its stored spelling, never the raw path segment
+		result := tagFollow.Toot(factory.Host())
+		result.Following = false
+		return result, nil
 	}
 }
 
