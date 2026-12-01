@@ -1,0 +1,103 @@
+package asnormalizer
+
+import (
+	"testing"
+
+	"github.com/benpate/hannibal/streams"
+	"github.com/stretchr/testify/require"
+)
+
+// TestActor_KeepsConsentFlagsAndTheirAbsence keeps discoverable and indexable whenever they are published,
+// FALSE included, and leaves them out when they are not.  Until 2026-12-01 indexable was dropped and
+// discoverable kept only when TRUE, so a RemoteProfile could never see an account say no.
+func TestActor_KeepsConsentFlagsAndTheirAbsence(t *testing.T) {
+
+	refusing := Actor(streams.NewDocument(map[string]any{
+		"type":         "Person",
+		"id":           "https://example.com/users/ben",
+		"discoverable": false,
+		"indexable":    false,
+		"suspended":    false,
+		"memorial":     false,
+	}))
+
+	require.Equal(t, false, refusing["discoverable"])
+	require.Equal(t, false, refusing["indexable"])
+	require.Equal(t, false, refusing["suspended"])
+	require.Equal(t, false, refusing["memorial"])
+
+	consenting := Actor(streams.NewDocument(map[string]any{
+		"type":         "Person",
+		"id":           "https://example.com/users/amy",
+		"discoverable": true,
+		"indexable":    true,
+		"suspended":    true,
+		"memorial":     true,
+	}))
+
+	require.Equal(t, true, consenting["discoverable"])
+	require.Equal(t, true, consenting["indexable"])
+	require.Equal(t, true, consenting["suspended"])
+	require.Equal(t, true, consenting["memorial"])
+
+	silent := Actor(streams.NewDocument(map[string]any{
+		"type": "Person",
+		"id":   "https://pixel.example/users/cat",
+	}))
+
+	for _, property := range []string{"discoverable", "indexable", "suspended", "memorial", "featuredTags", "accountType", "summaryMap", "nameMap"} {
+		require.NotContains(t, silent, property, "an absent "+property+" stays absent")
+	}
+}
+
+// TestActor_KeepsFeaturedTags keeps the featuredTags collection, as a URL or embedded
+func TestActor_KeepsFeaturedTags(t *testing.T) {
+
+	linked := Actor(streams.NewDocument(map[string]any{
+		"type":         "Person",
+		"id":           "https://example.com/users/ben",
+		"featuredTags": "https://example.com/users/ben/collections/tags",
+	}))
+
+	require.Equal(t, "https://example.com/users/ben/collections/tags", linked["featuredTags"])
+
+	embedded := Actor(streams.NewDocument(map[string]any{
+		"type": "Person",
+		"id":   "https://example.com/users/ben",
+		"featuredTags": map[string]any{
+			"type":  "Collection",
+			"items": []any{map[string]any{"type": "Hashtag", "name": "#books"}},
+		},
+	}))
+
+	collection, isMap := embedded["featuredTags"].(map[string]any)
+	require.True(t, isMap)
+	require.Equal(t, "Collection", collection["type"])
+}
+
+// TestActor_KeepsAccountTypeAndLanguageMaps keeps a plain accountType string and the bio's and name's
+// language maps, and drops a value of the wrong shape
+func TestActor_KeepsAccountTypeAndLanguageMaps(t *testing.T) {
+
+	result := Actor(streams.NewDocument(map[string]any{
+		"type":        "Person",
+		"id":          "https://example.com/users/ben",
+		"accountType": "WRITER",
+		"summaryMap":  map[string]any{"en": "Poems. #NoAI", "de": "Gedichte.", "xx": 42},
+		"nameMap":     map[string]any{"en": "Ben"},
+	}))
+
+	require.Equal(t, "WRITER", result["accountType"])
+	require.Equal(t, map[string]string{"en": "Poems. #NoAI", "de": "Gedichte."}, result["summaryMap"])
+	require.Equal(t, map[string]string{"en": "Ben"}, result["nameMap"])
+
+	wrongShape := Actor(streams.NewDocument(map[string]any{
+		"type":        "Person",
+		"id":          "https://example.com/users/ben",
+		"accountType": map[string]any{"name": "WRITER"},
+		"summaryMap":  "not a map",
+	}))
+
+	require.NotContains(t, wrongShape, "accountType")
+	require.NotContains(t, wrongShape, "summaryMap")
+}

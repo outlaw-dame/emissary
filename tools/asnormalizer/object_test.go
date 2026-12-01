@@ -148,6 +148,6 @@ func TestActor_KeepsDiscoveryAndMove(t *testing.T) {
 		"id":   "https://example.com/users/amy",
 	}))
 
-	require.NotContains(t, plain, "discoverable", "only an opted-in account stores the setting")
+	require.NotContains(t, plain, "discoverable", "an account that publishes no setting stores none")
 	require.NotContains(t, plain, "movedTo")
 }
