@@ -1,0 +1,20 @@
+<!-- The Newsfeed's segments, above the whole inbox.  Each tab reloads <main> with ?segment=, so a reload or a
+     copied link keeps the segment.  Which follows are Subscriptions is decided in service.Following.PublicationIDs. -->
+{{- $segment := .Segment -}}
+
+<div role="tablist" aria-label="Newsfeed" class="flex-row text-sm margin-bottom-lg">
+	{{- range $tab := array (array "" "All") (array "subscriptions" "Subscriptions") (array "foryou" "For You") (array "saved" "Saved") -}}
+		{{- $value := index $tab 0 -}}
+		<a role="tab"
+			id="segment-{{if eq `` $value}}all{{else}}{{$value}}{{end}}"
+			href="/@me/newsfeed/feed{{if ne `` $value}}?segment={{$value}}{{end}}"
+			hx-boost="true"
+			hx-target="main"
+			hx-swap="innerHTML transition:true show:none"
+			hx-push-url="true"
+			aria-selected="{{if eq $segment $value}}true{{else}}false{{end}}"
+			class="button turboclick{{if eq $segment $value}} selected{{end}}">
+			{{- index $tab 1 -}}
+		</a>
+	{{- end -}}
+</div>

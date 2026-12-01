@@ -1,3 +1,4 @@
+{{- $segment := .Segment -}}
 {{- $folders := .FoldersWithSelection "FOLDER" -}}
 {{- $folder := $folders.Selected -}}
 
@@ -18,7 +19,7 @@
 	{{- if and (eq "" (.QueryParam "remote")) (eq "" (.QueryParam "welcome")) -}}
 
 		<div 
-			hx-get="/@me/newsfeed/list-before?folderId={{$folderID}}&origin.followingId={{$internalID}}&readDate=LT:{{.Now}}000"
+			hx-get="/@me/newsfeed/list-before?segment={{$segment}}&folderId={{$folderID}}&origin.followingId={{$internalID}}&readDate=LT:{{.Now}}000"
 			hx-target="this"
 			hx-trigger="click once"
 			hx-swap="beforebegin"
@@ -68,7 +69,7 @@
 		<!-- Target zone to load additional pages once we scroll down this far -->
 		{{- $lastMessage := $inbox.Last -}}
 		<div 
-			hx-get="/@me/newsfeed/list?folderId={{$folderID}}&origin.followingId={{$internalID}}&rank=GT:{{$lastMessage.Rank}}&read=false&remote=true"
+			hx-get="/@me/newsfeed/list?segment={{$segment}}&folderId={{$folderID}}&origin.followingId={{$internalID}}&rank=GT:{{$lastMessage.Rank}}&read=false&remote=true"
 			hx-push-url="false" 
 			hx-trigger="intersect once" 
 			hx-target="this" 

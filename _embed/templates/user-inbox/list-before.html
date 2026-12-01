@@ -1,3 +1,4 @@
+{{- $segment := .Segment -}}
 {{- $inbox := .Inbox.Top12.ByCreateDate.Reverse.Slice.Reverse -}}
 
 {{- if gt (len $inbox) 0 -}}
@@ -13,7 +14,7 @@
 
 	{{- if eq 12 (len $inbox) -}}
 		<div 
-			hx-get="/@me/newsfeed/list-before?folderId={{$folderID}}&origin.followingId={{$internalID}}&readDate=LT:{{$firstMessage.ReadDate}}"
+			hx-get="/@me/newsfeed/list-before?segment={{$segment}}&folderId={{$folderID}}&origin.followingId={{$internalID}}&readDate=LT:{{$firstMessage.ReadDate}}"
 			hx-target="this"
 			hx-swap="outerHTML"
 			hx-push-url="false"

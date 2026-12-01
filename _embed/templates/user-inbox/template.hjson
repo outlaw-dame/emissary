@@ -344,6 +344,15 @@
 			]
 		}
 
+		// The Newsfeed's Saved segment: the User's saved articles, from their bookmarks' snapshots
+		saved: {
+			roles: ["self"]
+			steps: [
+				{do:"set-header", name:"Cache-Control", value:"no-store"}
+				{do: "view-html"}
+			]
+		}
+
 		list-before: {
 			roles: ["self"]
 			steps:[

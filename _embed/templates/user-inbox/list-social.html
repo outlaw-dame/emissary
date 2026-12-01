@@ -1,3 +1,4 @@
+{{- $segment := .Segment -}}
 {{- $inbox := .Inbox.Top6.ByPublishDate.Reverse.Slice -}}
 {{- $folderID := .QueryParam "folderId" -}}
 {{- $internalID := .QueryParam "origin.followingId" -}}
@@ -6,7 +7,7 @@
 
 	{{- if $inbox.IsLength 6 -}}
 		<div 
-			hx-get="/@me/newsfeed/list?folderId={{$folderID}}&origin.followingId={{$internalID}}&rank=LT:{{$inbox.Last.Rank}}&read=false&remote=true"
+			hx-get="/@me/newsfeed/list?segment={{$segment}}&folderId={{$folderID}}&origin.followingId={{$internalID}}&rank=LT:{{$inbox.Last.Rank}}&read=false&remote=true"
 			hx-push-url="false" 
 			hx-trigger="intersect once" 
 			hx-target="#social-load-more" 
