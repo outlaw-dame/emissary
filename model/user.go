@@ -306,6 +306,8 @@ func (user User) GetJSONLD() mapof.Any {
 		vocab.ContextTypeSecurity,
 		vocab.ContextTypeToot,
 		ContextMastodonTerms,
+		vocab.ContextTypeGoToSocial,
+		ContextCanFeature,
 		// TEMPORARY: the MLS context (0.4.0) has an invalid "@type": "id" that fails strict
 		// JSON-LD expansion, so Funkwhale cannot follow any Emissary actor. Restore once
 		// swicg/activitypub-e2ee fixes it. See model/AGENTS.md.
@@ -328,6 +330,9 @@ func (user User) GetJSONLD() mapof.Any {
 		vocab.PropertyOutbox:            user.ActivityPubOutboxURL(),
 		vocab.PropertyFollowing:         user.ActivityPubFollowingURL(),
 		vocab.PropertyFollowers:         user.ActivityPubFollowersURL(),
+
+		// Who may feature this User in a Collection (Mastodon 4.6, FEP-7aa9), from IsDiscoverable
+		vocab.PropertyInteractionPolicy: user.InteractionPolicyJSONLD(),
 
 		// Removed "Liked" for now.
 		// vocab.PropertyLiked:             user.ActivityPubLikedURL(),

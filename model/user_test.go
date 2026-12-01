@@ -169,6 +169,10 @@ func TestUser_CalcProfileFingerprint(t *testing.T) {
 	})
 	changes("isIndexable", func(u *User) { u.IsIndexable = true })
 
+	// isDiscoverable changes the fingerprint twice over: toot:discoverable, and the
+	// interactionPolicy.canFeature published from it
+	changes("isDiscoverable", func(u *User) { u.IsDiscoverable = true })
+
 	// Fields peers can NOT see -> fingerprint unchanged -> no Update on login-adjacent
 	// saves. location and isPublic are deliberate: neither appears in GetJSONLD today,
 	// and isPublic affects only the Update's ADDRESSING.
