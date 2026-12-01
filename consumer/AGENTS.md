@@ -64,6 +64,8 @@ The task ([publishRealtimeMessage.go](publishRealtimeMessage.go)) delivers to `f
 
 `SyncStreamSourceAttachment` downloads one file that a synchronized page links to. It runs through `WithFactory` and a plain session, deliberately **not** `WithSession`: a download can outlast MongoDB's 60-second transaction limit, and a retried transaction would download the file again. It is also at priority 16 and signed per attachment. The StreamSource status hooks ignore it, because it writes only its own Attachment (see [../service/AGENTS.md](../service/AGENTS.md)).
 
+`RefreshRemoteProfile` runs the same way, through `WithFactory` and a plain session, because it fetches an actor and up to four collection pages from another server. Its writes are single atomic updates guarded by `fetchedDate`, so they need no transaction (see [../service/AGENTS.md](../service/AGENTS.md)).
+
 A missing case in `PreProcessor` is silent: the name falls through, `Priority` keeps its `-1` sentinel, and `prepareTask` swaps in the queue default. So a test asking "is the priority low enough?" passes against `-1` and proves nothing. Assert the exact value.
 
 ## New tasks need a case in `PreProcessor` too
