@@ -360,7 +360,100 @@ func (w Inbox) Inbox() (QueryBuilder[model.NewsItem], error) {
 		}
 	}
 
+	// ?segment= narrows the list to one of the Newsfeed's segments
+	segmentCriteria, err := w.segmentCriteria(w.Segment())
+
+	if err != nil {
+		return QueryBuilder[model.NewsItem]{}, derp.Wrap(err, location, "Building Newsfeed segment")
+	}
+
+	criteria = exp.And(criteria, segmentCriteria)
+
 	return NewQueryBuilder[model.NewsItem](w._factory.NewsFeed(), w._session, criteria), nil
+}
+
+// Newsfeed segments.  Subscriptions holds the original posts of the writers, journalists, creators, and
+// organizations the User follows or subscribes to; For You holds everything else: posts from standard
+// accounts, boosts and reactions (by anyone), followed hashtags, and automated accounts.  Saved lists
+// saved articles and is drawn from Bookmarks, not the inbox.
+const (
+	NewsfeedSegmentAll           = ""
+	NewsfeedSegmentSubscriptions = "subscriptions"
+	NewsfeedSegmentForYou        = "foryou"
+	NewsfeedSegmentSaved         = "saved"
+)
+
+// Segment returns the Newsfeed segment named by ?segment=, or "" (the whole inbox) for any other value
+func (w Inbox) Segment() string {
+
+	// RULE: A folder is its own view, so no segment applies inside one
+	if folderID, err := primitive.ObjectIDFromHex(w._request.URL.Query().Get("folderId")); (err == nil) && !folderID.IsZero() {
+		return NewsfeedSegmentAll
+	}
+
+	switch segment := w._request.URL.Query().Get("segment"); segment {
+	case NewsfeedSegmentSubscriptions, NewsfeedSegmentForYou, NewsfeedSegmentSaved:
+		return segment
+	}
+
+	return NewsfeedSegmentAll
+}
+
+// segmentCriteria returns the inbox filter for a segment.  Which follows are publications is decided by
+// service.Following.PublicationIDs, which combines every signal (see service/AGENTS.md).  A boost or a
+// reaction is For You even from a publication, because it is someone else's post.
+func (w Inbox) segmentCriteria(segment string) (exp.Expression, error) {
+
+	if (segment != NewsfeedSegmentSubscriptions) && (segment != NewsfeedSegmentForYou) {
+		return exp.All(), nil
+	}
+
+	publications, err := w._factory.Following().PublicationIDs(w._session, w._user)
+
+	if err != nil {
+		return nil, derp.Wrap(err, "build.Inbox.segmentCriteria", "Loading publications")
+	}
+
+	publicationIDs := make([]primitive.ObjectID, 0, len(publications))
+
+	for followingID := range publications {
+		publicationIDs = append(publicationIDs, followingID)
+	}
+
+	return newsfeedSegmentCriteria(segment, publicationIDs), nil
+}
+
+// newsfeedSegmentCriteria splits the inbox between Subscriptions (original posts from publications) and For
+// You (everything else, including items with no Following at all, such as followed hashtags)
+func newsfeedSegmentCriteria(segment string, publicationIDs []primitive.ObjectID) exp.Expression {
+
+	// RULE: MongoDB refuses $in and $nin with a null list, so no publications is an empty one
+	if publicationIDs == nil {
+		publicationIDs = []primitive.ObjectID{}
+	}
+
+	// A publication's own post: any Following on record as delivering it as PRIMARY (primaryFollowingIds), or,
+	// for items saved before that list existed, a PRIMARY origin
+	publicationPost := exp.Or(
+		exp.In("primaryFollowingIds", publicationIDs),
+		exp.In("origin.followingId", publicationIDs).AndEqual("origin.type", model.OriginTypePrimary),
+	)
+
+	if segment == NewsfeedSegmentSubscriptions {
+		return publicationPost
+	}
+
+	if segment == NewsfeedSegmentForYou {
+		return exp.And(
+			exp.NotIn("primaryFollowingIds", publicationIDs),
+			exp.Or(
+				exp.NotIn("origin.followingId", publicationIDs),
+				exp.NotEqual("origin.type", model.OriginTypePrimary),
+			),
+		)
+	}
+
+	return exp.All()
 }
 
 // Annotations returns a QueryBuilder for the signed-in User's annotations, newest first.

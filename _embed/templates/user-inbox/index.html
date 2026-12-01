@@ -1,3 +1,4 @@
+{{- $segment := .Segment -}}
 {{- $isMobile := .IsMobile -}}
 {{- $isDesktop := not $isMobile -}}
 {{- $folders := .FoldersWithSelection "FOLDER" }}
@@ -9,7 +10,7 @@
 
 <!-- RULE: an empty, unfiltered inbox or folder shows a welcome instead of the heading and Follow button (see AGENTS.md). -->
 {{- $isWelcome := false -}}
-{{- if $filter.IsZero -}}
+{{- if and $filter.IsZero (eq "" $segment) -}}
 	{{- $isWelcome = .Inbox.Top1.Slice.IsEmpty -}}
 {{- end -}}
 
@@ -84,8 +85,13 @@
 		</div>
 		{{- end -}}
 
+		<!-- The Newsfeed's segments, on the whole inbox only: a folder is its own view (see AGENTS.md) -->
+		{{- if not $selectedFolder -}}
+			{{- template "newsfeed-segments" . -}}
+		{{- end -}}
+
 		<div 
-			hx-get="/@me/newsfeed/list?folderId={{$folderID}}&origin.followingId={{$followingID}}{{if $isWelcome}}&welcome={{if $selectedFolder}}folder{{else}}inbox{{end}}{{end}}"
+			hx-get="/@me/newsfeed/{{if eq `saved` $segment}}saved?{{else}}list?segment={{$segment}}{{end}}&folderId={{$folderID}}&origin.followingId={{$followingID}}{{if $isWelcome}}&welcome={{if $selectedFolder}}folder{{else}}inbox{{end}}{{end}}"
 			hx-trigger="revealed"
 			hx-target="this"
 			hx-swap="outerHTML"

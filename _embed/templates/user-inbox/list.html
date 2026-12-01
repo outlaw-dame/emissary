@@ -1,3 +1,4 @@
+{{- $segment := .Segment -}}
 {{- $folders := .FoldersWithSelection "FOLDER" -}}
 {{- $folder := $folders.Selected -}}
 
@@ -18,7 +19,7 @@
 	{{- if and (eq "" (.QueryParam "remote")) (eq "" (.QueryParam "welcome")) -}}
 
 		<div 
-			hx-get="/@me/newsfeed/list-before?folderId={{$folderID}}&origin.followingId={{$internalID}}&readDate=LT:{{.Now}}000"
+			hx-get="/@me/newsfeed/list-before?segment={{$segment}}&folderId={{$folderID}}&origin.followingId={{$internalID}}&readDate=LT:{{.Now}}000"
 			hx-target="this"
 			hx-trigger="click once"
 			hx-swap="beforebegin"
@@ -68,7 +69,7 @@
 		<!-- Target zone to load additional pages once we scroll down this far -->
 		{{- $lastMessage := $inbox.Last -}}
 		<div 
-			hx-get="/@me/newsfeed/list?folderId={{$folderID}}&origin.followingId={{$internalID}}&rank=GT:{{$lastMessage.Rank}}&read=false&remote=true"
+			hx-get="/@me/newsfeed/list?segment={{$segment}}&folderId={{$folderID}}&origin.followingId={{$internalID}}&rank=GT:{{$lastMessage.Rank}}&read=false&remote=true"
 			hx-push-url="false" 
 			hx-trigger="intersect once" 
 			hx-target="this" 
@@ -84,7 +85,13 @@
 			{{- else if eq "folder" (.QueryParam "welcome") -}}
 				{{- template "newsfeed-welcome-folder" . -}}
 			{{- else -}}
+				{{- if eq "subscriptions" $segment -}}
+				<h2 class="text-gray">No posts from the writers, journalists, creators, and publications you follow yet. Posts from everyone else are in For You.</h2>
+			{{- else if eq "foryou" $segment -}}
+				<h2 class="text-gray">Nothing in For You yet. Follow people and hashtags, and their posts will show up here.</h2>
+			{{- else -}}
 				<h2 class="text-gray">This inbox is empty. When you <span hx-get="/@me/settings/following-search?folderId={{$folderID}}" class="nowrap link turboclick">follow someone</span> then their posts will show up here.</h2>
+			{{- end -}}
 				<div style="height:100dvh"></div>
 			{{- end -}}
 		{{- else -}}

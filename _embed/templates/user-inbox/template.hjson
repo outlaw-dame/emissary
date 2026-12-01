@@ -329,7 +329,7 @@
 			steps:[
 				// Redirects to the News Feed, or to /folder when ?folderId= is set
 				{do:"if", condition:"{{eq `` (.QueryParam `folderId`)}}", then:[
-					{do:"redirect-to", url:"/@me/newsfeed/feed"}
+					{do:"redirect-to", url:"/@me/newsfeed/feed{{with .Segment}}?segment={{.}}{{end}}"}
 				], else:[
 					{do:"redirect-to", url:"/@me/newsfeed/folder?folderId={{.QueryParam `folderId`}}"}
 				]}
@@ -337,6 +337,15 @@
 		}
 
 		list: {
+			roles: ["self"]
+			steps: [
+				{do:"set-header", name:"Cache-Control", value:"no-store"}
+				{do: "view-html"}
+			]
+		}
+
+		// The Newsfeed's Saved segment: the User's saved articles, from their bookmarks' snapshots
+		saved: {
 			roles: ["self"]
 			steps: [
 				{do:"set-header", name:"Cache-Control", value:"no-store"}
