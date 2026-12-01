@@ -47,3 +47,8 @@ const TopicDirectMessageSent = 12
 // NotificationLog grows.  It is sent by every server's change watcher, so a reader on any server wakes
 // whichever server wrote the entry.  It carries no data: the reader re-reads the log.
 const TopicNotificationLog = 13
+
+// TopicAccessLog wakes the durable access streams (/@guest/streams/access) when an Identity's AccessLog grows,
+// meaning what that Identity may read has changed.  It is addressed by the IDENTITY's ID, is sent by every
+// server's change watcher, and carries no data: the reader re-reads the log.
+const TopicAccessLog = 14
