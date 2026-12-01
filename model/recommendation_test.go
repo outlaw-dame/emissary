@@ -109,7 +109,7 @@ func TestUser_RecommendFields(t *testing.T) {
 	require.Error(t, err)
 }
 
-// TestNotification_RecommendChannel surfaces a RECOMMEND through the FOLLOW channel, and has no Mastodon type
+// TestNotification_RecommendChannel surfaces a RECOMMEND through its own channel, and has no Mastodon type
 func TestNotification_RecommendChannel(t *testing.T) {
 
 	notification := NewNotification()

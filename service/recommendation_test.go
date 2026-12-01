@@ -186,7 +186,7 @@ func TestNotifyRecommend_Notification(t *testing.T) {
 	require.Equal(t, "The Paper", notification.Actor.Name)
 	require.Equal(t, owner.ActivityPubURL(), notification.Actor.ProfileURL)
 	require.Equal(t, activity.ID(), notification.ActivityID)
-	require.Equal(t, []string{model.NotificationChannelFollow}, notification.Channels())
+	require.Equal(t, []string{model.NotificationChannelRecommend}, notification.Channels())
 
 	require.Equal(t, "Who we read", plainText(recommendsName(&owner)))
 	require.Equal(t, "Recommends", recommendsName(&recipient))
