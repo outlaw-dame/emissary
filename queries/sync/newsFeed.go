@@ -48,6 +48,25 @@ func NewsFeed(ctx context.Context, database *mongo.Database) error {
 				SetPartialFilterExpression(bson.M{"deleteDate": 0}),
 		},
 
+		// The NewsItems that a followed hashtag brought, for cleanup when the User unfollows it
+		"idx_NewsFeed_User_MatchedTags": mongo.IndexModel{
+			Keys: bson.D{
+				{Key: "userId", Value: 1},
+				{Key: "matchedTags", Value: 1},
+			},
+			Options: options.Index().
+				SetPartialFilterExpression(bson.M{"deleteDate": 0, "matchedTags": bson.M{"$exists": true}}),
+		},
+
+		// NewsItems that only a followed hashtag brought, oldest first, for the retention purge
+		"idx_NewsFeed_Tag_CreateDate": mongo.IndexModel{
+			Keys: bson.D{
+				{Key: "createDate", Value: 1},
+			},
+			Options: options.Index().
+				SetPartialFilterExpression(bson.M{"deleteDate": 0, "origin.type": "TAG"}),
+		},
+
 		"idx_NewsFeed_User_Following": mongo.IndexModel{
 			Keys: bson.D{
 				{Key: "userId", Value: 1},

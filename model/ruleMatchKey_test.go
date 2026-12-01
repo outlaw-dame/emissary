@@ -206,3 +206,24 @@ func TestMatchKey_RoundTrip(t *testing.T) {
 		require.Contains(t, DocumentMatchKeys(document), RuleMatchKey(RuleTypeTag, "uspol"))
 	}
 }
+
+// TestDocumentMatchKeys_EveryHashtag confirms every Hashtag in a post's `tag` array contributes a TAG
+// key, not only the first.  The loop once walked `tag.Next()`, which reads the AS2 `next` property
+// rather than the array, so a TAG rule matched only a post's first hashtag.
+func TestDocumentMatchKeys_EveryHashtag(t *testing.T) {
+
+	document := streams.NewDocument(map[string]any{
+		vocab.PropertyAttributedTo: "https://mastodon.social/@alice",
+		vocab.PropertyTag: []any{
+			map[string]any{vocab.PropertyType: vocab.LinkTypeHashtag, vocab.PropertyName: "#apple"},
+			map[string]any{vocab.PropertyType: vocab.LinkTypeMention, vocab.PropertyName: "@bob"},
+			map[string]any{vocab.PropertyType: vocab.LinkTypeHashtag, vocab.PropertyName: "#Politics"},
+		},
+	})
+
+	keys := DocumentMatchKeys(document)
+
+	require.Contains(t, keys, "TAG:apple")
+	require.Contains(t, keys, "TAG:politics")
+	require.NotContains(t, keys, "TAG:bob")
+}

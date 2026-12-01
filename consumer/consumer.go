@@ -135,6 +135,18 @@ func (consumer Consumer) Run(task queue.Task) queue.Result {
 	case "ReceiveActivityPub-Move":
 		return WithSession(consumer.serverFactory, args, ReceiveActivityPubMove)
 
+	case service.TaskRelaySubscriptionSync:
+		return WithSession(consumer.serverFactory, args, RelaySubscriptionSync)
+
+	case service.TaskRelaySubscriptionSweep:
+		return WithSession(consumer.serverFactory, args, RelaySubscriptionSweep)
+
+	case service.TaskTagFanOut:
+		return WithSession(consumer.serverFactory, args, TagFollowFanOut)
+
+	case service.TaskTagBackfill:
+		return WithFactory(consumer.serverFactory, args, TagFollowBackfill)
+
 	case "ReconcileStripeSubscriptions":
 		return WithFactory(consumer.serverFactory, args, ReconcileStripeSubscriptions)
 

@@ -572,6 +572,28 @@ Opens the settings form for the Widget named by the request, using that Widget d
 
 ---
 
+## follow-tags
+
+Follows or unfollows hashtags for the signed-in User, on `POST` (Mastodon's followed tags; see `service.TagFollow`). It always acts for the signed-in User, never for the object being built, and reads its values from the request body only, never the query string, so a crafted link cannot add a tag. Following is idempotent; a new follow subscribes the domain's relay to the tag and fills the User's newsfeed with recent posts in the background. An invalid hashtag halts with a 400, and one the domain owner has blocked with a 403. Requires an authenticated User.
+
+The `interests` action is onboarding: it follows `model.InterestHashtags` for every posted `interest`, skipping any hashtag the domain owner blocked, and does nothing at all unless the body carries `consent=true`.
+
+**Attributes**
+
+| Attribute | Description |
+| --- | --- |
+| action | `follow` (the default) follows every posted `tag`; `unfollow` unfollows every posted `tag`, removing the posts only that tag brought; `interests` follows the hashtags of every posted `interest` when `consent` is `true`. An unrecognized value fails at Template load. |
+
+<br>
+
+**Example**
+
+```hjson
+{do: "follow-tags", action: "interests"}
+```
+
+---
+
 ## forward-to
 
 Sends the visitor somewhere else because they are finished with this page — after a save, a delete, or a checkout. Inside an htmx request this is the `Hx-Redirect` header, which moves the whole browser and closes any open modal; outside one it is an HTTP `303 See Other`, because `Hx-Redirect` means nothing to a browser following a plain link. Either way the visitor's whole document navigates.
