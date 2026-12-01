@@ -62,87 +62,133 @@ func (service *Following) noteArticle(session data.Session, following *model.Fol
 // PublicationIDs returns the IDs of the User's Followings whose posts belong in Subscriptions.  It
 // combines every signal: what each account declares, whether the User chose Subscribe, whether the
 // account publishes Articles (all three on the Following itself), and whether the User holds a
-// subscription, free or paid, to a creator on this server, which only Privilege records know.
+// subscription to a creator on this server, which only Privilege records know.
+//
+// RULE: Its cost follows the number of publications, never the number of follows.  The database returns
+// only the Followings that qualify, and subscribed creators and their Circles load in one query each,
+// because the result feeds every Subscriptions and For You page.  The filter mirrors
+// model.Following.IsPublication, and an automated account never qualifies.
 func (service *Following) PublicationIDs(session data.Session, user *model.User) (map[primitive.ObjectID]bool, error) {
 
 	const location = "service.Following.PublicationIDs"
 
 	result := make(map[primitive.ObjectID]bool)
 
-	followings, err := service.Range(session,
-		exp.Equal("userId", user.UserID),
-		option.Fields("_id", "profileUrl", "relation", "accountType", "isBot", "hasArticles"),
-	)
+	// Followings that qualify by their own signals
+	criteria := exp.Equal("userId", user.UserID).
+		AndNotEqual("isBot", true).
+		And(exp.Or(
+			exp.In("accountType", model.PublicationAccountTypes()),
+			exp.Equal("relation", model.FollowingRelationSubscribe),
+			exp.Equal("hasArticles", true),
+		))
 
-	if err != nil {
-		return nil, derp.Wrap(err, location, "Loading Followings", user.UserID)
+	if err := service.addFollowingIDs(session, criteria, result); err != nil {
+		return nil, derp.Wrap(err, location, "Loading publications", user.UserID)
 	}
 
-	// Actor URLs of the local creators this User subscribes to, built on first need
-	var subscribed map[string]bool
+	// Followings of local creators the User subscribes to
+	subscribed, err := service.subscribedActorURLs(session, user)
 
-	for following := range followings {
+	if err != nil {
+		return nil, derp.Wrap(err, location, "Loading subscriptions", user.UserID)
+	}
 
-		if following.IsPublication() {
-			result[following.FollowingID] = true
-			continue
-		}
+	if len(subscribed) > 0 {
 
-		// RULE: An automated account never joins Subscriptions, paid or not
-		if following.IsBot {
-			continue
-		}
+		criteria := exp.Equal("userId", user.UserID).
+			AndNotEqual("isBot", true).
+			AndIn("profileUrl", subscribed)
 
-		if subscribed == nil {
-			if subscribed, err = service.subscribedActorURLs(session, user); err != nil {
-				return nil, derp.Wrap(err, location, "Loading subscriptions", user.UserID)
-			}
-		}
-
-		if subscribed[following.ProfileURL] {
-			result[following.FollowingID] = true
+		if err := service.addFollowingIDs(session, criteria, result); err != nil {
+			return nil, derp.Wrap(err, location, "Loading subscribed follows", user.UserID)
 		}
 	}
 
 	return result, nil
 }
 
+// addFollowingIDs adds the ID of every Following that matches the criteria
+func (service *Following) addFollowingIDs(session data.Session, criteria exp.Expression, result map[primitive.ObjectID]bool) error {
+
+	followings, err := service.QueryIDOnly(session, criteria)
+
+	if err != nil {
+		return err
+	}
+
+	for _, following := range followings {
+		result[following.ID] = true
+	}
+
+	return nil
+}
+
 // subscribedActorURLs returns the ActivityPub actor URLs of the local Users this User subscribes to,
-// matched by the email address or actor URL each Privilege is bound to.  Every Privilege counts: a
-// paid purchase, and a free tier's Circle membership, which is a Subscribe as much as a payment is.
-func (service *Following) subscribedActorURLs(session data.Session, user *model.User) (map[string]bool, error) {
+// matched by the email address or actor URL each Privilege is bound to.  A purchase counts, and so does
+// membership in a Circle the creator features on their profile, which is a free tier's Subscribe.  A
+// Circle the creator keeps unfeatured (a private Friends list) is their choice, not the reader's, so it
+// does not count.  The email matches without regard to case, because a Privilege keeps the address as the
+// buyer typed it at checkout.
+func (service *Following) subscribedActorURLs(session data.Session, user *model.User) ([]string, error) {
 
 	const location = "service.Following.subscribedActorURLs"
 
-	result := make(map[string]bool)
+	clauses := []exp.Expression{
+		exp.Equal("identifierType", model.IdentifierTypeActivityPub).AndEqual("identifierValue", user.ActivityPubURL()),
+	}
 
-	privileges, err := service.privilegeService.RangeByIdentifiers(session, user.EmailAddress, "", user.ActivityPubURL())
+	if emailAddress := model.NormalizeEmailAddress(user.EmailAddress); emailAddress != "" {
+		clauses = append(clauses, exp.Equal("identifierType", model.IdentifierTypeEmail).AndEqual("identifierValue", emailAddress))
+	}
+
+	privileges, err := service.privilegeService.Range(session, exp.Or(clauses...), option.CaseSensitive(false))
 
 	if err != nil {
 		return nil, derp.Wrap(err, location, "Loading Privileges")
 	}
 
-	creatorIDs := make(map[primitive.ObjectID]bool)
+	creatorIDs := make([]primitive.ObjectID, 0)
+	circleIDs := make([]primitive.ObjectID, 0)
 
 	for privilege := range privileges {
-		creatorIDs[privilege.UserID] = true
+
+		if privilege.IsPurchase() {
+			creatorIDs = append(creatorIDs, privilege.UserID)
+		} else if privilege.IsCircle() {
+			circleIDs = append(circleIDs, privilege.CircleID)
+		}
 	}
 
-	for creatorID := range creatorIDs {
+	// Only the Circles a creator features as tiers count (one query for all of them)
+	if len(circleIDs) > 0 {
 
-		creator := model.NewUser()
+		circles, err := service.circleService.Range(session, exp.In("_id", circleIDs).AndEqual("isFeatured", true), option.Fields("_id", "userId"))
 
-		if err := service.userService.LoadByID(session, creatorID, &creator); err != nil {
-
-			// A creator who has since been deleted is no longer anyone's subscription
-			if derp.IsNotFound(err) {
-				continue
-			}
-
-			return nil, derp.Wrap(err, location, "Loading creator", creatorID)
+		if err != nil {
+			return nil, derp.Wrap(err, location, "Loading Circles")
 		}
 
-		result[creator.ActivityPubURL()] = true
+		for circle := range circles {
+			creatorIDs = append(creatorIDs, circle.UserID)
+		}
+	}
+
+	if len(creatorIDs) == 0 {
+		return []string{}, nil
+	}
+
+	// One query for every creator; one deleted since is simply absent
+	creators, err := service.userService.Range(session, exp.In("_id", creatorIDs), option.Fields("_id", "profileUrl"))
+
+	if err != nil {
+		return nil, derp.Wrap(err, location, "Loading creators")
+	}
+
+	result := make([]string, 0, len(creatorIDs))
+
+	for creator := range creators {
+		result = append(result, creator.ActivityPubURL())
 	}
 
 	return result, nil

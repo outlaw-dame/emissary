@@ -49,6 +49,11 @@ func PreProcessor(task *queue.Task) error {
 	case "SnapshotBookmark":
 		task.Priority = 16
 
+	// A Like, Dislike, or Announce that a User's inbox accepted: one fetch of the reacted-to post,
+	// then its response count and the newsfeed.  The inbox answered the sender without waiting for it.
+	case "ProcessInboxReaction":
+		task.Priority = 16
+
 	// Every StreamSource sync runs here, whether Sync Now or a webhook asked for it.  The priority
 	// alone does not make one immediate: turbine will not run a SIGNED task from memory, so a
 	// webhook's deduplicated task still waits for the storage poller.

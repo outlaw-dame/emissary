@@ -28,6 +28,7 @@ const followingMimeStack = "application/activity+json; q=1.0, text/html; q=0.9, 
 // Following manages all interactions with the Following collection
 type Following struct {
 	activityService   *ActivityStream
+	circleService     *Circle
 	folderService     *Folder
 	host              string
 	hostname          string
@@ -55,6 +56,7 @@ func NewFollowing() Following {
 // Refresh updates any stateful data that is cached inside this service.
 func (service *Following) Refresh(factory *Factory) {
 	service.activityService = factory.ActivityStream()
+	service.circleService = factory.Circle()
 	service.folderService = factory.Folder()
 	service.host = factory.Host()
 	service.hostname = factory.Hostname()
