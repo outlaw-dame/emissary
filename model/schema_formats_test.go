@@ -56,6 +56,7 @@ func modelSchemas() map[string]schema.Element {
 		"SearchTagSchema":         SearchTagSchema(),
 		"RelaySubscriptionSchema": RelaySubscriptionSchema(),
 		"TagFollowSchema":         TagFollowSchema(),
+		"RecommendationSchema":    RecommendationSchema(),
 		"StreamSchema":            StreamSchema(),
 		"StreamWidgetSchema":      StreamWidgetSchema(),
 		"TagListSchema":           TagListSchema(),

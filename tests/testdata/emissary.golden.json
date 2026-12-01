@@ -6923,6 +6923,7 @@
 		},
 		"template:user-settings/visibility-form/0:edit": {
 			"fields": [
+				"allowRecommend (toggle, schema.Boolean)",
 				"isBridgeBluesky (toggle, schema.Boolean)",
 				"isDiscoverable (toggle, schema.Boolean)",
 				"isIndexable (toggle, schema.Boolean)",
@@ -6931,6 +6932,7 @@
 			"scenarios": {
 				"absent": {
 					"types": {
+						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
@@ -6939,6 +6941,7 @@
 				},
 				"empty": {
 					"types": {
+						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
@@ -6947,6 +6950,7 @@
 				},
 				"hostile": {
 					"types": {
+						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
@@ -6960,6 +6964,7 @@
 						"isPublic": "bool true"
 					},
 					"types": {
+						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",

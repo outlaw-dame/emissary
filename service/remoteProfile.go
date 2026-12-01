@@ -373,6 +373,34 @@ func loadSameHost(actor streams.Document, value streams.Document) (streams.Docum
 	return loaded, true
 }
 
+// LoadByActorID loads the stored profile of one remote actor.  It returns a NotFound error when the actor has
+// never been read.
+func (service *RemoteProfile) LoadByActorID(session data.Session, actorID string, profile *model.RemoteProfile) error {
+
+	if err := service.collection(session).Load(notDeleted(exp.Equal("actorId", actorID)), profile); err != nil {
+		return derp.Wrap(err, "service.RemoteProfile.LoadByActorID", "Loading RemoteProfile", actorID)
+	}
+
+	return nil
+}
+
+// QueryByActorIDs returns the stored profiles of the provided remote actors.  Actors never read are missing
+// from the result.
+func (service *RemoteProfile) QueryByActorIDs(session data.Session, actorIDs []string) ([]model.RemoteProfile, error) {
+
+	result := make([]model.RemoteProfile, 0, len(actorIDs))
+
+	if len(actorIDs) == 0 {
+		return result, nil
+	}
+
+	if err := service.collection(session).Query(&result, notDeleted(exp.In("actorId", actorIDs))); err != nil {
+		return nil, derp.Wrap(err, "service.RemoteProfile.QueryByActorIDs", "Querying RemoteProfiles")
+	}
+
+	return result, nil
+}
+
 // QueryRecommendableByTags returns recommendable accounts that feature any of the provided hashtags
 func (service *RemoteProfile) QueryRecommendableByTags(session data.Session, tags []string, maxRows int) ([]model.RemoteProfile, error) {
 

@@ -186,6 +186,11 @@ func TestUser_CalcProfileFingerprint(t *testing.T) {
 	same("location", func(u *User) { u.Location = "Underground Bunker" })
 	same("isPublic", func(u *User) { u.IsPublic = true })
 	same("profileFingerprint", func(u *User) { u.ProfileFingerprint = "feedface" })
+
+	// The Recommends list and the opt-out from it are Qwerty's own, and never federate
+	same("noRecommend", func(u *User) { u.NoRecommend = true })
+	same("recommendsName", func(u *User) { u.RecommendsName = "Who we read" })
+	same("recommendsSummary", func(u *User) { u.RecommendsSummary = "Writers we like" })
 }
 
 // TestUser_HashedPasswordAccessors pins the steranko.User contract: dumb accessors

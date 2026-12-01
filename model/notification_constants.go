@@ -20,6 +20,11 @@ const NotificationTypeAnnounce = "ANNOUNCE"
 // NotificationTypeFollow identifies a Notification created because someone began following the recipient
 const NotificationTypeFollow = "FOLLOW"
 
+// NotificationTypeRecommend identifies a Notification created because a local publication added the
+// recipient to its Recommends list.  It surfaces through the FOLLOW channel, as another sign that someone
+// is pointing readers at the recipient, and has no Mastodon API equivalent.
+const NotificationTypeRecommend = "RECOMMEND"
+
 // NotificationTypeDirect identifies a Notification created because someone sent the
 // recipient a PRIVATE message, and outranks REPLY and MENTION in the classification ladder
 const NotificationTypeDirect = "DIRECT"

@@ -93,6 +93,7 @@ type Factory struct {
 	pushSubscriptionService  PushSubscription
 	bookmarkService          Bookmark
 	remoteProfileService     RemoteProfile
+	recommendationService    Recommendation
 	responseService          Response
 	webPushService           WebPush
 	mobilePushService        MobilePush
@@ -187,6 +188,7 @@ func NewFactory(serverFactory ServerFactory, domain config.Domain, port string, 
 	factory.pushSubscriptionService = NewPushSubscription()
 	factory.bookmarkService = NewBookmark()
 	factory.remoteProfileService = NewRemoteProfile()
+	factory.recommendationService = NewRecommendation()
 	factory.webPushService = NewWebPush()
 	factory.mobilePushService = NewMobilePush()
 	factory.collectionItemService = NewCollectionItem()
@@ -274,6 +276,7 @@ func (factory *Factory) Refresh(newConfig config.Domain, attachmentOriginals afe
 	factory.pushSubscriptionService.Refresh(factory)
 	factory.bookmarkService.Refresh(factory)
 	factory.remoteProfileService.Refresh(factory)
+	factory.recommendationService.Refresh(factory)
 	factory.webPushService.Refresh(factory)
 	factory.mobilePushService.Refresh(factory)
 	factory.collectionItemService.Refresh(factory)
@@ -968,6 +971,11 @@ func (factory *Factory) Provider() *Provider {
 // RemoteProfile returns a fully populated RemoteProfile service
 func (factory *Factory) RemoteProfile() *RemoteProfile {
 	return &factory.remoteProfileService
+}
+
+// Recommendation returns a fully populated Recommendation service
+func (factory *Factory) Recommendation() *Recommendation {
+	return &factory.recommendationService
 }
 
 // Bookmark returns a fully populated Bookmark service

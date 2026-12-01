@@ -234,6 +234,10 @@ func notificationTabTypes(notificationType string) []string {
 
 	case model.NotificationTypeLike:
 		return []string{model.NotificationTypeLike, model.NotificationTypeDislike}
+
+	case model.NotificationTypeFollow:
+		// The Followers tab also lists the publications that recommended the User
+		return []string{model.NotificationTypeFollow, model.NotificationTypeRecommend}
 	}
 
 	return []string{notificationType}

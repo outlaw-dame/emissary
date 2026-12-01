@@ -77,6 +77,7 @@ func TestFieldProjections(t *testing.T) {
 		{"SearchTag", SearchTag{}, SearchTag{}.Fields()},
 		{"StreamSummary", StreamSummary{}, StreamSummaryFields()},
 		{"TagFollow", TagFollow{}, TagFollowFields()},
+		{"Recommendation", Recommendation{}, RecommendationFields()},
 		{"UserSummary", UserSummary{}, UserSummaryFields()},
 		{"Webhook", Webhook{}, WebhookFields()},
 	}
