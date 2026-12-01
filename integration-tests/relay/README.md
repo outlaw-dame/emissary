@@ -11,12 +11,15 @@ buzzrelay keeps a follower only after our inbox has taken its Accept. It sends t
 - **1 Follow:** the relay receives the Follow at its shared inbox, the Accept is lost, and the Following has no ActivityPub method (1a, 1b).
 - **2 Next poll:** the Following is aged by a day and one `PollFollowing-Record` task is stored, as the four-hourly sweep would. The relay receives the Follow again, its second Accept arrives, and the Following's method becomes `ACTIVITYPUB` (2a, 2b).
 - **3 Delivery:** the relay announces a post, and the post reaches the NewsFeed (3a, 3b).
+- **4 Followed hashtag:** with the domain's relay and backfill hosts pointed at the stand-in, alice follows `#Emissary` through `/@me/settings/tag-follow` (4a). The backfill puts the stand-in's tag-timeline post in her newsfeed at once (4b), the domain's `@application` actor Follows `/tag/emissary` once its signed sync task runs (4c, the first Accept lost again), and alice has no Following for the relay (4d).
+- **5 Sweep:** the subscription's Follow is aged two hours and one `RelaySubscription-Sweep` task is stored; the Follow goes again with its second Accept arriving (5a), and the subscription is ACTIVE (5b).
+- **6 Tag delivery:** the relay announces a post tagged `#fediverse` and `#Emissary` to the `@application` inbox (6a), and it reaches alice's newsfeed as its author's post, origin `TAG`, matched on `emissary` (6b).
 
 Without the fix, 2a to 3b fail.
 
 ## The stand-in
 
-[relayhelper](relayhelper/main.go) `relay` mirrors buzzrelay at commit b7f411d: `Service` actors whose inbox is their own id, a shared inbox at `/instance/{host}`, a signed GET of the follower's actor, one Accept to the follower's own inbox, and posts delivered as `Announce` with the post's URI as a string `object`, addressed only to Public, signed as `{actor}#key` over `(request-target) host date digest content-type`. It also serves the announced posts. Its `relaytest` build tag keeps it out of `go build ./...`, `go vet ./...`, and `go test ./...`.
+[relayhelper](relayhelper/main.go) `relay` mirrors buzzrelay at commit b7f411d: `Service` actors whose inbox is their own id, a shared inbox at `/instance/{host}`, a signed GET of the follower's actor, one Accept to the follower's own inbox, and posts delivered as `Announce` with the post's URI as a string `object`, addressed only to Public, signed as `{actor}#key` over `(request-target) host date digest content-type`. It also serves the announced posts, each tagged `#fediverse` and `#Emissary`, and a Mastodon-style public tag timeline at `/api/v1/timelines/tag/{tag}` for the backfill. Its `relaytest` build tag keeps it out of `go build ./...`, `go vet ./...`, and `go test ./...`.
 
 ## Prerequisites and running
 
@@ -26,7 +29,7 @@ MongoDB on `mongodb://127.0.0.1:27017` as a replica set (set `RELAY_MONGO_URI` t
 ./integration-tests/relay/run.sh
 ```
 
-It takes about a minute, most of it waiting for the server to read the stored poll task. `RELAY_KEEP=1` keeps the temporary folder with the server and relay logs.
+It takes a few minutes, most of it waiting for the server's storage poller to read the signed and stored tasks. `RELAY_KEEP=1` keeps the temporary folder with the server and relay logs.
 
 ## What it touches
 

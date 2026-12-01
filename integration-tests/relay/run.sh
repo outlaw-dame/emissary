@@ -160,6 +160,68 @@ POST="$RELAY/origin/notes/1"
 check "3a relay delivered the Announce" "$DELIVERY" grep -q ' 200' <<<"$DELIVERY"
 check "3b post reached the newsfeed" "$POST" "$HELPER" wait-newsfeed "$DB_A" "$POST" 15
 
+#############################################
+# 4. Alice follows the hashtag #emissary
+#############################################
+
+# The domain subscribes through the stand-in, and backfills from its tag timeline, so nothing here
+# reaches a real relay or server
+TAG2="emissary"
+ACTOR2="$RELAY/tag/$TAG2"
+"$HELPER" set-domain-data "$DB_A" tagRelayHost "127.0.0.1:$RELAY_PORT"
+"$HELPER" set-domain-data "$DB_A" tagBackfillHosts "127.0.0.1:$RELAY_PORT"
+sleep 2
+
+code=$(curl -s -m 30 -o /dev/null -w '%{http_code}' -b "$JAR" --data-urlencode "tag=#Emissary" "$A/@me/settings/tag-follow")
+check "4a followed #$TAG2" "HTTP $code" test "$code" == "200"
+
+BACKFILL="$RELAY/origin/notes/backfill-$TAG2"
+check "4b backfill reached the newsfeed" "$BACKFILL" "$HELPER" wait-newsfeed "$DB_A" "$BACKFILL" 30
+
+# The sync task is signed, so it waits for the server's storage poller
+STATE="$(curl -s -m 10 "$RELAY/control/state/$TAG2")"
+for _ in $(seq 1 240); do
+	STATE="$(curl -s -m 10 "$RELAY/control/state/$TAG2")"
+	[[ "$STATE" == "1 1 0" ]] && break
+	sleep 0.5
+done
+check "4c the domain followed $ACTOR2" "relay state: $STATE (its first Accept is lost)" test "$STATE" == "1 1 0"
+
+COUNT="$("$HELPER" count-following "$DB_A" "$ACTOR2")"
+check "4d no Following for the relay" "followings of $ACTOR2: $COUNT" test "$COUNT" == "0"
+
+#############################################
+# 5. The sweep sends the unaccepted Follow again
+#############################################
+
+"$HELPER" age-relay-subscription "$DB_A" "$TAG2"
+"$HELPER" enqueue-task "$DB_COMMON" RelaySubscription-Sweep localhost
+
+for _ in $(seq 1 240); do
+	STATE="$(curl -s -m 10 "$RELAY/control/state/$TAG2")"
+	[[ "$STATE" == "2 2 1" ]] && break
+	sleep 0.5
+done
+check "5a the Follow was sent again" "relay state: $STATE (want 2 2 1)" test "$STATE" == "2 2 1"
+
+for _ in $(seq 1 20); do
+	SUBSCRIPTION="$("$HELPER" relay-subscription "$DB_A" "$TAG2")"
+	[[ "$SUBSCRIPTION" == ACTIVE* ]] && break
+	sleep 0.5
+done
+check "5b the subscription is active" "$SUBSCRIPTION" test "${SUBSCRIPTION%% *}" == "ACTIVE"
+
+#############################################
+# 6. The relay delivers a post tagged #emissary
+#############################################
+
+DELIVERY="$(curl -s -m 30 "$RELAY/control/relay/$TAG2/2" | tr '\n' ' ')"
+POST2="$RELAY/origin/notes/2"
+check "6a relay delivered the Announce" "$DELIVERY" grep -q '@application/inbox 200' <<<"$DELIVERY"
+
+ITEM="$("$HELPER" wait-tag-item "$DB_A" "$POST2" 120 || true)"
+check "6b post reached the newsfeed via #$TAG2" "$ITEM" grep -q "^TAG $RELAY/origin/author .*\[$TAG2\]" <<<"$ITEM"
+
 echo
 if [[ "$FAILED" -gt 0 ]]; then
 	echo "$FAILED check(s) failed"
