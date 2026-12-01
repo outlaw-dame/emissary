@@ -3629,6 +3629,7 @@
 		},
 		"template:base-outbox/settings-general-form/0:edit": {
 			"fields": [
+				"accountType (select, schema.String)",
 				"data.tags (text, schema.String)",
 				"displayName (text, schema.String)",
 				"emailAddress (text, schema.String)",
@@ -3639,6 +3640,7 @@
 			"scenarios": {
 				"absent": {
 					"types": {
+						"accountType": "string",
 						"data.tags": "unreadable",
 						"displayName": "string",
 						"emailAddress": "string",
@@ -3649,6 +3651,7 @@
 				},
 				"empty": {
 					"types": {
+						"accountType": "string",
 						"data.tags": "unreadable",
 						"displayName": "string",
 						"emailAddress": "string",
@@ -3666,6 +3669,7 @@
 						"statusMessage": "string \"alert(1)\\u202e\\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (8154 bytes, sha256 f35be94a9c79)"
 					},
 					"types": {
+						"accountType": "string",
 						"data.tags": "string",
 						"displayName": "string",
 						"emailAddress": "string",
@@ -3676,6 +3680,7 @@
 				},
 				"typical": {
 					"changes": {
+						"accountType": "string standard",
 						"data": "removed",
 						"data.tags": "string Sample data.tags",
 						"displayName": "string Sample displayName",
@@ -3685,6 +3690,7 @@
 						"username": "string visitor_name"
 					},
 					"types": {
+						"accountType": "string",
 						"data.tags": "string",
 						"displayName": "string",
 						"emailAddress": "string",
@@ -8088,6 +8094,7 @@
 		},
 		"template:user-outbox/settings-general-form/0:edit": {
 			"fields": [
+				"accountType (select, schema.String)",
 				"data.tags (text, schema.String)",
 				"displayName (text, schema.String)",
 				"emailAddress (text, schema.String)",
@@ -8098,6 +8105,7 @@
 			"scenarios": {
 				"absent": {
 					"types": {
+						"accountType": "string",
 						"data.tags": "unreadable",
 						"displayName": "string",
 						"emailAddress": "string",
@@ -8108,6 +8116,7 @@
 				},
 				"empty": {
 					"types": {
+						"accountType": "string",
 						"data.tags": "unreadable",
 						"displayName": "string",
 						"emailAddress": "string",
@@ -8125,6 +8134,7 @@
 						"statusMessage": "string \"alert(1)\\u202e\\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (8154 bytes, sha256 f35be94a9c79)"
 					},
 					"types": {
+						"accountType": "string",
 						"data.tags": "string",
 						"displayName": "string",
 						"emailAddress": "string",
@@ -8135,6 +8145,7 @@
 				},
 				"typical": {
 					"changes": {
+						"accountType": "string standard",
 						"data": "removed",
 						"data.tags": "string Sample data.tags",
 						"displayName": "string Sample displayName",
@@ -8144,6 +8155,7 @@
 						"username": "string visitor_name"
 					},
 					"types": {
+						"accountType": "string",
 						"data.tags": "string",
 						"displayName": "string",
 						"emailAddress": "string",
@@ -9252,40 +9264,46 @@
 			"fields": [
 				"behavior (select, schema.String)",
 				"folderId (select, schema.String)",
-				"isPublic (toggle, schema.Boolean)"
+				"isPublic (toggle, schema.Boolean)",
+				"relation (select, schema.String)"
 			],
 			"scenarios": {
 				"absent": {
 					"types": {
 						"behavior": "string",
 						"folderId": "string",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"relation": "string"
 					}
 				},
 				"empty": {
 					"types": {
 						"behavior": "string",
 						"folderId": "string",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"relation": "string"
 					}
 				},
 				"hostile": {
 					"types": {
 						"behavior": "string",
 						"folderId": "string",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"relation": "string"
 					}
 				},
 				"typical": {
 					"changes": {
 						"behavior": "string POSTS",
 						"folderId": "objectId 0123456789abcdef01234567",
-						"isPublic": "bool true"
+						"isPublic": "bool true",
+						"relation": "string follow"
 					},
 					"types": {
 						"behavior": "string",
 						"folderId": "string",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"relation": "string"
 					}
 				}
 			}

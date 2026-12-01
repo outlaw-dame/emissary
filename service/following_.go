@@ -35,6 +35,7 @@ type Following struct {
 	keyService        *EncryptionKey
 	newsFeedService   *NewsFeed
 	outboxService     *Outbox
+	privilegeService  *Privilege
 	ruleService       *Rule
 	sseUpdateChannel  chan<- realtime.Message
 	streamService     *Stream
@@ -61,6 +62,7 @@ func (service *Following) Refresh(factory *Factory) {
 	service.keyService = factory.EncryptionKey()
 	service.newsFeedService = factory.NewsFeed()
 	service.outboxService = factory.Outbox()
+	service.privilegeService = factory.Privilege()
 	service.ruleService = factory.Rule()
 	service.queue = factory.Queue()
 	service.sseUpdateChannel = factory.SSEUpdateChannel()

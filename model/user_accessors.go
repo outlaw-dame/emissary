@@ -42,6 +42,7 @@ func UserSchema() schema.Element {
 			"isOwner":              schema.Boolean{},
 			"isPrimary":            schema.Boolean{},
 			"isIndexable":          schema.Boolean{},
+			"accountType":          schema.String{Enum: AccountTypes()},
 		},
 	}
 }
@@ -120,6 +121,9 @@ func (user *User) GetPointer(name string) (any, bool) {
 
 	case "isIndexable":
 		return &user.IsIndexable, true
+
+	case "accountType":
+		return &user.AccountType, true
 
 	case "followerCount":
 		return &user.FollowerCount, true

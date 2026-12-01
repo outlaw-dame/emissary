@@ -29,6 +29,10 @@ func FollowingSchema() schema.Element {
 			"purgeDuration": schema.Integer{Minimum: null.NewInt64(0)},
 			"nextPoll":      schema.Integer{Minimum: null.NewInt64(0), BitSize: 64},
 			"errorCount":    schema.Integer{Minimum: null.NewInt64(0)},
+			"relation":      schema.String{Enum: []string{FollowingRelationFollow, FollowingRelationSubscribe}},
+			"accountType":   schema.String{Enum: AccountTypes()},
+			"isBot":         schema.Boolean{},
+			"hasArticles":   schema.Boolean{},
 		},
 	}
 }
@@ -92,6 +96,18 @@ func (following *Following) GetPointer(name string) (any, bool) {
 
 	case "errorCount":
 		return &following.ErrorCount, true
+
+	case "relation":
+		return &following.Relation, true
+
+	case "accountType":
+		return &following.AccountType, true
+
+	case "isBot":
+		return &following.IsBot, true
+
+	case "hasArticles":
+		return &following.HasArticles, true
 	}
 
 	return nil, false
