@@ -464,7 +464,8 @@ func (service *TagFollow) publishSync(session data.Session, kind string, value s
 
 // publishBackfill queues, post-commit, a backfill of one newly followed tag for one User.  It
 // carries no signature, so turbine may run it at once from memory (a signed task always waits for
-// the storage poller); only a NEW follow publishes it, so it cannot repeat.
+// the storage poller); only a NEW follow publishes it, and Backfill claims each (User, tag) once a
+// day in the database, so following again or a retried task asks nothing twice.
 func (service *TagFollow) publishBackfill(session data.Session, userID primitive.ObjectID, value string) {
 	postcommit.Publish(session, service.queue, TaskTagBackfill, mapof.Any{
 		"hostname": service.hostname,
