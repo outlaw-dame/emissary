@@ -56,17 +56,17 @@ func NormalizeAccountType(accountType string) string {
 	return AccountTypeStandard
 }
 
+// PublicationAccountTypes returns the account types whose posts belong in a reader's Subscriptions
+func PublicationAccountTypes() []string {
+	return []string{AccountTypeWriter, AccountTypeJournalist, AccountTypeCreator, AccountTypeOrganization}
+}
+
 // IsPublicationAccountType returns TRUE for the account types whose posts belong in a reader's
 // Subscriptions: writers, journalists, creators, and organizations.  Following one of them shows
 // only their free and public posts; subscribing adds whatever their subscribers can see.
 func IsPublicationAccountType(accountType string) bool {
 
-	switch accountType {
-	case AccountTypeWriter, AccountTypeJournalist, AccountTypeCreator, AccountTypeOrganization:
-		return true
-	}
-
-	return false
+	return slices.Contains(PublicationAccountTypes(), accountType)
 }
 
 // AccountTypeOfActor reads the account type and automation flag from a remote actor document.
