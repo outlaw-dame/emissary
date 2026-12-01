@@ -36,8 +36,9 @@ var hashtagFolding = func() map[rune]rune {
 // FALSE when the name cannot be a hashtag.  It follows Mastodon's HashtagNormalizer step for step:
 // NFKC (which also folds full-width CJK), lowercase, Mastodon's ASCII folding table, then every
 // character dropped that is not a letter, a digit, a Thai tone mark, or one of Mastodon's joiners.
-// A leading "#" is ignored.  A name with no letter (digits only, or nothing left) is refused, as
-// Mastodon's HASHTAG_NAME_RE refuses it, and so is one longer than hashtagMaxLength.
+// A leading "#" is ignored.  What remains must match Mastodon's HASHTAG_NAME_RE (matchesHashtagName):
+// a letter somewhere, or digits joined by a separator ("1_2"); digits alone, or nothing left, are
+// refused, and so is a name longer than hashtagMaxLength.
 //
 // This is deliberately NOT model.ToToken, which keeps hyphens and serves SearchTags, and NOT
 // buzzrelay's normalization (deunicode, lowercase, strip whitespace and "-"), which transliterates
@@ -49,9 +50,7 @@ func NormalizeHashtag(name string) (string, bool) {
 	name = norm.NFKC.String(name)
 	name = strings.ToLower(name)
 
-	var result strings.Builder
-	hasLetter := false
-	length := 0
+	result := make([]rune, 0, len(name))
 
 	for _, char := range name {
 
@@ -63,19 +62,88 @@ func NormalizeHashtag(name string) (string, bool) {
 			continue
 		}
 
-		if unicode.IsLetter(char) {
-			hasLetter = true
-		}
-
-		result.WriteRune(char)
-		length++
+		result = append(result, char)
 	}
 
-	if !hasLetter || length > hashtagMaxLength {
+	if (len(result) > hashtagMaxLength) || !matchesHashtagName(result) {
 		return "", false
 	}
 
-	return result.String(), true
+	return string(result), true
+}
+
+// matchesHashtagName mirrors Mastodon's HASHTAG_NAME_RE (app/models/tag.rb), anchored at both ends:
+//
+//	HASHTAG_LAST_SEQUENCE:  [[:word:]_]*[[:alpha:]][[:word:]_]*
+//	HASHTAG_FIRST_SEQUENCE: [[:word:]_][[:word:]SEP]*[[:alpha:]SEP][[:word:]SEP]*[[:word:]_]
+//
+// So a name is either word characters with at least one letter, or at least three word characters
+// and separators that start and end with a word character and hold a letter or a separator in
+// between, which is what admits "1_2" and "1·2" while refusing "1234".
+func matchesHashtagName(name []rune) bool {
+
+	if len(name) == 0 {
+		return false
+	}
+
+	// HASHTAG_LAST_SEQUENCE
+	allWord := true
+	hasAlpha := false
+
+	for _, char := range name {
+
+		if !isHashtagWord(char) {
+			allWord = false
+		}
+
+		if isHashtagAlpha(char) {
+			hasAlpha = true
+		}
+	}
+
+	if allWord && hasAlpha {
+		return true
+	}
+
+	// HASHTAG_FIRST_SEQUENCE
+	last := len(name) - 1
+
+	if (len(name) < 3) || !isHashtagWord(name[0]) || !isHashtagWord(name[last]) {
+		return false
+	}
+
+	hasJoint := false
+
+	for index, char := range name {
+
+		isSeparator := strings.ContainsRune(hashtagSeparators, char)
+
+		if !isHashtagWord(char) && !isSeparator {
+			return false
+		}
+
+		if (index > 0) && (index < last) && (isHashtagAlpha(char) || isSeparator) {
+			hasJoint = true
+		}
+	}
+
+	return hasJoint
+}
+
+// isHashtagWord mirrors Onigmo's Unicode [[:word:]] (UTS #18 \w): Alphabetic, marks, decimal
+// digits, connector punctuation (which includes "_"), and the joiners ZWNJ and ZWJ
+func isHashtagWord(char rune) bool {
+	return isHashtagAlpha(char) ||
+		unicode.Is(unicode.M, char) ||
+		unicode.Is(unicode.Nd, char) ||
+		unicode.Is(unicode.Pc, char) ||
+		(char == '\u200c') || (char == '\u200d')
+}
+
+// isHashtagAlpha mirrors Onigmo's Unicode [[:alpha:]], the Alphabetic property: letters, letter
+// numbers, and Other_Alphabetic
+func isHashtagAlpha(char rune) bool {
+	return unicode.IsLetter(char) || unicode.Is(unicode.Nl, char) || unicode.Is(unicode.Other_Alphabetic, char)
 }
 
 // NormalizeHashtags normalizes every name, dropping the invalid ones and the repeats, in order

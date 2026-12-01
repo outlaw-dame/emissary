@@ -28,6 +28,11 @@ func TestNormalizeHashtag(t *testing.T) {
 		"ｶﾀｶﾅ":           "カタカナ",           // NFKC folds half-width katakana
 		"a11y":           "a11y",           // letters and digits
 		"zero\u200cjoin": "zero\u200cjoin", // ZWNJ is a Mastodon separator
+		"1_2":            "1_2",            // digits joined by a separator (HASHTAG_FIRST_SEQUENCE)
+		"2026_01":        "2026_01",        // ...
+		"1·2":            "1·2",            // ...with a middle dot
+		"1・2":            "1・2",            // ...with a katakana middle dot
+		"#1_2_3":         "1_2_3",          // ...
 	}
 
 	for input, expected := range valid {
@@ -40,10 +45,14 @@ func TestNormalizeHashtag(t *testing.T) {
 		"",
 		"#",
 		"   ",
-		"1234",     // digits only
-		"#2026",    // ...
-		"---",      // nothing left
-		"!!!",      // ...
+		"1234",  // digits only
+		"1-2",   // the hyphen is dropped, and digits alone remain
+		"_1",    // too short to be joined, and no letter
+		"1_",    // ...
+		"·1",    // a separator cannot start the name
+		"#2026", // ...
+		"---",   // nothing left
+		"!!!",   // ...
 		strings.Repeat("a", hashtagMaxLength+1),
 	}
 
