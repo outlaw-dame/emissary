@@ -317,7 +317,6 @@ func (user User) GetJSONLD() mapof.Any {
 		vocab.AtContext:                 contextList,
 		vocab.PropertyID:                user.ActivityPubURL(),
 		vocab.PropertyType:              ActorTypeOfAccountType(user.AccountType),
-		AccountTypeProperty:             NormalizeAccountType(user.AccountType),
 		vocab.PropertyURL:               user.Host() + "/@" + user.Username,
 		vocab.PropertyName:              user.DisplayName,
 		vocab.PropertyPreferredUsername: user.Username,
@@ -379,6 +378,13 @@ func (user User) GetJSONLD() mapof.Any {
 			vocab.PropertyMediaType: "image/webp",
 			vocab.PropertyURL:       user.ActivityPubIconURL(),
 		}
+	}
+
+	// The account type is published only when it is not the default, so a standard User's actor (and its
+	// fingerprint) is the same as before the field existed, and nobody federates an Update for it
+	if accountType := NormalizeAccountType(user.AccountType); accountType != AccountTypeStandard {
+		result[AccountTypeProperty] = accountType
+		result[vocab.AtContext] = append(contextList, ContextAccountType)
 	}
 
 	if imageURL := user.ActivityPubImageURL(); imageURL != "" {

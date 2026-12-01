@@ -96,7 +96,7 @@ func TestUser_JSONLD_AccountType(t *testing.T) {
 
 	jsonld := user.GetJSONLD()
 	require.Equal(t, vocab.ActorTypePerson, jsonld[vocab.PropertyType])
-	require.Equal(t, AccountTypeStandard, jsonld[AccountTypeProperty])
+	require.NotContains(t, jsonld, AccountTypeProperty, "a standard User's actor is unchanged")
 
 	user.AccountType = AccountTypeOrganization
 	jsonld = user.GetJSONLD()
