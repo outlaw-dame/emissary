@@ -14,6 +14,7 @@ import (
 	"github.com/benpate/derp"
 	"github.com/benpate/remote"
 	"github.com/benpate/uri"
+	"github.com/rs/zerolog/log"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
@@ -64,12 +65,15 @@ func (service *TagFollow) Backfill(session data.Session, userID primitive.Object
 	uris := service.fetchTagTimelines(hosts, value, time.Now())
 	count := 0
 
+	log.Debug().Str("tag", value).Strs("hosts", hosts).Int("posts", len(uris)).Msg("Backfilling followed hashtag")
+
 	for _, postURI := range uris {
 
 		// A post that cannot be loaded (gone, refused by a rule, or not ActivityPub) is skipped
 		document, err := service.loadDocument(postURI)
 
 		if err != nil {
+			log.Debug().Str("url", postURI).Err(err).Msg("Skipping a backfill post that cannot be loaded")
 			continue
 		}
 

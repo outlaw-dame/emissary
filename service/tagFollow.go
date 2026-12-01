@@ -481,8 +481,17 @@ func TagFanOutValues(document streams.Document, now time.Time, maxAge time.Durat
 }
 
 // isAddressedToPublic returns TRUE if the document's `to` names the Public collection (Mastodon's
-// "public" visibility, as distinct from "unlisted", which puts Public in `cc`)
+// "public" visibility, as distinct from "unlisted", which puts Public in `cc`).
+//
+// TRAP: every document loaded through the client stack has been through asnormalizer, which drops
+// `to` and `cc` and keeps only a `visibility` word ("public", "unlisted", "private", "direct"), so
+// that word decides whenever it is present.  Reading `to` alone found no audience on any cached
+// post, and nothing reached a tag's followers.
 func isAddressedToPublic(document streams.Document) bool {
+
+	if visibility := document.Get("visibility").String(); visibility != "" {
+		return visibility == "public"
+	}
 
 	for recipient := range document.To().Range() {
 		switch recipient.ID() {

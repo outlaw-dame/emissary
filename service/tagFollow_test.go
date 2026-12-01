@@ -93,6 +93,21 @@ func TestTagFanOutValues(t *testing.T) {
 	require.Empty(t, TagFanOutValues(post("Announce", public, nil, recent, "#apple"), now, tagFanOutMaxAge), "a boost")
 	require.Empty(t, TagFanOutValues(post("Note", public, nil, time.Time{}, "#apple"), now, tagFanOutMaxAge), "undated")
 	require.Empty(t, TagFanOutValues(post("Note", public, nil, recent), now, tagFanOutMaxAge), "no hashtags")
+
+	// A document from the client stack carries asnormalizer's visibility word instead of `to` and `cc`
+	normalized := func(visibility string) streams.Document {
+		return streams.NewDocument(map[string]any{
+			vocab.PropertyID:        "https://remote.example.com/notes/2",
+			vocab.PropertyType:      "Note",
+			"visibility":            visibility,
+			vocab.PropertyPublished: recent.Format(time.RFC3339),
+			vocab.PropertyTag:       []any{map[string]any{vocab.PropertyType: vocab.LinkTypeHashtag, vocab.PropertyName: "#apple"}},
+		})
+	}
+
+	require.Equal(t, []string{"apple"}, TagFanOutValues(normalized("public"), now, tagFanOutMaxAge))
+	require.Empty(t, TagFanOutValues(normalized("unlisted"), now, tagFanOutMaxAge))
+	require.Empty(t, TagFanOutValues(normalized("private"), now, tagFanOutMaxAge))
 }
 
 // TestMergeTagTimelines keeps the newest public, original posts, each once, and drops the rest
