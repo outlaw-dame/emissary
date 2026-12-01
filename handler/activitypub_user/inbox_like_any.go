@@ -5,9 +5,11 @@ import (
 
 	"github.com/EmissarySocial/emissary/handler/activitypub"
 	"github.com/EmissarySocial/emissary/model"
+	"github.com/EmissarySocial/emissary/tools/postcommit"
 	"github.com/benpate/derp"
 	"github.com/benpate/hannibal/streams"
 	"github.com/benpate/hannibal/vocab"
+	"github.com/benpate/rosetta/mapof"
 	"github.com/rs/zerolog/log"
 )
 
@@ -67,36 +69,31 @@ func inbox_LikeOrAnnounce(context Context, activity streams.Document) error {
 		return nil
 	}
 
-	// Load the original ActivityStream document being Liked/Announced (which also adds it to the cache)
-	document, err := activity.Object().Load()
-
-	if err != nil {
-		return derp.Wrap(err, location, "Loading ActivityStream document", activity.Object().ID())
-	}
-
 	// Add the activity into the ActivityStream cache (for statistics)
 	if err := context.factory.ActivityStream().Save(activity); err != nil {
 		return derp.Wrap(err, location, "Saving activity", activity.ID())
 	}
 
-	// Project this Like/Dislike/Announce into the reacted-to object's response collection (if the
-	// object is a local Stream). This inbound funnel is the SOLE writer of response CollectionItems
-	// (D6); it is a no-op for remote/non-Stream objects.
-	if err := context.factory.Stream().AddResponseCollectionItem(context.session, document.ID(), activity.Type(), activity.ID()); err != nil {
-		return derp.Wrap(err, location, "Projecting response into collection", activity.ID())
+	// RULE: The reacted-to document is fetched by a post-commit task, never during this request.  The
+	// fetch reaches another server, and a sender such as a relay hangs up after a few seconds: a slow
+	// fetch used to roll this transaction back and lose the delivery, and every failure made the relay
+	// back off from this host.  The task retries a failed fetch instead.
+	args := mapof.Any{
+		"hostname":     context.factory.Hostname(),
+		"userId":       context.user.UserID.Hex(),
+		"activityId":   activity.ID(),
+		"activityType": activity.Type(),
+		"objectId":     activity.Object().ID(),
+		"originType":   getOriginType(activity.Type()),
 	}
 
-	// Add the reacted-to message into the User's newsfeed — ONLY when it arrived from an actor we
-	// Follow (self-messages and private-messages without a Following record have no newsfeed side),
-	// and NOT when that actor is muted: a muted actor's reactions stay in the aggregate collection
-	// totals (written above, R9) but never surface in the feed.
+	// Only a reaction that arrived from an actor we Follow, and is not muted, reaches the newsfeed.  A
+	// muted actor's reactions stay in the collection totals (R9) but never surface in the feed.
 	if (following != nil) && !disposition.IsMuted() {
-		originType := getOriginType(activity.Type())
-
-		if err := context.factory.Following().SaveNewsItem(context.session, following, document, originType); err != nil {
-			return derp.Wrap(err, location, "Saving news item", context.user.UserID, activity.Value())
-		}
+		args["followingId"] = following.FollowingID.Hex()
 	}
+
+	postcommit.Publish(context.session, context.factory.Queue(), "ProcessInboxReaction", args)
 
 	// Success.
 	return nil
