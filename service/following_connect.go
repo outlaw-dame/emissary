@@ -172,13 +172,25 @@ func (service *Following) ConnectActivityPub(session data.Session, following *mo
 // it again. It only has to outlast the first poll, which runs moments after Connect.
 const followAcceptGrace = int64(60 * 60)
 
+// followResendWindow is how long, in seconds after the Following was created, a poll may send its
+// unaccepted Follow again.  With the default daily poll, that is about a week of re-sends at most.
+const followResendWindow = int64(7 * 24 * 60 * 60)
+
 // AwaitingAccept returns TRUE when a Following targets an ActivityPub actor that has never accepted
 // our Follow, and the Follow was sent long enough ago that its Accept should have arrived.
 func (service *Following) AwaitingAccept(following *model.Following, remoteActor *streams.Document, now int64) bool {
 
-	// RULE: Only an Accept sets the ActivityPub method (inbox_AcceptFollow), so any other method
-	// means that the remote server has never confirmed this follow.
-	if following.Method == model.FollowingMethodActivityPub {
+	// RULE: Only a Following whose method is still undecided is waiting.  An Accept sets the ActivityPub
+	// method (inbox_AcceptFollow), and a Reject, or an actor with no inbox, sets the Poll method
+	// (inbox_RejectFollow, ConnectPushService).  So a declined request is never sent again.
+	if following.Method != "" {
+		return false
+	}
+
+	// RULE: Re-send only while the follow is new.  A lost Accept is a problem of the first days, and a
+	// server that never answers must not receive a signed Follow from us on every poll forever.  An older
+	// follow is restarted by following again.
+	if (now - following.CreateDate/1000) > followResendWindow {
 		return false
 	}
 

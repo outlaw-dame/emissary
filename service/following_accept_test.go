@@ -51,6 +51,7 @@ func unacceptedFollowing(sentAt int64) model.Following {
 	following.ProfileURL = "https://relay.example/tag/fediverse"
 	following.Status = model.FollowingStatusSuccess
 	following.LastPolled = sentAt
+	following.CreateDate = sentAt * 1000 // journal dates are milliseconds
 
 	return following
 }
@@ -103,6 +104,21 @@ func TestFollowing_AwaitingAccept(t *testing.T) {
 	polled := unacceptedFollowing(now - day)
 	polled.Method = model.FollowingMethodPoll
 	require.False(t, service.AwaitingAccept(&polled, &feed, now))
+
+	// A declined request falls back to polling and is never sent again, whatever its age
+	declined := unacceptedFollowing(now - day)
+	declined.Method = model.FollowingMethodPoll
+	require.False(t, service.AwaitingAccept(&declined, &actor, now))
+
+	// RULE: re-sends stop once the follow is older than the window, so a server that never
+	// answers is not sent a signed Follow on every poll forever
+	last := unacceptedFollowing(now - day)
+	last.CreateDate = (now - followResendWindow) * 1000
+	require.True(t, service.AwaitingAccept(&last, &actor, now))
+
+	expired := unacceptedFollowing(now - day)
+	expired.CreateDate = (now - followResendWindow - 1) * 1000
+	require.False(t, service.AwaitingAccept(&expired, &actor, now))
 
 	// RULE: like ConnectPushService, a public server never sends a Follow to a local actor
 	local := unacceptedFollowing(now - day)
