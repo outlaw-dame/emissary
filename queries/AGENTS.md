@@ -58,6 +58,16 @@ Service `Rule.Save` keys ACTOR rules by the resolved canonical actor URL, but [u
 
 **Without a replica set, the log still works but wakes slowly.** `WatchNotificationLog` needs a change stream; on a standalone MongoDB the watcher logs one warning and stops, and readers see new entries only on the stream's 10-second re-read.
 
+## An AccessLog is a NotificationLog for an Identity, and shares its one write
+
+[accessLog.go](accessLog.go) keeps each Identity's counter and newest 20 entries in one document, and appends through the same `appendLog` and `logPageProjection` as the NotificationLog. Change the shared helpers once, for both. An entry means only "what this Identity may read changed": it carries a number and a date, never a Circle or Product, so `/@guest/streams/access` reveals nothing a reload would not.
+
+- **`Identity.RefreshPrivileges` is the only writer.** It appends only when the Identity's set of Circles and Products changed (`samePrivileges`). `Privilege.Save` and `Privilege.Delete` both call it, so a purchase and a lapse both reach open pages. `TestIdentity_RefreshPrivileges_AppendsAccessLogOnlyOnChange` holds both halves.
+- **It is published post-commit and inline,** like the NotificationLog. A page that reloads on the entry finds the Privilege already saved.
+- **`Privilege.DeleteByCircle` does not refresh the Identity,** so deleting a Circle sends no entry. It also leaves `Identity.PrivilegeIDs` stale until the next refresh. That is older than the AccessLog, and still open.
+- **`WatchAccessLog` wakes readers on every server** through `realtime.TopicAccessLog` (14), addressed by the Identity.
+- **`Identity.Delete` removes the log outright,** because it holds nothing worth recycling.
+
 ## A PrivilegePeriod outlives its Privilege, and is never recycled
 
 [privilegePeriod.go](privilegePeriod.go) records when each **purchased** Privilege was active, so a former subscriber keeps what was published while they were paying ("yours to keep"). Privileges are soft-deleted when a subscription lapses and `RecycleDomain` purges them 30 days later, so the history lives in its own `PrivilegePeriod` collection, which is deliberately **not** in `service.Factory.Collections()`. Adding it there would let the nightly recycle erase every reader's kept access a month after they cancel.

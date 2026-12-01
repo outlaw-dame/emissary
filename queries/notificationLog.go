@@ -11,7 +11,6 @@ import (
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
-	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
 /******************************************
@@ -48,69 +47,22 @@ func AppendNotificationLog(ctx context.Context, session data.Session, userID pri
 
 	const location = "queries.AppendNotificationLog"
 
-	collection := mongoCollection(session.Collection(NotificationLogCollection))
+	sequence, err := appendLog(ctx, session, NotificationLogCollection, userID, NotificationLogRetain, notificationLogFields(entry))
 
-	if collection == nil {
-		return 0, derp.Internal(location, "Collection must be a MongoDB collection")
-	}
-
-	// RULE: Upserting the same _id from two servers at the instant the log is first created can
-	// fail with a duplicate key on one of them. The other's insert won, so the retry updates it.
-	for attempt := 0; attempt < 2; attempt++ {
-
-		result := model.NotificationLog{}
-
-		err := collection.FindOneAndUpdate(ctx,
-			bson.M{"_id": userID},
-			appendNotificationLogPipeline(entry),
-			options.FindOneAndUpdate().
-				SetUpsert(true).
-				SetReturnDocument(options.After).
-				SetProjection(bson.M{"seq": 1}),
-		).Decode(&result)
-
-		if err == nil {
-			return result.Sequence, nil
-		}
-
-		if mongo.IsDuplicateKeyError(err) {
-			continue
-		}
-
+	if err != nil {
 		return 0, derp.Wrap(err, location, "Appending to notification log", userID)
 	}
 
-	return 0, derp.Internal(location, "Notification log could not be created", userID)
+	return sequence, nil
 }
 
-// appendNotificationLogPipeline is the update that appends one entry. Its first stage increments the
-// counter (from 0 on a new log), and its second appends the entry numbered with that new value and
-// keeps only the newest NotificationLogRetain entries.
-//
-// RULE: Every value from Go goes through $literal, so a string that begins with "$" is stored as
-// text rather than read as a field path. `seq` is the only computed field, and it is a scalar, so
-// none of this is the array-broadcasting $set described in AGENTS.md: `entries` is rebuilt with
-// $concatArrays, which treats the existing array as one array.
-func appendNotificationLogPipeline(entry model.NotificationLogEntry) mongo.Pipeline {
-
-	return mongo.Pipeline{
-		{{Key: "$set", Value: bson.M{
-			"seq": bson.M{"$add": bson.A{bson.M{"$ifNull": bson.A{"$seq", 0}}, 1}},
-		}}},
-		{{Key: "$set", Value: bson.M{
-			"entries": bson.M{"$slice": bson.A{
-				bson.M{"$concatArrays": bson.A{
-					bson.M{"$ifNull": bson.A{"$entries", bson.A{}}},
-					bson.A{bson.M{
-						"seq":            "$seq",
-						"notificationId": bson.M{"$literal": entry.NotificationID},
-						"type":           bson.M{"$literal": entry.Type},
-						"createDate":     bson.M{"$literal": entry.CreateDate},
-					}},
-				}},
-				-NotificationLogRetain,
-			}},
-		}}},
+// notificationLogFields are the stored fields of one NotificationLog entry, besides the `seq` that
+// appendLog numbers it with.  Each goes through $literal (see appendLogPipeline).
+func notificationLogFields(entry model.NotificationLogEntry) bson.M {
+	return bson.M{
+		"notificationId": bson.M{"$literal": entry.NotificationID},
+		"type":           bson.M{"$literal": entry.Type},
+		"createDate":     bson.M{"$literal": entry.CreateDate},
 	}
 }
 
@@ -157,7 +109,7 @@ func LoadNotificationLogAfter(ctx context.Context, session data.Session, userID 
 
 	result := model.NotificationLogPage{}
 
-	if err := collection.FindOne(ctx, bson.M{"_id": userID}, notificationLogPageProjection(after, limit)).Decode(&result); err != nil {
+	if err := collection.FindOne(ctx, bson.M{"_id": userID}, logPageProjection(after, limit)).Decode(&result); err != nil {
 
 		if errors.Is(err, mongo.ErrNoDocuments) {
 			return model.NotificationLogPage{}, nil
@@ -167,29 +119,6 @@ func LoadNotificationLogAfter(ctx context.Context, session data.Session, userID 
 	}
 
 	return result, nil
-}
-
-// notificationLogPageProjection computes a NotificationLogPage in the database (MongoDB 4.4 or later,
-// which allows aggregation expressions in a find projection)
-func notificationLogPageProjection(after int64, limit int) *options.FindOneOptions {
-
-	projection := bson.M{
-		"_id":      0,
-		"seq":      1,
-		"earliest": bson.M{"$ifNull": bson.A{bson.M{"$arrayElemAt": bson.A{"$entries.seq", 0}}, 0}},
-	}
-
-	if limit > 0 {
-		projection["entries"] = bson.M{"$slice": bson.A{
-			bson.M{"$filter": bson.M{
-				"input": bson.M{"$ifNull": bson.A{"$entries", bson.A{}}},
-				"cond":  bson.M{"$gt": bson.A{"$$this.seq", after}},
-			}},
-			limit,
-		}}
-	}
-
-	return options.FindOne().SetProjection(projection)
 }
 
 // DeleteNotificationLog removes the User's log. Their next notification starts a new log from 1,

@@ -3,16 +3,20 @@ package service
 import (
 	"iter"
 	"net/mail"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/EmissarySocial/emissary/model"
+	"github.com/EmissarySocial/emissary/queries"
 	"github.com/EmissarySocial/emissary/tools/id"
+	"github.com/EmissarySocial/emissary/tools/postcommit"
 	"github.com/benpate/data"
 	"github.com/benpate/data/option"
 	"github.com/benpate/derp"
 	"github.com/benpate/exp"
 	"github.com/benpate/hannibal/streams"
+	"github.com/benpate/rosetta/mapof"
 	"github.com/benpate/rosetta/schema"
 	"github.com/benpate/rosetta/slice"
 	"github.com/benpate/turbine/queue"
@@ -156,7 +160,14 @@ func (service *Identity) Delete(session data.Session, identity *model.Identity, 
 
 	// Delete this Identity
 	if err := service.collection(session).Delete(identity, note); err != nil {
-		return derp.Wrap(err, "service.Identity.Delete", "Deleting Identity", identity, note)
+		return derp.Wrap(err, "service.Identity.Delete", "Deleting Identity", identity.IdentityID, note)
+	}
+
+	// Delete its access log (the durable stream behind /@guest/streams/access).  It holds only sequence numbers
+	// and dates, so it is removed outright, and a failure is reported without stopping the deletion: an
+	// orphaned log is never read again, and costs one small document.
+	if err := queries.DeleteAccessLog(session.Context(), session, identity.IdentityID); err != nil {
+		derp.Report(derp.Wrap(err, "service.Identity.Delete", "Deleting access log", identity.IdentityID))
 	}
 
 	return nil
@@ -452,6 +463,8 @@ func (service *Identity) RefreshPrivileges(session data.Session, identityID prim
 	}
 
 	// Recalculate the privileges for this Identity
+	before := slices.Clone(identity.PrivilegeIDs)
+
 	if err := service.refreshPrivileges(session, &identity); err != nil {
 		return derp.Wrap(err, location, "Refreshing privileges", identity.IdentityID)
 	}
@@ -461,8 +474,47 @@ func (service *Identity) RefreshPrivileges(session data.Session, identityID prim
 		return derp.Wrap(err, location, "Saving identity", identity)
 	}
 
+	// Tell this Identity's open pages that what they may read has changed
+	if !samePrivileges(before, identity.PrivilegeIDs) {
+		service.appendAccessLog(session, identity.IdentityID)
+	}
+
 	// Retire in Cabo
 	return nil
+}
+
+// samePrivileges returns TRUE when two lists hold the same set of Circle and Product IDs, in any order and
+// whatever their repeats
+func samePrivileges(before id.Slice, after id.Slice) bool {
+
+	beforeSet := make(map[primitive.ObjectID]struct{}, len(before))
+
+	for _, value := range before {
+		beforeSet[value] = struct{}{}
+	}
+
+	afterSet := make(map[primitive.ObjectID]struct{}, len(after))
+
+	for _, value := range after {
+		if _, exists := beforeSet[value]; !exists {
+			return false
+		}
+		afterSet[value] = struct{}{}
+	}
+
+	return len(beforeSet) == len(afterSet)
+}
+
+// appendAccessLog adds an entry to the Identity's AccessLog, the durable stream behind /@guest/streams/access,
+// so a page showing this Identity a paywall can reload when a purchase lands, on whichever server it was made.
+// Post-commit, so a page that reloads on the entry finds the new Privilege saved.  Inline, so the entry (and
+// every server's change watcher with it) follows the commit without waiting for a queue worker.  A failed
+// append costs only the live reload: the Privilege itself is saved, and the next page load shows it.
+func (service *Identity) appendAccessLog(session data.Session, identityID primitive.ObjectID) {
+	postcommit.Publish(session, service.queue, "AppendAccessLog", mapof.Any{
+		"hostname":   uri.Hostname(service.host),
+		"identityId": identityID.Hex(),
+	}, queue.WithInline())
 }
 
 // refreshPrivileges recalculates the Circles and Products that this Identity currently has access to

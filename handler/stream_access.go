@@ -1,0 +1,114 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"math"
+
+	"github.com/EmissarySocial/emissary/model"
+	"github.com/EmissarySocial/emissary/queries"
+	"github.com/EmissarySocial/emissary/realtime"
+	"github.com/EmissarySocial/emissary/service"
+	"github.com/EmissarySocial/emissary/tools/durablestream"
+	"github.com/benpate/data"
+	"github.com/benpate/derp"
+	"github.com/benpate/steranko"
+	"go.mongodb.org/mongo-driver/bson/primitive"
+)
+
+// GetAccessStream serves the session's Identity's AccessLog as a Durable Stream (tools/durablestream). Each
+// message means "what you may read has changed", so a page showing a paywall can reload when a purchase lands,
+// on whichever server it was made. It answers only a session that already holds an Identity (a guest, or a
+// User whose session was given one), and never creates one: a GET must not write.
+func GetAccessStream(ctx *steranko.Context, factory *service.Factory, session data.Session) error {
+
+	const location = "handler.GetAccessStream"
+
+	authorization := getAuthorization(ctx)
+
+	if authorization.IdentityID.IsZero() {
+		return derp.Unauthorized(location, "Access streams require a signed-in guest Identity")
+	}
+
+	log := accessLogReader{session: session, identityID: authorization.IdentityID}
+	waker := brokerWaker{broker: factory.RealtimeBroker(), request: ctx.Request(), objectID: authorization.IdentityID, topic: realtime.TopicAccessLog}
+
+	// ctx.Response() (not its Writer) so echo knows the response is committed, and can flush SSE events
+	if err := durablestream.Serve(ctx.Response(), ctx.Request(), log, waker, durablestream.Options{StreamID: "access"}); err != nil {
+		return derp.Wrap(err, location, "Serving access stream", authorization.IdentityID)
+	}
+
+	return nil
+}
+
+// accessLogReader reads one Identity's AccessLog for durablestream
+type accessLogReader struct {
+	session    data.Session
+	identityID primitive.ObjectID
+}
+
+// accessLogMessage is the JSON a browser receives for each entry. It says only that access changed, and when.
+type accessLogMessage struct {
+	Sequence   int64 `json:"seq"`
+	CreateDate int64 `json:"createDate"`
+}
+
+// Read implements durablestream.Log. MongoDB returns only the entries numbered above `after`.
+func (reader accessLogReader) Read(ctx context.Context, after uint64, limit int) (durablestream.Batch, error) {
+
+	const location = "handler.accessLogReader.Read"
+
+	// RULE: No sequence exceeds MaxInt64, so a larger offset is past the tail whatever it is
+	afterSequence := int64(math.MaxInt64)
+
+	if after < math.MaxInt64 {
+		afterSequence = int64(after)
+	}
+
+	page, err := queries.LoadAccessLogAfter(ctx, reader.session, reader.identityID, afterSequence, limit)
+
+	if err != nil {
+		return durablestream.Batch{}, derp.Wrap(err, location, "Loading access log", reader.identityID)
+	}
+
+	return accessLogBatch(page, after, limit), nil
+}
+
+// accessLogBatch turns a loaded page into the batch a reader at `after` should receive. The page is already
+// filtered in the database; this filters again so the batch is right for any page it is given.
+func accessLogBatch(page model.AccessLogPage, after uint64, limit int) durablestream.Batch {
+
+	result := durablestream.Batch{}
+
+	if page.Sequence > 0 {
+		result.Tail = uint64(page.Sequence)
+	}
+
+	if page.Earliest > 0 {
+		result.Earliest = uint64(page.Earliest)
+	}
+
+	for _, entry := range page.Entries {
+
+		if len(result.Messages) >= limit {
+			break
+		}
+
+		if entry.Sequence <= 0 || uint64(entry.Sequence) <= after {
+			continue
+		}
+
+		encoded, err := json.Marshal(accessLogMessage{Sequence: entry.Sequence, CreateDate: entry.CreateDate})
+
+		if err != nil {
+			continue // a struct of ints always marshals; this is only defensive
+		}
+
+		result.Messages = append(result.Messages, durablestream.Message{
+			Sequence: uint64(entry.Sequence),
+			Data:     encoded,
+		})
+	}
+
+	return result
+}

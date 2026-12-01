@@ -92,6 +92,17 @@ func NewMessage_NotificationLog(userID primitive.ObjectID) Message {
 	}
 }
 
+// NewMessage_AccessLog creates the wake-up sent when an Identity's AccessLog has a new entry.
+// Only durable-stream readers subscribe to it; the browser never sees this message itself.
+func NewMessage_AccessLog(identityID primitive.ObjectID) Message {
+	return Message{
+		ObjectID: identityID,
+		Topic:    TopicAccessLog,
+		Event:    "access-log", // RULE: Never "" -- an empty event fires every sse:message trigger
+		Data:     "access log",
+	}
+}
+
 // NewMessage_NewsItem creates a new realtime message sent when a NewsItem is added to a User's home timeline
 func NewMessage_NewsItem(userID primitive.ObjectID) Message {
 	return Message{
