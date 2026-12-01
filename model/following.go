@@ -11,28 +11,32 @@ import (
 // Following is a model object that represents a user's following to an external data feed.
 // Currently, the only supported feed types are: RSS, Atom, and JSON Feed.  Others may be added in the future.
 type Following struct {
-	FollowingID   primitive.ObjectID `json:"followingId"   bson:"_id"`           // Unique Identifier of this record
-	UserID        primitive.ObjectID `json:"userId"        bson:"userId"`        // ID of the stream that owns this "following"
-	FolderID      delta.ObjectID     `json:"folderId"      bson:"folderId"`      // ID of the folder to put new messages into
-	Folder        string             `json:"folder"        bson:"folder"`        // Name of the folder to put new messages into
-	Label         string             `json:"label"         bson:"label"`         // Label of this "following" record
-	Notes         string             `json:"notes"         bson:"notes"`         // Notes about this "following" record, entered by the user.
-	URL           string             `json:"url"           bson:"url"`           // Human-Facing URL that is being followed.
-	Username      string             `json:"username"      bson:"username"`      // Username of the actor that is being followed (@username@server.social).
-	ProfileURL    string             `json:"profileUrl"    bson:"profileUrl"`    // Updated, computer-facing URL that is being followed.
-	IconURL       string             `json:"iconUrl"       bson:"iconUrl"`       // URL of an the avatar/icon image that represents this "following"
-	Behavior      string             `json:"behavior"      bson:"behavior"`      // Behavior determines the types of records to import from this Actor [POSTS+REPLIES]
-	IsPublic      bool               `json:"isPublic"      bson:"isPublic"`      // If TRUE, this following is visible to the public
-	Links         digit.LinkSet      `json:"links"         bson:"links"`         // List of links can be used to update this following.
-	Method        string             `json:"method"        bson:"method"`        // Method used to update this feed (POLL, ACTIVITYPUB)
-	Secret        string             `json:"secret"        bson:"secret"`        // Secret used to authenticate this feed (if required)
-	Status        string             `json:"status"        bson:"status"`        // Status of the last poll of Following (NEW, CONNECTING, POLLING, SUCCESS, FAILURE)
-	StatusMessage string             `json:"statusMessage" bson:"statusMessage"` // Optional message describing the status of the last poll
-	LastPolled    int64              `json:"lastPolled"    bson:"lastPolled"`    // Unix epoch SECONDS when this resource was last retrieved.
-	PollDuration  int                `json:"pollDuration"  bson:"pollDuration"`  // Time (in hours) to wait between polling this resource.
-	NextPoll      int64              `json:"nextPoll"      bson:"nextPoll"`      // Unix epoch SECONDS when this resource should next be polled (compared against time.Now().Unix()).
-	PurgeDuration int                `json:"purgeDuration" bson:"purgeDuration"` // Time (in days) to wait before purging old messages
-	ErrorCount    int                `json:"errorCount"    bson:"errorCount"`    // Number of times that this "following" has failed to load (for exponential backoff)
+	FollowingID   primitive.ObjectID `json:"followingId"   bson:"_id"`                   // Unique Identifier of this record
+	UserID        primitive.ObjectID `json:"userId"        bson:"userId"`                // ID of the stream that owns this "following"
+	FolderID      delta.ObjectID     `json:"folderId"      bson:"folderId"`              // ID of the folder to put new messages into
+	Folder        string             `json:"folder"        bson:"folder"`                // Name of the folder to put new messages into
+	Label         string             `json:"label"         bson:"label"`                 // Label of this "following" record
+	Notes         string             `json:"notes"         bson:"notes"`                 // Notes about this "following" record, entered by the user.
+	URL           string             `json:"url"           bson:"url"`                   // Human-Facing URL that is being followed.
+	Username      string             `json:"username"      bson:"username"`              // Username of the actor that is being followed (@username@server.social).
+	ProfileURL    string             `json:"profileUrl"    bson:"profileUrl"`            // Updated, computer-facing URL that is being followed.
+	IconURL       string             `json:"iconUrl"       bson:"iconUrl"`               // URL of an the avatar/icon image that represents this "following"
+	Behavior      string             `json:"behavior"      bson:"behavior"`              // Behavior determines the types of records to import from this Actor [POSTS+REPLIES]
+	IsPublic      bool               `json:"isPublic"      bson:"isPublic"`              // If TRUE, this following is visible to the public
+	Links         digit.LinkSet      `json:"links"         bson:"links"`                 // List of links can be used to update this following.
+	Method        string             `json:"method"        bson:"method"`                // Method used to update this feed (POLL, ACTIVITYPUB)
+	Secret        string             `json:"secret"        bson:"secret"`                // Secret used to authenticate this feed (if required)
+	Status        string             `json:"status"        bson:"status"`                // Status of the last poll of Following (NEW, CONNECTING, POLLING, SUCCESS, FAILURE)
+	StatusMessage string             `json:"statusMessage" bson:"statusMessage"`         // Optional message describing the status of the last poll
+	LastPolled    int64              `json:"lastPolled"    bson:"lastPolled"`            // Unix epoch SECONDS when this resource was last retrieved.
+	PollDuration  int                `json:"pollDuration"  bson:"pollDuration"`          // Time (in hours) to wait between polling this resource.
+	NextPoll      int64              `json:"nextPoll"      bson:"nextPoll"`              // Unix epoch SECONDS when this resource should next be polled (compared against time.Now().Unix()).
+	PurgeDuration int                `json:"purgeDuration" bson:"purgeDuration"`         // Time (in days) to wait before purging old messages
+	ErrorCount    int                `json:"errorCount"    bson:"errorCount"`            // Number of times that this "following" has failed to load (for exponential backoff)
+	Relation      string             `json:"relation"      bson:"relation,omitempty"`    // How the User chose this account: FollowingRelationFollow (or empty) or FollowingRelationSubscribe
+	AccountType   string             `json:"accountType"   bson:"accountType,omitempty"` // Account type the followed actor declares or implies (see AccountTypeOfActor); empty reads as standard
+	IsBot         bool               `json:"isBot"         bson:"isBot,omitempty"`       // TRUE when the followed actor is automated (an Application or Service)
+	HasArticles   bool               `json:"hasArticles"   bson:"hasArticles,omitempty"` // TRUE once this account has delivered a long-form Article to the User's Newsfeed
 
 	journal.Journal `json:"-" bson:",inline"`
 }
@@ -166,4 +170,20 @@ func (following Following) StatusLabel() string {
 // StatusDescription returns one short sentence saying why this Following is in a problem status
 func (following Following) StatusDescription() string {
 	return followingStatusDescription(following.Status)
+}
+
+// IsPublication returns TRUE when this account's posts belong in the User's Subscriptions rather
+// than For You.  Any one signal is enough: the account declares a publication type, the User chose
+// Subscribe, or the account publishes long-form Articles.  A paid subscription is the fourth
+// signal, and it lives in Privilege records, so service.Following.PublicationIDs adds it.  An
+// automated account is never a publication, as the Qwerty design keeps bots out of Subscriptions.
+func (following *Following) IsPublication() bool {
+
+	if following.IsBot {
+		return false
+	}
+
+	return IsPublicationAccountType(following.AccountType) ||
+		(following.Relation == FollowingRelationSubscribe) ||
+		following.HasArticles
 }

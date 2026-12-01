@@ -96,6 +96,11 @@ func (service *Following) SaveNewsItem(session data.Session, following *model.Fo
 		return derp.Wrap(err, location, "Saving newsItem", newsItem)
 	}
 
+	// An Article of the account's own makes it a publication in the User's Newsfeed
+	if err := service.noteArticle(session, following, original, originType); err != nil {
+		return derp.Wrap(err, location, "Noting long-form publisher", following.FollowingID)
+	}
+
 	// RULE: Crawl only when this save brought something new.  A poll re-reads the same outbox
 	// items every cycle, and re-crawling them repeats every request for nothing (BUG-183).
 	isReply := (newsItem.Origin.Type == model.OriginTypeReply) // nolint:scopeguard (readability)

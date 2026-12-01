@@ -28,6 +28,7 @@ const followingMimeStack = "application/activity+json; q=1.0, text/html; q=0.9, 
 // Following manages all interactions with the Following collection
 type Following struct {
 	activityService   *ActivityStream
+	circleService     *Circle
 	folderService     *Folder
 	host              string
 	hostname          string
@@ -35,6 +36,7 @@ type Following struct {
 	keyService        *EncryptionKey
 	newsFeedService   *NewsFeed
 	outboxService     *Outbox
+	privilegeService  *Privilege
 	ruleService       *Rule
 	sseUpdateChannel  chan<- realtime.Message
 	streamService     *Stream
@@ -54,6 +56,7 @@ func NewFollowing() Following {
 // Refresh updates any stateful data that is cached inside this service.
 func (service *Following) Refresh(factory *Factory) {
 	service.activityService = factory.ActivityStream()
+	service.circleService = factory.Circle()
 	service.folderService = factory.Folder()
 	service.host = factory.Host()
 	service.hostname = factory.Hostname()
@@ -61,6 +64,7 @@ func (service *Following) Refresh(factory *Factory) {
 	service.keyService = factory.EncryptionKey()
 	service.newsFeedService = factory.NewsFeed()
 	service.outboxService = factory.Outbox()
+	service.privilegeService = factory.Privilege()
 	service.ruleService = factory.Rule()
 	service.queue = factory.Queue()
 	service.sseUpdateChannel = factory.SSEUpdateChannel()
