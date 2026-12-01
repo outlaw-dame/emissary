@@ -14,3 +14,8 @@ const OriginTypeLike = "LIKE"
 
 // OriginTypeDislike identifies a link that was retrieved because of a "Dislike" of an existing post
 const OriginTypeDislike = "DISLIKE"
+
+// OriginTypeTag identifies a post that arrived because the User follows one of its hashtags.  The
+// OriginLink names the post's AUTHOR (so the post shows as theirs, never as a relay's boost), and
+// NewsItem.MatchedTags names the followed tags.
+const OriginTypeTag = "TAG"

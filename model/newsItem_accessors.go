@@ -17,6 +17,7 @@ func NewsItemSchema() schema.Element {
 			"socialRole":  schema.String{MaxLength: 64},
 			"origin":      OriginLinkSchema(),
 			"references":  schema.Array{Items: OriginLinkSchema()},
+			"matchedTags": schema.Array{Items: schema.String{Format: "unsafe-any", MaxLength: 512}, MaxLength: 64},
 			"url":         schema.String{Format: "url"},
 			"inReplyTo":   schema.String{Format: "url"},
 			"response": schema.Object{
@@ -50,6 +51,9 @@ func (newsItem *NewsItem) GetPointer(name string) (any, bool) {
 
 	case "references":
 		return &newsItem.References, true
+
+	case "matchedTags":
+		return &newsItem.MatchedTags, true
 
 	case "url":
 		return &newsItem.URL, true
