@@ -863,16 +863,6 @@ func GetAccount_Following(serverFactory *server.Factory) func(model.Authorizatio
 	}
 }
 
-// GetAccount_Endorsements handles the real Mastodon client request shape
-// (/api/v1/accounts/:id/endorsements) for accounts featured on a profile.
-// Emissary does not (currently?) publish endorsements/featured accounts.
-func GetAccount_Endorsements(serverFactory *server.Factory) func(model.Authorization, txn.GetAccount_Endorsements) ([]object.Account, toot.PageInfo, error) {
-
-	return func(auth model.Authorization, t txn.GetAccount_Endorsements) ([]object.Account, toot.PageInfo, error) {
-		return []object.Account{}, toot.PageInfo{}, nil
-	}
-}
-
 // GetAccount_FeaturedTags implements the Mastodon "get account featured tags" endpoint for a local account.
 // A remote account's featured hashtags are not read yet, so it returns an empty list, as Mastodon does for an
 // account it cannot show.

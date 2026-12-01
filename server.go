@@ -315,8 +315,9 @@ func makeApplicationRoutes(factory *server.Factory, e *echo.Echo) {
 	// Not in toot: Ice Cubes' Explore tab reads these. Trending tags are the admins' featured tags
 	e.GET("/api/v1/trends/tags", handler.MastodonTrendsTags(factory))
 	e.HEAD("/api/v1/trends/tags", handler.MastodonTrendsTags(factory))
-	e.GET("/api/v1/suggestions", handler.GetEmptyList)
-	e.HEAD("/api/v1/suggestions", handler.GetEmptyList)
+	// Not in toot: the deprecated v1 follow suggestions, the same accounts as v2 below
+	e.GET("/api/v1/suggestions", handler.MastodonSuggestionsV1(factory))
+	e.HEAD("/api/v1/suggestions", handler.MastodonSuggestionsV1(factory))
 	// Not in toot: Mastodon's streaming API, over a websocket
 	e.GET("/api/v1/streaming", handler.MastodonStreaming(factory))
 	e.HEAD("/api/v1/streaming", handler.MastodonStreaming(factory))
@@ -820,6 +821,12 @@ func makeApplicationRoutes(factory *server.Factory, e *echo.Echo) {
 	registerWithHEAD(e, func() {
 		tootecho.Register(e, handler.Mastodon(factory))
 	})
+
+	// Not in toot: follow suggestions with Mastodon 4.3's `sources`, which toot's Suggestion lacks.  The toot API
+	// leaves GetSuggestions nil, so toot-echo registers no such route; these come AFTER toot-echo anyway,
+	// because Echo keeps the last handler registered for a method and path (server_routes_suggestions_test.go)
+	e.GET("/api/v2/suggestions", handler.MastodonSuggestionsV2(factory))
+	e.HEAD("/api/v2/suggestions", handler.MastodonSuggestionsV2(factory))
 }
 
 // refuseHead answers 405 Method Not Allowed, naming GET as the method this route serves.

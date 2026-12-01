@@ -222,7 +222,8 @@ func Mastodon(serverFactory *server.Factory) toot.API[model.Authorization] {
 		GetStatus_Source:       mastodon.GetStatus_Source(serverFactory),
 
 		// https://docs.joinmastodon.org/methods/suggestions/
-		GetSuggestions:   mastodon.GetSuggestions(serverFactory),
+		// GetSuggestions is left nil on purpose, so toot-echo registers no GET /api/v2/suggestions: toot's
+		// Suggestion has no `sources`, so MastodonSuggestionsV2 serves that route instead (see server.go).
 		DeleteSuggestion: mastodon.DeleteSuggestion(serverFactory),
 
 		// https://docs.joinmastodon.org/methods/tags/
@@ -246,6 +247,17 @@ func Mastodon(serverFactory *server.Factory) toot.API[model.Authorization] {
 // MastodonStreaming returns the Mastodon streaming websocket handler (not in toot)
 func MastodonStreaming(serverFactory *server.Factory) echo.HandlerFunc {
 	return mastodon.GetStreaming(serverFactory)
+}
+
+// MastodonSuggestionsV2 returns the Mastodon follow-suggestions handler, whose Suggestions carry `sources` and
+// Emissary's extension (not in toot, whose Suggestion has only `source`)
+func MastodonSuggestionsV2(serverFactory *server.Factory) echo.HandlerFunc {
+	return mastodon.GetSuggestionsV2(serverFactory)
+}
+
+// MastodonSuggestionsV1 returns the deprecated v1 follow-suggestions handler, a plain list of Accounts (not in toot)
+func MastodonSuggestionsV1(serverFactory *server.Factory) echo.HandlerFunc {
+	return mastodon.GetSuggestionsV1(serverFactory)
 }
 
 // MastodonTrendsTags returns the Mastodon trending-tags handler, which lists featured tags (not in toot)
