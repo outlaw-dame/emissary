@@ -27,7 +27,7 @@ func TestNormalizeHashtag(t *testing.T) {
 		"東京":             "東京",             // non-Latin scripts are kept, not transliterated
 		"ｶﾀｶﾅ":           "カタカナ",           // NFKC folds half-width katakana
 		"a11y":           "a11y",           // letters and digits
-		"zero‌join": "zero‌join", // ZWNJ is a Mastodon separator
+		"zero\u200cjoin": "zero\u200cjoin", // ZWNJ is a Mastodon separator
 	}
 
 	for input, expected := range valid {

@@ -11,7 +11,7 @@ import (
 const hashtagMaxLength = 100
 
 // hashtagSeparators are the joiners that Mastodon keeps inside a hashtag (Tag::HASHTAG_SEPARATORS)
-const hashtagSeparators = "_·・‌"
+const hashtagSeparators = "_·・\u200c"
 
 // hashtagFoldFrom and hashtagFoldTo are Mastodon's ASCIIFolding table (app/lib/ascii_folding.rb),
 // character for character, so a followed tag matches the same posts it would on Mastodon
