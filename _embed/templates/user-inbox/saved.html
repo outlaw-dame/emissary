@@ -1,0 +1,79 @@
+<!-- The Newsfeed's Saved segment: the articles the User saved, newest saved first, drawn from each bookmark's
+     snapshot so a post that is gone still lists (see service/AGENTS.md).  ?createDate=LT:n pages. -->
+{{- $saved := .SavedArticles -}}
+
+{{- if $saved.NotEmpty -}}
+
+	{{- range $bookmark := $saved -}}
+		{{- $snapshot := $bookmark.Snapshot -}}
+		<div class="card padding margin-bottom max-width-640" id="saved-{{$bookmark.BookmarkID.Hex}}">
+
+			<div class="flex-row flex-align-start">
+				<div class="flex-grow-1">
+
+					{{- if $bookmark.IsUnavailable -}}
+						<div class="text-sm text-gray margin-bottom-sm">
+							{{- if eq "gone" $bookmark.Status -}}
+								The original was deleted. This is the copy you saved.
+							{{- else -}}
+								The original is no longer available to you. This is the copy you saved.
+							{{- end -}}
+						</div>
+					{{- end -}}
+
+					<div class="bold text-lg">
+						{{- if $bookmark.IsUnavailable -}}
+							{{- $snapshot.Title -}}
+						{{- else -}}
+							<a href="{{$bookmark.URL}}" hx-get="/@me/newsfeed/browse?url={{$bookmark.URL | urlquery}}" hx-push-url="false" class="turboclick">{{if ne `` $snapshot.Title}}{{$snapshot.Title}}{{else}}{{$bookmark.URL}}{{end}}</a>
+						{{- end -}}
+					</div>
+
+					{{- if ne "" $snapshot.AuthorName -}}
+						<div class="text-sm text-gray">
+							{{- if ne "" $snapshot.AuthorURL -}}
+								<a href="{{$snapshot.AuthorURL}}" target="_blank" rel="noopener noreferrer">{{$snapshot.AuthorName}}</a>
+							{{- else -}}
+								{{$snapshot.AuthorName}}
+							{{- end -}}
+						</div>
+					{{- end -}}
+
+					{{- if ne "" $snapshot.Summary -}}
+						<div class="margin-top-sm">{{$snapshot.Summary}}</div>
+					{{- end -}}
+				</div>
+
+				{{- if ne "" $snapshot.ImageURL -}}
+					<img src="{{$snapshot.ImageURL}}" alt="" loading="lazy" class="width-96 rounded margin-left" style="aspect-ratio:1; object-fit:cover;">
+				{{- end -}}
+			</div>
+
+			<!-- RULE: removing keeps the row until the page reloads, and its button offers Save again, which is the undo -->
+			<div class="margin-top-sm"
+				hx-get="/@me/newsfeed/bookmark-button?url={{$bookmark.URL | urlquery}}"
+				hx-trigger="load"
+				hx-target="this"
+				hx-swap="innerHTML"
+				hx-push-url="false">
+			</div>
+		</div>
+	{{- end -}}
+
+	{{- if $saved.IsLength 30 -}}
+		<div
+			hx-get="/@me/newsfeed/saved?createDate=LT:{{$saved.Last.CreateDate}}"
+			hx-trigger="intersect once"
+			hx-target="this"
+			hx-swap="outerHTML"
+			hx-push-url="false">
+			<div><span class="spin">{{icon "loading"}}</span> Loading...</div>
+		</div>
+	{{- end -}}
+
+{{- else if eq "" (.QueryParam "createDate") -}}
+
+	<h2 class="text-gray">Nothing saved yet. Save an article from your Newsfeed and it will wait for you here.</h2>
+	<div class="text-gray">Only you can see what you save.</div>
+
+{{- end -}}
