@@ -71,12 +71,13 @@ func TestTagFanOutValues(t *testing.T) {
 		}
 
 		return streams.NewDocument(map[string]any{
-			vocab.PropertyID:        "https://remote.example.com/notes/1",
-			vocab.PropertyType:      documentType,
-			vocab.PropertyTo:        to,
-			vocab.PropertyCC:        cc,
-			vocab.PropertyPublished: published.Format(time.RFC3339),
-			vocab.PropertyTag:       tagValues,
+			vocab.PropertyID:           "https://remote.example.com/notes/1",
+			vocab.PropertyAttributedTo: "https://remote.example.com/@author",
+			vocab.PropertyType:         documentType,
+			vocab.PropertyTo:           to,
+			vocab.PropertyCC:           cc,
+			vocab.PropertyPublished:    published.Format(time.RFC3339),
+			vocab.PropertyTag:          tagValues,
 		})
 	}
 
@@ -94,14 +95,38 @@ func TestTagFanOutValues(t *testing.T) {
 	require.Empty(t, TagFanOutValues(post("Note", public, nil, time.Time{}, "#apple"), now, tagFanOutMaxAge), "undated")
 	require.Empty(t, TagFanOutValues(post("Note", public, nil, recent), now, tagFanOutMaxAge), "no hashtags")
 
+	// A date a little ahead is clock drift; one further ahead would rank first for days
+	require.Equal(t, []string{"apple"}, TagFanOutValues(post("Note", public, nil, now.Add(4*time.Minute), "#apple"), now, tagFanOutMaxAge), "clock drift")
+	require.Empty(t, TagFanOutValues(post("Note", public, nil, now.Add(6*time.Minute), "#apple"), now, tagFanOutMaxAge), "dated in the future")
+	require.Empty(t, TagFanOutValues(post("Note", public, nil, now.Add(7*24*time.Hour), "#apple"), now, tagFanOutMaxAge), "dated next week")
+
+	// A post must be on its author's origin, or anyone could post as anyone
+	attributed := func(id string, author any) streams.Document {
+		return streams.NewDocument(map[string]any{
+			vocab.PropertyID:           id,
+			vocab.PropertyType:         "Note",
+			vocab.PropertyAttributedTo: author,
+			vocab.PropertyTo:           public,
+			vocab.PropertyPublished:    recent.Format(time.RFC3339),
+			vocab.PropertyTag:          []any{map[string]any{vocab.PropertyType: vocab.LinkTypeHashtag, vocab.PropertyName: "#apple"}},
+		})
+	}
+
+	require.Equal(t, []string{"apple"}, TagFanOutValues(attributed("https://mastodon.social/notes/1", "https://mastodon.social/users/Gargron"), now, tagFanOutMaxAge))
+	require.Empty(t, TagFanOutValues(attributed("https://evil.example/n/1", "https://mastodon.social/users/Gargron"), now, tagFanOutMaxAge), "another origin's author")
+	require.Empty(t, TagFanOutValues(attributed("https://evil.example/n/1", map[string]any{vocab.PropertyID: "https://mastodon.social/users/Gargron"}), now, tagFanOutMaxAge), "another origin's embedded author")
+	require.Empty(t, TagFanOutValues(attributed("https://mastodon.social.evil.example/n/1", "https://mastodon.social/users/Gargron"), now, tagFanOutMaxAge), "a look-alike host")
+	require.Empty(t, TagFanOutValues(attributed("https://mastodon.social/notes/1", nil), now, tagFanOutMaxAge), "no author")
+
 	// A document from the client stack carries asnormalizer's visibility word instead of `to` and `cc`
 	normalized := func(visibility string) streams.Document {
 		return streams.NewDocument(map[string]any{
-			vocab.PropertyID:        "https://remote.example.com/notes/2",
-			vocab.PropertyType:      "Note",
-			"visibility":            visibility,
-			vocab.PropertyPublished: recent.Format(time.RFC3339),
-			vocab.PropertyTag:       []any{map[string]any{vocab.PropertyType: vocab.LinkTypeHashtag, vocab.PropertyName: "#apple"}},
+			vocab.PropertyID:           "https://remote.example.com/notes/2",
+			vocab.PropertyAttributedTo: map[string]any{vocab.PropertyID: "https://remote.example.com/@author"},
+			vocab.PropertyType:         "Note",
+			"visibility":               visibility,
+			vocab.PropertyPublished:    recent.Format(time.RFC3339),
+			vocab.PropertyTag:          []any{map[string]any{vocab.PropertyType: vocab.LinkTypeHashtag, vocab.PropertyName: "#apple"}},
 		})
 	}
 

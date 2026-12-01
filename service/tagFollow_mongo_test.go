@@ -472,7 +472,7 @@ func TestTagFollow_FanOutAppliesEachUsersRules(t *testing.T) {
 }
 
 // TestTagFollow_FanOutIgnoresWhatMastodonIgnores offers nothing for a post that is unlisted,
-// followers-only, old, a boost, or undated
+// followers-only, old, dated in the future, a boost, or claims an author on another origin
 func TestTagFollow_FanOutIgnoresWhatMastodonIgnores(t *testing.T) {
 
 	harness := newTagTestHarness(t)
@@ -487,9 +487,11 @@ func TestTagFollow_FanOutIgnoresWhatMastodonIgnores(t *testing.T) {
 	followers := []string{author + "/followers"}
 
 	posts := map[string]streams.Document{
-		"unlisted":       harness.tagPost("https://remote.example.com/notes/unlisted", author, time.Now(), followers, public, "apple"),
-		"followers-only": harness.tagPost("https://remote.example.com/notes/private", author, time.Now(), followers, nil, "apple"),
-		"three days old": harness.tagPost("https://remote.example.com/notes/old", author, time.Now().Add(-72*time.Hour), public, nil, "apple"),
+		"unlisted":        harness.tagPost("https://remote.example.com/notes/unlisted", author, time.Now(), followers, public, "apple"),
+		"followers-only":  harness.tagPost("https://remote.example.com/notes/private", author, time.Now(), followers, nil, "apple"),
+		"three days old":  harness.tagPost("https://remote.example.com/notes/old", author, time.Now().Add(-72*time.Hour), public, nil, "apple"),
+		"dated next week": harness.tagPost("https://remote.example.com/notes/future", author, time.Now().Add(7*24*time.Hour), public, nil, "apple"),
+		"forged author":   harness.tagPost("https://evil.example/n/1", "https://mastodon.social/users/Gargron", time.Now(), public, nil, "apple"),
 		"a boost": harness.client.add(mapof.Any{
 			vocab.PropertyID:     "https://remote.example.com/announce/1",
 			vocab.PropertyType:   vocab.ActivityTypeAnnounce,

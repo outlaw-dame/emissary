@@ -40,6 +40,11 @@ const (
 // enough that two days keeps what is still a conversation, and drops what is history.
 const tagFanOutMaxAge = 48 * time.Hour
 
+// tagFanOutMaxSkew is how far in the future a post's `published` may be and still reach a tag's
+// followers.  A newsfeed ranks by publish date, so a post dated next week would sit at the top of
+// every follower's feed until it aged out; five minutes covers honest clock drift.
+const tagFanOutMaxSkew = 5 * time.Minute
+
 // TagFanOutMaxAge returns the oldest post that a relay or a followed source can bring to a tag's followers
 func TagFanOutMaxAge() time.Duration {
 	return tagFanOutMaxAge
@@ -446,9 +451,15 @@ func hashtagDisplayName(name string, value string) string {
 // TagFanOutValues returns the normalized hashtags of a post that may reach tag followers, or nothing
 // when the post may not.  Mastodon's rules (FanOutOnWriteService#deliver_to_hashtag_followers!):
 // only a post, never a boost or other activity; only one addressed to Public in `to` (an unlisted
-// post, with Public only in `cc`, is not); and only a recent one (maxAge).  The tags are the post's
+// post, with Public only in `cc`, is not); only one whose id is on its author's origin; and only a
+// recent one (maxAge), never one dated more than tagFanOutMaxSkew ahead.  The tags are the post's
 // OWN Hashtag tags, never the relay actor that delivered it: buzzrelay delivers a post once per
 // inbox and names only the first followed tag it matched.
+//
+// TRAP: asnormalizer fills a missing `published` with the time it normalized the post, so a post
+// loaded through the client stack never reaches the IsZero guard; an undated post counts as
+// published when this server first fetched it.  That still bounds it: it is offered once (the
+// fan-out is signed per post and every NewsItem is idempotent), and only within maxAge of that fetch.
 func TagFanOutValues(document streams.Document, now time.Time, maxAge time.Duration) []string {
 
 	if !slices.Contains(tagFanOutObjectTypes, document.Type()) {
@@ -459,13 +470,21 @@ func TagFanOutValues(document streams.Document, now time.Time, maxAge time.Durat
 		return nil
 	}
 
+	// RULE: A post shows as its author's, so its id must be on the author's origin.  Without this, a
+	// post at https://evil.example/n/1 claiming a well-known author would show as theirs in every
+	// follower's feed, slip past a block of its real sender, and dodge the own-post skip.  Mastodon
+	// refuses the same mismatch (FetchRemoteStatusService#trustworthy_attribution?).
+	if !document.IsSameOrigin(document.AttributedTo().ID()) {
+		return nil
+	}
+
 	if !isAddressedToPublic(document) {
 		return nil
 	}
 
 	published := document.Published()
 
-	if published.IsZero() || now.Sub(published) > maxAge {
+	if published.IsZero() || now.Sub(published) > maxAge || published.Sub(now) > tagFanOutMaxSkew {
 		return nil
 	}
 
