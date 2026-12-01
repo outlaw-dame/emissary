@@ -13,6 +13,38 @@ const propertyManuallyApprovesFollowers = "manuallyApprovesFollowers"
 // propertyMovedTo is the ActivityPub "movedTo" property: the account this one has moved to
 const propertyMovedTo = "movedTo"
 
+// propertyFeaturedTags is Mastodon's "featuredTags" collection of the account's featured hashtags
+const propertyFeaturedTags = "featuredTags"
+
+// propertyAccountType is the plain key under which Emissary publishes an account's type
+const propertyAccountType = "accountType"
+
+// actorFlagProperties are the boolean consent and state flags an actor may publish.  Each is kept when
+// present, TRUE or FALSE, and left out when absent.
+var actorFlagProperties = []string{
+	vocab.PropertyTootDiscoverable,
+	vocab.PropertyTootIndexable,
+	"suspended",
+	"memorial",
+}
+
+// actorLanguageMapProperties are the language maps of an actor's text that are kept, as maps of strings
+var actorLanguageMapProperties = []string{"summaryMap", "nameMap"}
+
+// languageMap returns a language map's string values, dropping anything that is not a string
+func languageMap(value streams.Document) map[string]string {
+
+	result := make(map[string]string)
+
+	for language, text := range value.Map() {
+		if text, isString := text.(string); isString {
+			result[language] = text
+		}
+	}
+
+	return result
+}
+
 // Actor normalizes an Actor document
 func Actor(document streams.Document) map[string]any {
 
@@ -50,13 +82,39 @@ func Actor(document streams.Document) map[string]any {
 		result[propertyManuallyApprovesFollowers] = true
 	}
 
-	// Whether the account opted into discovery, and where it moved to, if it has
-	if document.Get(vocab.PropertyTootDiscoverable).Bool() {
-		result[vocab.PropertyTootDiscoverable] = true
+	// Consent and account state, kept whenever the actor publishes them, FALSE included.  An absent flag
+	// stays absent, because "this software publishes no such flag" and "this account said no" are read
+	// differently (service.RemoteProfile), and a stored FALSE would turn the first into the second.
+	// The key is looked up in the map itself, because hannibal reads a FALSE value as nil.
+	documentMap := document.Map()
+
+	for _, property := range actorFlagProperties {
+		if value, exists := documentMap[property]; exists && (value != nil) {
+			result[property] = convert.Bool(value)
+		}
 	}
 
 	if movedTo := document.Get(propertyMovedTo).String(); movedTo != "" {
 		result[propertyMovedTo] = movedTo
+	}
+
+	// Mastodon's featured hashtags: the collection's URL, or the collection itself when it is embedded
+	if featuredTags := document.Get(propertyFeaturedTags); featuredTags.IsString() || featuredTags.IsMap() {
+		result[propertyFeaturedTags] = featuredTags.Value()
+	}
+
+	// The Emissary account type, which Emissary publishes under the plain key (the sanitizer strips "emissary:")
+	if accountType := document.Get(propertyAccountType); accountType.IsString() {
+		if value := accountType.String(); value != "" {
+			result[propertyAccountType] = value
+		}
+	}
+
+	// Language maps of the bio and display name, which opt-out markers may be written in
+	for _, property := range actorLanguageMapProperties {
+		if value := document.Get(property); value.IsMap() {
+			result[property] = languageMap(value)
+		}
 	}
 
 	// Cryptography
