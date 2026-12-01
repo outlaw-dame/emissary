@@ -20,7 +20,7 @@ func ProcessInboxReaction(factory *service.Factory, session data.Session, user *
 
 	// Arguments are checked before the factory is touched, so a malformed task fails without it
 	if (args.GetString("objectId") == "") || (args.GetString("activityId") == "") {
-		return processInboxReaction(nil, user, args)
+		return queue.Failure(derp.BadRequest("consumer.ProcessInboxReaction", "objectId and activityId are required", args.GetString("activityId")))
 	}
 
 	return processInboxReaction(reactionFactory{factory: factory, session: session}, user, args)
