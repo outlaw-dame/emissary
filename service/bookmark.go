@@ -1,17 +1,26 @@
 package service
 
 import (
+	"time"
+
 	"github.com/EmissarySocial/emissary/model"
+	"github.com/EmissarySocial/emissary/queries"
+	"github.com/EmissarySocial/emissary/tools/postcommit"
 	"github.com/benpate/data"
 	"github.com/benpate/data/option"
 	"github.com/benpate/derp"
 	"github.com/benpate/exp"
+	"github.com/benpate/rosetta/mapof"
 	"github.com/benpate/rosetta/schema"
+	"github.com/benpate/turbine/queue"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
 // Bookmark manages the posts that each local User has saved for later.
-type Bookmark struct{}
+type Bookmark struct {
+	hostname string
+	queue    *queue.Queue
+}
 
 // NewBookmark returns a fully initialized Bookmark service
 func NewBookmark() Bookmark {
@@ -24,7 +33,8 @@ func NewBookmark() Bookmark {
 
 // Refresh updates any stateful data that is cached inside this service.
 func (service *Bookmark) Refresh(factory *Factory) {
-	// Nothing to refresh.
+	service.hostname = factory.Hostname()
+	service.queue = factory.Queue()
 }
 
 // Close stops any background processes controlled by this service
@@ -112,30 +122,52 @@ func (service *Bookmark) LoadByUserAndURL(session data.Session, userID primitive
 }
 
 // Set bookmarks a post for a User.  It is idempotent: bookmarking an already-bookmarked post is a no-op.
+// The write is one atomic upsert, so two servers saving the same post at once leave one bookmark.  A new
+// bookmark queues SnapshotBookmark post-commit, which copies the post so the list outlives it.
 func (service *Bookmark) Set(session data.Session, userID primitive.ObjectID, url string) error {
 
 	const location = "service.Bookmark.Set"
 
-	bookmark := model.NewBookmark()
+	inserted, err := queries.UpsertBookmark(session.Context(), service.collection(session), userID, url, time.Now().UnixMilli())
 
-	err := service.LoadByUserAndURL(session, userID, url, &bookmark)
-
-	if err == nil {
-		return nil
-	}
-
-	if !derp.IsNotFound(err) {
-		return derp.Wrap(err, location, "Loading Bookmark", url)
-	}
-
-	bookmark.UserID = userID
-	bookmark.URL = url
-
-	if err := service.Save(session, &bookmark, "Bookmarked via Mastodon API"); err != nil {
+	if err != nil {
 		return derp.Wrap(err, location, "Saving Bookmark", url)
 	}
 
+	if inserted && (service.queue != nil) {
+		postcommit.Publish(session, service.queue, "SnapshotBookmark", mapof.Any{
+			"hostname": service.hostname,
+			"userId":   userID.Hex(),
+			"url":      url,
+		})
+	}
+
 	return nil
+}
+
+// SaveSnapshot records the copy of a saved post that SnapshotBookmark took
+func (service *Bookmark) SaveSnapshot(session data.Session, userID primitive.ObjectID, url string, kind string, snapshot model.BookmarkSnapshot) error {
+
+	if err := queries.SetBookmarkSnapshot(session.Context(), service.collection(session), userID, url, kind, snapshot, ""); err != nil {
+		return derp.Wrap(err, "service.Bookmark.SaveSnapshot", "Saving snapshot", url)
+	}
+
+	return nil
+}
+
+// SetStatus records that a saved post can no longer be shown, keeping whatever snapshot it has
+func (service *Bookmark) SetStatus(session data.Session, userID primitive.ObjectID, url string, status string) error {
+
+	if err := queries.SetBookmarkStatus(session.Context(), service.collection(session), userID, url, status); err != nil {
+		return derp.Wrap(err, "service.Bookmark.SetStatus", "Saving status", url)
+	}
+
+	return nil
+}
+
+// QueryByUserAndKind returns the User's bookmarks of one kind, newest first
+func (service *Bookmark) QueryByUserAndKind(session data.Session, userID primitive.ObjectID, kind string, criteria exp.Expression, options ...option.Option) ([]model.Bookmark, error) {
+	return service.QueryByUser(session, userID, exp.And(criteria, exp.Equal("kind", kind)), options...)
 }
 
 // Unset removes a User's bookmark from a post.  It is idempotent: a post that isn't bookmarked is a no-op.
