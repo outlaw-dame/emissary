@@ -46,24 +46,36 @@ func (step StepProcessContent) Post(builder Builder, buffer io.Writer) PipelineB
 
 	stream := streamBuilder._stream
 
-	switch {
+	hardWraps := step.useHardWraps(builder)
 
-	case step.Format == "":
-		// An empty format leaves the content as it is
+	// RULE: The body below the paywall gets exactly the same processing as the preview above it
+	process := func(content *model.Content) {
 
-	case step.useHardWraps(builder):
-		stream.Content = contentService.NewHardWraps(stream.Content.Raw)
+		switch {
 
-	default:
-		stream.Content = contentService.New(step.Format, stream.Content.Raw)
+		case step.Format == "":
+			// An empty format leaves the content as it is
+
+		case hardWraps:
+			*content = contentService.NewHardWraps(content.Raw)
+
+		default:
+			*content = contentService.New(step.Format, content.Raw)
+		}
+
+		if step.RemoveHTML {
+			content.HTML = html.RemoveAnchors(content.HTML)
+		}
+
+		if step.AddLinks {
+			contentService.ApplyLinks(content)
+		}
 	}
 
-	if step.RemoveHTML {
-		stream.Content.HTML = html.RemoveAnchors(stream.Content.HTML)
-	}
+	process(&stream.Content)
 
-	if step.AddLinks {
-		contentService.ApplyLinks(&stream.Content)
+	if stream.ContentRestricted.Raw != "" {
+		process(&stream.ContentRestricted)
 	}
 
 	// NOTE: AddTags/TagPath are intentionally ignored here. #hashtags are extracted and linkified

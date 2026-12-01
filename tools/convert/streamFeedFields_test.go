@@ -24,6 +24,7 @@ func TestStreamFeedFields_ProjectionKeepsFeedOutput(t *testing.T) {
 	stream.IconURL = "https://example.com/icon.png"
 	stream.AttributedTo = model.PersonLink{UserID: primitive.NewObjectID(), Name: "Author", ProfileURL: "https://example.com/@author", IconURL: "https://example.com/author.png"}
 	stream.Content = model.Content{Format: "HTML", Raw: "<p>Body</p>", HTML: "<p>Body</p>"}
+	stream.ContentRestricted = model.Content{Format: "HTML", Raw: "<p>Paid</p>", HTML: "<p>Paid</p>"}
 	stream.PublishDate = 1_700_000_000
 	stream.UpdateDate = 1_700_000_500_000
 	stream.Hashtags = []string{"unrelated"}

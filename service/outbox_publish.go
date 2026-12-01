@@ -124,7 +124,7 @@ func (service *Outbox) UndoActivity(session data.Session, actorType string, acto
 
 // Deliver runs the post-commit follower fan-out for an already-published activity, queuing
 // one ActivityPub delivery task per recipient and sending email notifications inline.
-func (service *Outbox) Deliver(session data.Session, actorType string, actorID primitive.ObjectID, activity mapof.Any, permissions model.Permissions, recipients []string, hasRecipients bool) error {
+func (service *Outbox) Deliver(session data.Session, actorType string, actorID primitive.ObjectID, activity mapof.Any, permissions model.Permissions, recipients []string, hasRecipients bool, paywall PaywallDelivery) error {
 
 	const location = "service.Outbox.Deliver"
 
@@ -172,6 +172,10 @@ func (service *Outbox) Deliver(session data.Session, actorType string, actorID p
 		log.Debug().Str("location", location).Msg("SMTP is not configured. Skipping email Followers.")
 	}
 
+	// fullBody returns a paywalled Stream's whole body for an email Follower who may read it, and ""
+	// for everyone else.  The Stream is loaded once, on the first Follower who needs it.
+	fullBody := service.paywallBody(paywall)
+
 	// Filter and deliver to each recipient in turn
 	for follower := range recipientSeq {
 
@@ -210,7 +214,7 @@ func (service *Outbox) Deliver(session data.Session, actorType string, actorID p
 
 		case model.FollowerMethodEmail:
 			if canSendEmail {
-				service.sendNotification_Email(&follower, payload)
+				service.sendNotification_Email(&follower, payload, fullBody(session, &follower))
 			}
 
 		default:
@@ -275,6 +279,11 @@ func (service *Outbox) Publish(session data.Session, actorType string, actorID p
 		"permissions":   permissionsToHex(permissions),
 		"recipients":    config.recipients,
 		"hasRecipients": config.hasRecipients,
+
+		// A paywalled Stream travels by ID, never its restricted body: Deliver loads it once, and only
+		// for the email Followers who may read it
+		"paywallStreamId":    paywallStreamIDHex(config.paywall),
+		"paywallPermissions": permissionsToHex(config.paywall.Permissions),
 	})
 
 	// Success!!
@@ -396,13 +405,76 @@ func (service *Outbox) deliverActivityPub(session data.Session, actorURL string,
 }
 
 // sendNotification_Email sends an email notification of the activity to a single "email" Follower
-func (service *Outbox) sendNotification_Email(follower *model.Follower, activity mapof.Any) {
+func (service *Outbox) sendNotification_Email(follower *model.Follower, activity mapof.Any, fullBody string) {
 
 	const location = "service.Outbox.sendNotification_Email"
 
-	if err := service.domainEmail.SendFollowerActivity(follower, activity); err != nil {
+	if err := service.domainEmail.SendFollowerActivity(follower, activity, fullBody); err != nil {
 		derp.Report(derp.Wrap(err, location, "Sending email", follower))
 	}
+}
+
+// paywallBody returns a function that gives an email Follower the whole body of the paywalled Stream
+// (its preview, then its restricted body), or "" when the Follower may not read the restricted body,
+// when nothing is paywalled, or when the Stream cannot be loaded.  It fails closed: any doubt sends
+// the preview the activity already carries.
+//
+// RULE: The Follower is checked against the permissions of the Stream as it is loaded here, never the
+// ones the publish task captured.  The task can run long after it was queued, and the body sent is the
+// one loaded now: if the paid text, the Stream's sharing, or the Template's paywallAction changed in
+// between, the captured permissions would authorize a body they never covered.  The task's permissions
+// only say that a paywall exists.
+func (service *Outbox) paywallBody(paywall PaywallDelivery) func(data.Session, *model.Follower) string {
+
+	const location = "service.Outbox.paywallBody"
+
+	if paywall.IsZero() {
+		return func(data.Session, *model.Follower) string { return "" }
+	}
+
+	loaded := false
+	body := ""
+	permissions := model.Permissions{}
+
+	return func(session data.Session, follower *model.Follower) string {
+
+		if !loaded {
+			loaded = true
+
+			stream := model.NewStream()
+			if err := service.streamService.LoadByID(session, paywall.StreamID, &stream); err != nil {
+				derp.Report(derp.Wrap(err, location, "Loading paywalled Stream", paywall.StreamID))
+				return ""
+			}
+
+			// The body and the permissions that read it come from the same load
+			permissions = service.streamService.PaywallPermissions(&stream)
+
+			if (len(permissions) > 0) && stream.HasRestrictedContent() {
+				body = stream.Content.HTML + stream.ContentRestricted.HTML
+			}
+		}
+
+		if body == "" {
+			return ""
+		}
+
+		if !service.identityService.HasPermissions(session, follower.Method, follower.Actor.ProfileURL, permissions) {
+			return ""
+		}
+
+		return body
+	}
+}
+
+// paywallStreamIDHex serializes a paywall's StreamID for queue-task storage, or "" when there is none
+func paywallStreamIDHex(paywall PaywallDelivery) string {
+
+	if paywall.IsZero() {
+		return ""
+	}
+
+	return paywall.StreamID.Hex()
 }
 
 // permissionsToHex serializes a Permissions set to hex strings for queue-task storage

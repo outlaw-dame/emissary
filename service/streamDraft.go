@@ -250,6 +250,7 @@ func (service *StreamDraft) Promote(session data.Session, streamID primitive.Obj
 
 	if omit.NotContains("content") {
 		stream.Content = draft.Content
+		stream.ContentRestricted = draft.ContentRestricted // The two halves of the body always move together
 	}
 
 	if omit.NotContains("iconUrl") {

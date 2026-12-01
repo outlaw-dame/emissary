@@ -130,7 +130,7 @@ func newDeliverFixture(t testing.TB, followerCount int, inbox http.HandlerFunc) 
 func (fixture *deliverFixture) deliver(t testing.TB) []queue.Task {
 
 	permissions := model.Permissions{model.MagicGroupIDAnonymous}
-	err := fixture.outbox.Deliver(fixture.session, model.FollowerTypeUser, fixture.userID, fixture.activity, permissions, nil, false)
+	err := fixture.outbox.Deliver(fixture.session, model.FollowerTypeUser, fixture.userID, fixture.activity, permissions, nil, false, PaywallDelivery{})
 	require.NoError(t, err)
 
 	return fixture.spool.Drain()

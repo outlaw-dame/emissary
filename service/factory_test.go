@@ -198,9 +198,12 @@ func TestFactory_Close(t *testing.T) {
 	})
 
 	t.Run("StopsTheBroker", func(t *testing.T) {
-		baseline := countGoroutinesStartedBy("realtime.NewBroker")
+		// RULE: Count only once the brokers of factories closed earlier have finished exiting.  Close
+		// stops a broker asynchronously, so under load the previous subtest's broker can still be
+		// running when this one starts, and exit right after the baseline is read.
+		baseline := settledGoroutinesStartedBy(t, "realtime.NewBroker")
 		factory := newClosableFactory(t)
-		require.Equal(t, baseline+1, countGoroutinesStartedBy("realtime.NewBroker"))
+		require.Eventually(t, func() bool { return countGoroutinesStartedBy("realtime.NewBroker") == baseline+1 }, 5*time.Second, 10*time.Millisecond)
 
 		factory.Close()
 
@@ -263,4 +266,29 @@ func TestDisconnectDatabase(t *testing.T) {
 
 		require.ErrorIs(t, client.Ping(context.Background(), readpref.Primary()), mongo.ErrClientDisconnected)
 	})
+}
+
+// settledGoroutinesStartedBy returns the number of goroutines started by the named function once that
+// number has stopped changing: the same count read twice, 50ms apart
+func settledGoroutinesStartedBy(t *testing.T, function string) int {
+
+	t.Helper()
+
+	previous := countGoroutinesStartedBy(function)
+	deadline := time.Now().Add(5 * time.Second)
+
+	for time.Now().Before(deadline) {
+
+		time.Sleep(50 * time.Millisecond)
+		current := countGoroutinesStartedBy(function)
+
+		if current == previous {
+			return current
+		}
+
+		previous = current
+	}
+
+	t.Fatalf("goroutines started by %s never settled", function)
+	return 0
 }

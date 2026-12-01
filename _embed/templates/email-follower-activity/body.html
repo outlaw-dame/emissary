@@ -57,7 +57,11 @@
                         {{.Actor.Name}}
                     </td></tr>
                 </table>
-                <p>{{$content | htmlMinimal}}</p>
+                {{- if .FullBody -}}
+                    <div>{{.FullBody | htmlMinimal}}</div>
+                {{- else -}}
+                    <p>{{$content | htmlMinimal}}</p>
+                {{- end -}}
 
                 <p>
                     <a href="{{.URL}}" style="

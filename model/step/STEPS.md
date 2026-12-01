@@ -451,6 +451,7 @@ The long-form content editor. `max-length` is expressed in **kilobytes** for erg
 | field | Schema path to edit. Defaults to `content` |
 | max&#8209;length | Maximum content size in KB. Defaults to `64`, clamped to `1024` |
 | require&#8209;content | Halt with an error when the submission is empty. Defaults to `false` |
+| paywall | Split the content at its paywall marker (an EditorJS block of type `paywall`, or a line holding only `<!-- paywall -->`). The preview above it goes to `content`, which every channel publishes; the rest goes to `contentRestricted`. Defaults to `false` |
 
 <br>
 
@@ -464,6 +465,8 @@ The long-form content editor. `max-length` is expressed in **kilobytes** for erg
 	require-content: true
 }
 ```
+
+With `paywall: true`, the editor view should load `.ContentEditable` (the preview, the marker, and the restricted body joined into one document), and the page shows the restricted body with `.RestrictedContentHTML "view-premium"` (naming whichever action the Template gives its paying readers), which returns nothing to anyone else. Content that still holds a marker, because its Template never split it, renders only the preview: the paywall fails closed.
 
 ---
 
