@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/service"
@@ -28,6 +29,10 @@ func PollFollowing_Record(factory *service.Factory, session data.Session, user *
 	if err != nil {
 		return actorError(factory, session, following, err)
 	}
+
+	// Send the Follow again if the remote actor never accepted it.  Until it does, the remote server
+	// pushes nothing to our inbox, and its outbox (a relay's is always empty) is all a poll can read.
+	factory.Following().ResendUnacceptedFollow(session, following, &actor, time.Now().Unix())
 
 	// Create a channel from this outbox...
 	outbox := actor.Outbox()
