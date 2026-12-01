@@ -47,6 +47,7 @@ type Template struct {
 	HTMLTemplate       *template.Template   `json:"-"                  bson:"-"`                  // Compiled HTML template
 	TagPaths           []string             `json:"tagPaths"           bson:"tagPaths"`           // List of schema paths whose values are scanned for #hashtags
 	TagURL             string               `json:"tagUrl"             bson:"tagUrl"`             // URL prefix for hashtag links rendered into content ("%23" + tag is appended)
+	PaywallAction      string               `json:"paywallAction"      bson:"paywallAction"`      // The action whose roles read a Stream's body below its paywall (contentRestricted). Empty means nobody but a page that asks by name.
 	SearchOptions      templatemap.Map      `json:"search"             bson:"search"`             // Compiled templates that override default search result values
 	Bundles            mapof.Object[Bundle] `json:"bundles"            bson:"bundles"`            // Additional resources (JS, HS, CSS) reqired tp remder this Template.
 	Resources          fs.FS                `json:"-"                  bson:"-"`                  // File system containing the template resources
@@ -283,6 +284,11 @@ func (template *Template) Inherit(parent *Template) {
 	// Inherit TagURL. (TagPaths deliberately does NOT inherit; external template packages depend on that.)
 	if template.TagURL == "" {
 		template.TagURL = parent.TagURL
+	}
+
+	// Inherit PaywallAction
+	if template.PaywallAction == "" {
+		template.PaywallAction = parent.PaywallAction
 	}
 
 	// Inherit DefaultChildren.

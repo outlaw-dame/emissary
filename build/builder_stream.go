@@ -359,7 +359,7 @@ func (w Stream) ContentEditable() string {
 
 // HasRestrictedContent returns TRUE if this Stream has a body below its paywall
 func (w Stream) HasRestrictedContent() bool {
-	return strings.TrimSpace(w._stream.ContentRestricted.HTML) != ""
+	return w._stream.HasRestrictedContent()
 }
 
 // RestrictedContentHTML returns the body below the paywall, but only to a visitor who can run the

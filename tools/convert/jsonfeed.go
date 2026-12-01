@@ -31,7 +31,7 @@ func StreamToJsonFeed(stream model.Stream) jsonfeed.Item {
 		ID:            stream.Token,
 		URL:           stream.URL,
 		Title:         stream.Label,
-		ContentHTML:   first.String(stream.Content.HTML, " "),
+		ContentHTML:   first.String(stream.PublishedContentHTML(), " "),
 		Summary:       stream.Summary,
 		Image:         stream.IconURL,
 		DatePublished: time.Unix(stream.PublishDate, 0),
