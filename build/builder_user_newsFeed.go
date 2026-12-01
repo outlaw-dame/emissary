@@ -386,6 +386,11 @@ const (
 // Segment returns the Newsfeed segment named by ?segment=, or "" (the whole inbox) for any other value
 func (w Inbox) Segment() string {
 
+	// RULE: A folder is its own view, so no segment applies inside one
+	if folderID, err := primitive.ObjectIDFromHex(w._request.URL.Query().Get("folderId")); (err == nil) && !folderID.IsZero() {
+		return NewsfeedSegmentAll
+	}
+
 	switch segment := w._request.URL.Query().Get("segment"); segment {
 	case NewsfeedSegmentSubscriptions, NewsfeedSegmentForYou, NewsfeedSegmentSaved:
 		return segment
@@ -427,14 +432,24 @@ func newsfeedSegmentCriteria(segment string, publicationIDs []primitive.ObjectID
 		publicationIDs = []primitive.ObjectID{}
 	}
 
+	// A publication's own post: any Following on record as delivering it as PRIMARY (primaryFollowingIds), or,
+	// for items saved before that list existed, a PRIMARY origin
+	publicationPost := exp.Or(
+		exp.In("primaryFollowingIds", publicationIDs),
+		exp.In("origin.followingId", publicationIDs).AndEqual("origin.type", model.OriginTypePrimary),
+	)
+
 	if segment == NewsfeedSegmentSubscriptions {
-		return exp.In("origin.followingId", publicationIDs).AndEqual("origin.type", model.OriginTypePrimary)
+		return publicationPost
 	}
 
 	if segment == NewsfeedSegmentForYou {
-		return exp.Or(
-			exp.NotIn("origin.followingId", publicationIDs),
-			exp.NotEqual("origin.type", model.OriginTypePrimary),
+		return exp.And(
+			exp.NotIn("primaryFollowingIds", publicationIDs),
+			exp.Or(
+				exp.NotIn("origin.followingId", publicationIDs),
+				exp.NotEqual("origin.type", model.OriginTypePrimary),
+			),
 		)
 	}
 
