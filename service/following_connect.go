@@ -168,6 +168,57 @@ func (service *Following) ConnectActivityPub(session data.Session, following *mo
 	return nil
 }
 
+// followAcceptGrace is how long, in seconds, a Follow may wait for its Accept before a poll sends
+// it again. It only has to outlast the first poll, which runs moments after Connect.
+const followAcceptGrace = int64(60 * 60)
+
+// AwaitingAccept returns TRUE when a Following targets an ActivityPub actor that has never accepted
+// our Follow, and the Follow was sent long enough ago that its Accept should have arrived.
+func (service *Following) AwaitingAccept(following *model.Following, remoteActor *streams.Document, now int64) bool {
+
+	// RULE: Only an Accept sets the ActivityPub method (inbox_AcceptFollow), so any other method
+	// means that the remote server has never confirmed this follow.
+	if following.Method == model.FollowingMethodActivityPub {
+		return false
+	}
+
+	// RULE: Only an actor with an inbox can accept a Follow.  RSS and other polled sources never will.
+	if remoteActor.Inbox().IsNil() {
+		return false
+	}
+
+	// RULE: Mirror ConnectPushService.  Local servers follow only local actors, and public servers
+	// only public ones, so a Follow that Connect would not send is not sent here either.
+	if uri.IsLocalHostname(service.host) != uri.IsLocalHostname(following.ProfileURL) {
+		return false
+	}
+
+	// RULE: Connect stamps LastPolled when it sends the first Follow, and the first poll runs moments
+	// later, before any Accept could arrive.  Only a later poll may decide the Accept was lost.
+	return (now - following.LastPolled) >= followAcceptGrace
+}
+
+// ResendUnacceptedFollow sends the ActivityPub Follow again when the remote actor never accepted it.
+// It returns TRUE when a Follow was sent.
+func (service *Following) ResendUnacceptedFollow(session data.Session, following *model.Following, remoteActor *streams.Document, now int64) bool {
+
+	// A remote server keeps a follower only once our inbox has taken its Accept, and some send that
+	// Accept exactly once.  A relay such as buzzrelay drops the follower whenever that single delivery
+	// fails or times out, and the follow then looks successful here while nothing ever arrives.  A
+	// Follow for an actor that is already followed is harmless, because ActivityPub servers answer it
+	// with another Accept, so a lost Accept is repaired on the next poll.
+	if !service.AwaitingAccept(following, remoteActor, now) {
+		return false
+	}
+
+	// The same Follow that ConnectActivityPub sent: same id, so the Accept still names this record,
+	// sent as the same actor, and delivered post-commit (F3) so a rolled-back poll sends nothing.
+	log.Debug().Str("loc", "service.Following.ResendUnacceptedFollow").Msg("Re-sending unaccepted ActivityPub Follow to: " + remoteActor.ID())
+	service.outboxService.SendFollow(session, service.ActivityPubActorID(following), service.ActivityPubID(following), remoteActor.ID())
+
+	return true
+}
+
 // Resume re-activates a BLOCKED Following on the user's explicit re-follow (R8): ActivityPub rows
 // re-send their Follow request (an Undo/Follow went out when the row was blocked), poll rows simply
 // resume polling. Never called by the restore pass -- re-following is a user decision.
