@@ -26,7 +26,7 @@ func GetNotificationStream(ctx *steranko.Context, factory *service.Factory, sess
 	const location = "handler.GetNotificationStream"
 
 	log := notificationLogReader{service: factory.Notification(), session: session, userID: user.UserID}
-	waker := brokerWaker{broker: factory.RealtimeBroker(), request: ctx.Request(), userID: user.UserID}
+	waker := brokerWaker{broker: factory.RealtimeBroker(), request: ctx.Request(), objectID: user.UserID, topic: realtime.TopicNotificationLog}
 
 	// ctx.Response() (not its Writer) so echo knows the response is committed, and can flush SSE events
 	if err := durablestream.Serve(ctx.Response(), ctx.Request(), log, waker, durablestream.Options{StreamID: "notifications"}); err != nil {
@@ -117,18 +117,20 @@ func notificationLogBatch(page model.NotificationLogPage, after uint64, limit in
 	return result
 }
 
-// brokerWaker wakes a waiting read whenever this server's broker receives a NotificationLog message for the
-// User. Every server's queries.WatchNotificationLog sends one for every append, wherever it was written.
+// brokerWaker wakes a waiting read whenever this server's broker receives a message on `topic` for `objectID`:
+// a User's NotificationLog, or an Identity's AccessLog. Every server's change watcher (queries.WatchNotificationLog,
+// queries.WatchAccessLog) sends one for every append, wherever it was written.
 type brokerWaker struct {
-	broker  *realtime.Broker
-	request *http.Request
-	userID  primitive.ObjectID
+	broker   *realtime.Broker
+	request  *http.Request
+	objectID primitive.ObjectID
+	topic    int
 }
 
 // Subscribe implements durablestream.Waker
 func (waker brokerWaker) Subscribe(ctx context.Context) (<-chan struct{}, func()) {
 
-	client := realtime.NewClient(waker.request, waker.userID, realtime.TopicNotificationLog)
+	client := realtime.NewClient(waker.request, waker.objectID, waker.topic)
 	waker.broker.AddClient <- client
 
 	wake := make(chan struct{}, 1)

@@ -650,6 +650,23 @@ func (service *Following) SetStatusLoading(session data.Session, following *mode
 	return nil
 }
 
+// SetStatusRejected records that the remote actor declined our Follow.  The Following falls back to
+// polling the actor's public posts, and is never sent the Follow again (see AwaitingAccept).
+func (service *Following) SetStatusRejected(session data.Session, following *model.Following) error {
+
+	following.Status = model.FollowingStatusSuccess
+	following.Method = model.FollowingMethodPoll
+	following.StatusMessage = "Follow request declined. Only public posts are shown."
+
+	if err := service.collection(session).Save(following, "Follow rejected"); err != nil {
+		return derp.Wrap(err, "service.Following.SetStatusRejected", "Saving Following", following.FollowingID)
+	}
+
+	service.sseUpdateChannel <- realtime.NewMessage_FollowingUpdated(following.UserID)
+
+	return nil
+}
+
 // SetStatusPolling marks a Following as successfully polled, and saves it
 func (service *Following) SetStatusPolling(session data.Session, following *model.Following) error {
 
@@ -908,7 +925,7 @@ func (service *Following) ActivityPubID(following *model.Following) string {
 	return service.host + "/@" + following.UserID.Hex() + "/pub/following/" + following.FollowingID.Hex()
 }
 
-// ActivityPubActorID returns the public URL (ID) of the actor being followed
+// ActivityPubActorID returns the public URL (ID) of the local User who is following, the actor that sends our Follow
 func (service *Following) ActivityPubActorID(following *model.Following) string {
 	return service.host + "/@" + following.UserID.Hex()
 }
