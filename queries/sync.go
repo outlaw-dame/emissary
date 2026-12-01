@@ -222,6 +222,10 @@ func SyncDomainIndexes(ctx context.Context, session *mongo.Database) { // NOSONA
 		derp.Report(err)
 	}
 
+	if err := sync.SuggestionDismissal(ctx, session); err != nil {
+		derp.Report(err)
+	}
+
 	if err := sync.TagBackfill(ctx, session); err != nil {
 		derp.Report(err)
 	}
