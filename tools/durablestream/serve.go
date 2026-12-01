@@ -264,6 +264,14 @@ func serveLongPoll(w http.ResponseWriter, r *http.Request, log Log, waker Waker,
 
 			return err
 		}
+
+		// RULE: Retention can overtake a waiting reader: more appends than the log keeps can land
+		// between two reads, or the log can be reset behind it. Answering 200 then would skip the
+		// dropped entries without a word, so check again after every read, as before the wait.
+		if isGone(after, batch) {
+			http.Error(w, "offset is no longer available; read from the start", http.StatusGone)
+			return nil
+		}
 	}
 
 	next := nextSequence(after, batch)
@@ -367,6 +375,12 @@ func serveSSE(w http.ResponseWriter, r *http.Request, log Log, waker Waker, opti
 				}
 
 				return err
+			}
+
+			// A log reset behind this reader has no new messages to wake it, so check here too, or
+			// the reader waits out its lifetime before its reconnect hears the 410
+			if isGone(after, batch) {
+				return nil
 			}
 
 			if len(batch.Messages) > 0 {
