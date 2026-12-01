@@ -418,6 +418,12 @@ func (service *Outbox) sendNotification_Email(follower *model.Follower, activity
 // (its preview, then its restricted body), or "" when the Follower may not read the restricted body,
 // when nothing is paywalled, or when the Stream cannot be loaded.  It fails closed: any doubt sends
 // the preview the activity already carries.
+//
+// RULE: The Follower is checked against the permissions of the Stream as it is loaded here, never the
+// ones the publish task captured.  The task can run long after it was queued, and the body sent is the
+// one loaded now: if the paid text, the Stream's sharing, or the Template's paywallAction changed in
+// between, the captured permissions would authorize a body they never covered.  The task's permissions
+// only say that a paywall exists.
 func (service *Outbox) paywallBody(paywall PaywallDelivery) func(data.Session, *model.Follower) string {
 
 	const location = "service.Outbox.paywallBody"
@@ -428,12 +434,9 @@ func (service *Outbox) paywallBody(paywall PaywallDelivery) func(data.Session, *
 
 	loaded := false
 	body := ""
+	permissions := model.Permissions{}
 
 	return func(session data.Session, follower *model.Follower) string {
-
-		if !service.identityService.HasPermissions(session, follower.Method, follower.Actor.ProfileURL, paywall.Permissions) {
-			return ""
-		}
 
 		if !loaded {
 			loaded = true
@@ -444,9 +447,20 @@ func (service *Outbox) paywallBody(paywall PaywallDelivery) func(data.Session, *
 				return ""
 			}
 
-			if stream.HasRestrictedContent() {
+			// The body and the permissions that read it come from the same load
+			permissions = service.streamService.PaywallPermissions(&stream)
+
+			if (len(permissions) > 0) && stream.HasRestrictedContent() {
 				body = stream.Content.HTML + stream.ContentRestricted.HTML
 			}
+		}
+
+		if body == "" {
+			return ""
+		}
+
+		if !service.identityService.HasPermissions(session, follower.Method, follower.Actor.ProfileURL, permissions) {
+			return ""
 		}
 
 		return body
