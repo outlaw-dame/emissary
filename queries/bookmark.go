@@ -2,6 +2,7 @@ package queries
 
 import (
 	"context"
+	"time"
 
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/benpate/data"
@@ -17,7 +18,7 @@ import (
 // new.  Saving a post twice, from two servers at once, leaves one bookmark: the upsert matches the
 // live row, and idx_Bookmark_UserURL turns a lost race into a duplicate-key error, which means the
 // other writer already saved it.
-func UpsertBookmark(ctx context.Context, collection data.Collection, userID primitive.ObjectID, url string, nowMillis int64) (bool, error) {
+func UpsertBookmark(ctx context.Context, collection data.Collection, userID primitive.ObjectID, url string, kind string, nowMillis int64) (bool, error) {
 
 	const location = "queries.UpsertBookmark"
 
@@ -29,14 +30,22 @@ func UpsertBookmark(ctx context.Context, collection data.Collection, userID prim
 
 	filter := bson.M{"userId": userID, "url": url, "deleteDate": 0}
 
-	update := bson.M{"$setOnInsert": bson.M{
+	insert := bson.M{
 		"_id":        primitive.NewObjectID(),
 		"userId":     userID,
 		"url":        url,
 		"createDate": nowMillis,
 		"updateDate": nowMillis,
 		"deleteDate": 0,
-	}}
+	}
+
+	// The kind known at save time (from the post in the User's feed), so the Saved list shows it even if
+	// the snapshot never succeeds.  The snapshot confirms or corrects it.
+	if kind != "" {
+		insert["kind"] = kind
+	}
+
+	update := bson.M{"$setOnInsert": insert}
 
 	result, err := mongoCollection.UpdateOne(ctx, filter, update, options.Update().SetUpsert(true))
 
@@ -56,15 +65,23 @@ func SetBookmarkSnapshot(ctx context.Context, collection data.Collection, userID
 
 	return RawUpdate(ctx, collection,
 		exp.Equal("userId", userID).AndEqual("url", url).AndEqual("deleteDate", 0),
-		bson.M{"$set": bson.M{"kind": kind, "snapshot": snapshot, "status": status}},
+		bson.M{"$set": bson.M{"kind": kind, "snapshot": snapshot, "status": status, "updateDate": time.Now().UnixMilli()}},
 	)
 }
 
-// SetBookmarkStatus records that a saved post is unavailable, keeping its snapshot
-func SetBookmarkStatus(ctx context.Context, collection data.Collection, userID primitive.ObjectID, url string, status string) error {
+// SetBookmarkStatus records that a saved post is unavailable, keeping its snapshot.  A kind, when known, fills
+// one the bookmark does not have yet, so a post gone before its first snapshot still lists under its kind.
+func SetBookmarkStatus(ctx context.Context, collection data.Collection, userID primitive.ObjectID, url string, status string, kind string, nowMillis int64) error {
 
-	return RawUpdate(ctx, collection,
-		exp.Equal("userId", userID).AndEqual("url", url).AndEqual("deleteDate", 0),
-		bson.M{"$set": bson.M{"status": status}},
-	)
+	criteria := exp.Equal("userId", userID).AndEqual("url", url).AndEqual("deleteDate", 0)
+
+	if err := RawUpdate(ctx, collection, criteria, bson.M{"$set": bson.M{"status": status, "updateDate": nowMillis}}); err != nil {
+		return err
+	}
+
+	if kind == "" {
+		return nil
+	}
+
+	return RawUpdate(ctx, collection, criteria.AndEqual("kind", nil), bson.M{"$set": bson.M{"kind": kind}})
 }
