@@ -11,6 +11,7 @@ import (
 	"github.com/benpate/hannibal/vocab"
 	"github.com/benpate/rosetta/mapof"
 	"github.com/benpate/turbine/queue"
+	"github.com/rs/zerolog/log"
 )
 
 // WithFactory wraps a consumer function, and uses the "hostname" argument to inject a Factory object into the function signature.
@@ -187,9 +188,24 @@ func WithUser(serverFactory ServerFactory, args mapof.Any, handler func(*service
 		user := model.NewUser()
 
 		if err := userService.LoadByToken(session, args.GetString("userId"), &user); err != nil {
-			return queue.Error(derp.Wrap(err, location, "Cannot load user", args))
+			return userLoadResult(err, args.GetString("userId"))
 		}
 
 		return handler(factory, session, &user, args)
 	})
+}
+
+// userLoadResult ends a task whose User could not be loaded.  A User deleted after the task was queued has
+// nothing left to do it for, and retrying cannot bring them back, so the task ends successfully with a
+// debug line, as consumer/AGENTS.md asks of a known, permanent outcome.  Anything else may pass, and retries.
+func userLoadResult(err error, userID string) queue.Result {
+
+	const location = "consumer.WithUser"
+
+	if derp.IsNotFound(err) {
+		log.Debug().Str("location", location).Str("userId", userID).Msg("User no longer exists; dropping task")
+		return queue.Success()
+	}
+
+	return queue.Error(derp.Wrap(err, location, "Cannot load user", userID))
 }

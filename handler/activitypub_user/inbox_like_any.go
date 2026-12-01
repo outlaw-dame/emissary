@@ -85,25 +85,32 @@ func inbox_LikeOrAnnounce(context Context, activity streams.Document) error {
 	// fetch reaches another server, and a sender such as a relay hangs up after a few seconds: a slow
 	// fetch used to roll this transaction back and lose the delivery, and every failure made the relay
 	// back off from this host.  The task retries a failed fetch instead.
+	args := reactionTaskArgs(context.factory.Hostname(), context.user.UserID.Hex(), activity, following, disposition.IsMuted())
+	postcommit.Publish(context.session, context.factory.Queue(), "ProcessInboxReaction", args)
+
+	// Success.
+	return nil
+}
+
+// reactionTaskArgs builds the ProcessInboxReaction arguments.  Only a reaction from an actor we Follow
+// (`following` is non-nil) that is not muted carries a followingId, which is what puts the reacted-to post in
+// the newsfeed.  A muted actor's reactions stay in the collection totals (R9) but never surface in the feed.
+func reactionTaskArgs(hostname string, userID string, activity streams.Document, following *model.Following, muted bool) mapof.Any {
+
 	args := mapof.Any{
-		"hostname":     context.factory.Hostname(),
-		"userId":       context.user.UserID.Hex(),
+		"hostname":     hostname,
+		"userId":       userID,
 		"activityId":   activity.ID(),
 		"activityType": activity.Type(),
 		"objectId":     activity.Object().ID(),
 		"originType":   getOriginType(activity.Type()),
 	}
 
-	// Only a reaction that arrived from an actor we Follow, and is not muted, reaches the newsfeed.  A
-	// muted actor's reactions stay in the collection totals (R9) but never surface in the feed.
-	if (following != nil) && !disposition.IsMuted() {
+	if (following != nil) && !muted {
 		args["followingId"] = following.FollowingID.Hex()
 	}
 
-	postcommit.Publish(context.session, context.factory.Queue(), "ProcessInboxReaction", args)
-
-	// Success.
-	return nil
+	return args
 }
 
 // isMessageAllowed decides whether an inbound activity is allowed into this User's inbox, per D8.
