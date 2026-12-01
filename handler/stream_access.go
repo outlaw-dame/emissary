@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"net/http"
 
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/queries"
@@ -13,6 +14,7 @@ import (
 	"github.com/benpate/data"
 	"github.com/benpate/derp"
 	"github.com/benpate/steranko"
+	"github.com/labstack/echo/v4"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
@@ -27,7 +29,7 @@ func GetAccessStream(ctx *steranko.Context, factory *service.Factory, session da
 	authorization := getAuthorization(ctx)
 
 	if authorization.IdentityID.IsZero() {
-		return derp.Unauthorized(location, "Access streams require a signed-in guest Identity")
+		return refuseAccessStream(ctx)
 	}
 
 	log := accessLogReader{session: session, identityID: authorization.IdentityID}
@@ -39,6 +41,14 @@ func GetAccessStream(ctx *steranko.Context, factory *service.Factory, session da
 	}
 
 	return nil
+}
+
+// refuseAccessStream answers a session with no Identity.  RULE: a plain 401, never an error: the error handler
+// turns an Unauthorized error into a 303 to /signin, which a stream reader would follow and receive as an HTML
+// page.  The reader is a script, and a 401 is what tells it to stop asking.
+func refuseAccessStream(ctx echo.Context) error {
+	ctx.Response().Header().Set("Cache-Control", "no-store")
+	return ctx.NoContent(http.StatusUnauthorized)
 }
 
 // accessLogReader reads one Identity's AccessLog for durablestream

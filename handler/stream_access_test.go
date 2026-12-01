@@ -2,9 +2,12 @@ package handler
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/EmissarySocial/emissary/model"
+	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
 )
 
@@ -52,4 +55,17 @@ func TestAccessLogBatch(t *testing.T) {
 		require.Zero(t, batch.Tail)
 		require.Zero(t, batch.Earliest)
 	})
+}
+
+// TestRefuseAccessStream pins the answer to a session with no Identity: a bare 401, never the 303 to /signin
+// that an Unauthorized error becomes, because the reader is a script that cannot sign in
+func TestRefuseAccessStream(t *testing.T) {
+
+	request := httptest.NewRequest(http.MethodGet, "/@guest/streams/access?offset=now", nil)
+	recorder := httptest.NewRecorder()
+
+	require.NoError(t, refuseAccessStream(echo.New().NewContext(request, recorder)))
+	require.Equal(t, http.StatusUnauthorized, recorder.Code)
+	require.Equal(t, "no-store", recorder.Header().Get("Cache-Control"))
+	require.Empty(t, recorder.Header().Get("Location"))
 }
