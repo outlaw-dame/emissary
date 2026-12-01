@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"net"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -62,8 +64,9 @@ const (
 // Bounds on what one run of one source reads and queues
 const (
 	discoveryRequestTimeout     = 20 * time.Second
-	discoveryMaxResponse        = 4 << 20  // Any single answer
-	discoveryMaxIndexResponse   = 16 << 20 // The Castopod index, which lists every podcast at once
+	discoveryRunTimeout         = 5 * time.Minute // Well inside the queue's 8-minute lock, so no second server picks the task up
+	discoveryMaxResponse        = 4 << 20         // Any single answer
+	discoveryMaxIndexResponse   = 16 << 20        // The Castopod index, which lists every podcast at once
 	discoveryMaxRobotsResponse  = 512 << 10
 	discoveryMaxCandidates      = 200 // Accounts one source queues per run
 	discoveryDirectoryPageSize  = 80  // Mastodon's own maximum (Api::BaseController)
@@ -110,7 +113,12 @@ func (service *RemoteProfile) Discover(session data.Session, sourceName string) 
 		return 0, nil
 	}
 
-	fetcher := newDiscoveryHTTP(service.userAgent, service.activityService.AllowPrivateIPs())
+	// RULE: The whole run has a deadline, not only each request.  A listed host can answer slowly on purpose,
+	// and a run that outlived the queue's lock would be claimed and run again by another server.
+	ctx, cancel := context.WithTimeout(context.Background(), discoveryRunTimeout)
+	defer cancel()
+
+	fetcher := newDiscoveryHTTP(ctx, service.userAgent, service.activityService.AllowPrivateIPs())
 	count := 0
 
 	for source, candidates := range discoverSource(fetcher, sourceName, domain.DiscoveryDirectoryHosts()) {
@@ -179,7 +187,7 @@ func uniqueCandidates(candidates []discoveryCandidate) []discoveryCandidate {
 
 	for _, candidate := range candidates {
 
-		key := strings.ToLower(candidate.ActorRef)
+		key := candidateKey(candidate.ActorRef)
 
 		if (candidate.ActorRef == "") || seen[key] {
 			continue
@@ -198,9 +206,28 @@ func uniqueCandidates(candidates []discoveryCandidate) []discoveryCandidate {
 
 // containsCandidate returns TRUE when the account is already among the candidates
 func containsCandidate(candidates []discoveryCandidate, actorRef string) bool {
+	key := candidateKey(actorRef)
+
 	return slices.ContainsFunc(candidates, func(candidate discoveryCandidate) bool {
-		return strings.EqualFold(candidate.ActorRef, actorRef)
+		return candidateKey(candidate.ActorRef) == key
 	})
+}
+
+// candidateKey compares accounts the way their servers do: a WebFinger handle ignores case, but in a URL
+// only the scheme and host do, so two actors whose paths differ only in case stay two
+func candidateKey(actorRef string) string {
+
+	if strings.HasPrefix(actorRef, "@") {
+		return strings.ToLower(actorRef)
+	}
+
+	if parsed, err := url.Parse(actorRef); err == nil {
+		parsed.Scheme = strings.ToLower(parsed.Scheme)
+		parsed.Host = strings.ToLower(parsed.Host)
+		return parsed.String()
+	}
+
+	return actorRef
 }
 
 // listingRefuses returns TRUE when a directory's own copy of an account carries an opt-out marker.  The
@@ -242,23 +269,38 @@ func isDiscoveryUsername(value string) bool {
 	return true
 }
 
-// isDiscoveryHostname accepts a bare DNS hostname with at least one dot: no scheme, port, path, or user
+// isDiscoveryHostname accepts a bare lowercase DNS name of at least two labels: no scheme, port, path, user,
+// or IP address, and no empty label or label that starts or ends with a hyphen
 func isDiscoveryHostname(value string) bool {
 
-	if (value == "") || (len(value) > 253) || !strings.Contains(value, ".") || strings.HasPrefix(value, ".") || strings.HasSuffix(value, ".") {
+	if (value == "") || (len(value) > 253) || (net.ParseIP(value) != nil) {
 		return false
 	}
 
-	for _, r := range value {
-		switch {
-		case (r >= 'a') && (r <= 'z'), (r >= '0') && (r <= '9'):
-		case (r == '-') || (r == '.'):
-		default:
+	labels := strings.Split(value, ".")
+
+	if len(labels) < 2 {
+		return false
+	}
+
+	for _, label := range labels {
+
+		if (label == "") || (len(label) > 63) || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
 			return false
+		}
+
+		for _, r := range label {
+			switch {
+			case (r >= 'a') && (r <= 'z'), (r >= '0') && (r <= '9'), (r == '-'):
+			default:
+				return false
+			}
 		}
 	}
 
-	return true
+	// A name whose last label is all digits is an IP address in another spelling (such as 127.1)
+	last := labels[len(labels)-1]
+	return strings.Trim(last, "0123456789") != ""
 }
 
 // httpsHostname returns the hostname of an https URL (any scheme when allowHTTP is TRUE), or "" for anything else
@@ -904,14 +946,16 @@ func discoverMicroblog(fetcher discoveryFetcher) []discoveryCandidate {
 // discoveryHTTP reads JSON from public directories, honoring each host's robots.txt.  One is made for each
 // run, so robots.txt is read at most once per host per run.
 type discoveryHTTP struct {
+	ctx             context.Context // The run's deadline; every request ends with it
 	userAgent       string
 	allowPrivateIPs bool
 	robots          map[string]*robotstxt.RobotsData
 	mutex           sync.Mutex
 }
 
-func newDiscoveryHTTP(userAgent string, allowPrivateIPs bool) *discoveryHTTP {
+func newDiscoveryHTTP(ctx context.Context, userAgent string, allowPrivateIPs bool) *discoveryHTTP {
 	return &discoveryHTTP{
+		ctx:             ctx,
 		userAgent:       userAgent,
 		allowPrivateIPs: allowPrivateIPs,
 		robots:          make(map[string]*robotstxt.RobotsData),
@@ -956,18 +1000,26 @@ func (client *discoveryHTTP) GetText(rawURL string, maxSize int64) (string, erro
 		return "", derp.BadRequest(location, "Discovery reads https URLs only", hostnameOf(rawURL))
 	}
 
+	// Once the run's deadline has passed, every remaining request fails at once
+	if err := client.ctx.Err(); err != nil {
+		return "", derp.Wrap(err, location, "Discovery run is out of time")
+	}
+
 	if !client.robotsAllow(parsed) {
 		return "", derp.Forbidden(location, "robots.txt does not allow this URL", parsed.Hostname(), parsed.Path)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), discoveryRequestTimeout)
+	ctx, cancel := context.WithTimeout(client.ctx, discoveryRequestTimeout)
 	defer cancel()
 
 	// RULE: The body is read as text and decoded by the caller, because remote picks a decoder by
 	// Content-Type, and several sources serve their JSON as something else
 	body := ""
 
+	// RULE: A redirect may not leave the host whose robots.txt was read, nor leave https
 	txn := remote.Get(rawURL).
+		AllowHosts(parsed.Hostname()).
+		WithRoundTripper(httpsOnly).
 		UserAgent(client.userAgent).
 		Accept("application/json", "text/html").
 		AllowPrivateIPs(client.allowPrivateIPs).
@@ -982,8 +1034,25 @@ func (client *discoveryHTTP) GetText(rawURL string, maxSize int64) (string, erro
 	return body, nil
 }
 
+// httpsOnly refuses any request, a redirect's included, that is not https
+func httpsOnly(next http.RoundTripper) http.RoundTripper {
+	return roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+		if request.URL.Scheme != "https" {
+			return nil, derp.Forbidden("service.httpsOnly", "Discovery reads https URLs only", request.URL.Hostname())
+		}
+		return next.RoundTrip(request)
+	})
+}
+
+// roundTripperFunc adapts a function to http.RoundTripper
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return f(request)
+}
+
 // robotsAllow returns TRUE when the host's robots.txt lets Emissary read the URL.  A robots.txt that cannot
-// be reached at all disallows the whole host for this run; one that is missing (4xx) allows everything; a
+// be reached at all, or cannot be read whole, disallows the whole host for this run; one that is missing (4xx) allows everything; a
 // server error (5xx) disallows everything, as RFC 9309 says.
 func (client *discoveryHTTP) robotsAllow(target *url.URL) bool {
 
@@ -1010,12 +1079,14 @@ func (client *discoveryHTTP) robotsAllow(target *url.URL) bool {
 // loadRobots reads and parses a robots.txt, or returns nil when it cannot be reached or parsed
 func (client *discoveryHTTP) loadRobots(robotsURL string) *robotstxt.RobotsData {
 
-	ctx, cancel := context.WithTimeout(context.Background(), discoveryRequestTimeout)
+	ctx, cancel := context.WithTimeout(client.ctx, discoveryRequestTimeout)
 	defer cancel()
 
 	body := ""
 
 	txn := remote.Get(robotsURL).
+		AllowHosts(hostnameOf(robotsURL)).
+		WithRoundTripper(httpsOnly).
 		UserAgent(client.userAgent).
 		Accept("text/plain").
 		AllowPrivateIPs(client.allowPrivateIPs).
@@ -1024,10 +1095,17 @@ func (client *discoveryHTTP) loadRobots(robotsURL string) *robotstxt.RobotsData 
 		Result(&body)
 
 	err := txn.Send()
-	statusCode := txn.ResponseStatusCode()
 
-	// No answer at all: nothing is known, so nothing is read
-	if (err != nil) && (statusCode == 0) {
+	return parseRobots(txn.ResponseStatusCode(), err, body)
+}
+
+// parseRobots decides what a robots.txt answer allows, or returns nil to read nothing from the host.  No
+// answer at all, or a success whose body could not be read whole (larger than the cap, or cut off), leaves
+// nothing known, so nothing is read: treating the empty body as the answer would allow everything.  Past
+// that, RFC 9309 as robotstxt implements it: a 4xx allows everything, and a 5xx disallows everything.
+func parseRobots(statusCode int, err error, body string) *robotstxt.RobotsData {
+
+	if (err != nil) && ((statusCode == 0) || ((statusCode >= 200) && (statusCode < 300))) {
 		return nil
 	}
 

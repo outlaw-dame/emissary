@@ -1,7 +1,9 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -278,6 +280,13 @@ func TestDiscover_Handle(t *testing.T) {
 		{"writer", "example.com:8080"},
 		{"writer", "example.com/path"},
 		{"writer", ".example.com"},
+		{"writer", "10.0.0.1"},
+		{"writer", "169.254.169.254"},
+		{"writer", "127.1"},
+		{"writer", "a..example.com"},
+		{"writer", "-a.example.com"},
+		{"writer", "a-.example.com"},
+		{"writer", "::1"},
 	} {
 		require.Empty(t, handle(bad[0], bad[1]), bad)
 	}
@@ -292,10 +301,58 @@ func TestDiscover_Handle(t *testing.T) {
 
 func TestDiscoveryHTTP_RefusesPlainHTTP(t *testing.T) {
 
-	client := newDiscoveryHTTP("test", false)
+	client := newDiscoveryHTTP(context.Background(), "test", false)
 	result := map[string]any{}
 
 	err := client.GetJSON("http://example.com/data.json", discoveryMaxResponse, &result)
 	require.Error(t, err)
 	require.Empty(t, client.robots, "a refused URL never reaches robots.txt")
+}
+
+// TestDiscover_CandidateKey ignores case where servers do (a handle, a URL's scheme and host), and keeps it
+// where they do not (a URL's path)
+func TestDiscover_CandidateKey(t *testing.T) {
+
+	unique := uniqueCandidates([]discoveryCandidate{
+		{ActorRef: "https://Example.com/users/Alice"},
+		{ActorRef: "HTTPS://example.COM/users/Alice"},
+		{ActorRef: "https://example.com/users/alice"},
+		{ActorRef: "@Bob@Example.com"},
+		{ActorRef: "@bob@example.com"},
+	})
+
+	require.Equal(t, []string{"https://Example.com/users/Alice", "https://example.com/users/alice", "@Bob@Example.com"}, refs(unique))
+}
+
+// TestDiscover_ParseRobots reads nothing from a host whose robots.txt could not be read whole, and otherwise
+// follows RFC 9309
+func TestDiscover_ParseRobots(t *testing.T) {
+
+	failed := errors.New("failed")
+
+	require.Nil(t, parseRobots(0, failed, ""), "no answer")
+	require.Nil(t, parseRobots(200, failed, ""), "a success that could not be read whole (too large, or cut off)")
+
+	require.True(t, parseRobots(404, failed, "").TestAgent("/api/v1/directory", discoveryRobotsAgent), "missing allows everything")
+	require.False(t, parseRobots(503, failed, "").TestAgent("/", discoveryRobotsAgent), "a server error disallows everything")
+
+	robots := parseRobots(200, nil, "User-agent: *\nDisallow: /api\n\nUser-agent: Emissary\nDisallow: /private\n")
+	require.NotNil(t, robots)
+	require.True(t, robots.TestAgent("/api/v1/directory", discoveryRobotsAgent), "the group naming Emissary replaces the * group")
+	require.False(t, robots.TestAgent("/private/x", discoveryRobotsAgent))
+	require.False(t, parseRobots(200, nil, "User-agent: *\nDisallow: /api\n").TestAgent("/api/config", discoveryRobotsAgent))
+}
+
+// TestDiscoveryHTTP_RunDeadline fails every request once the run's deadline has passed, without reaching
+// the network
+func TestDiscoveryHTTP_RunDeadline(t *testing.T) {
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	client := newDiscoveryHTTP(ctx, "test", false)
+	result := map[string]any{}
+
+	require.Error(t, client.GetJSON("https://example.com/data.json", discoveryMaxResponse, &result))
+	require.Empty(t, client.robots, "robots.txt was not asked for either")
 }

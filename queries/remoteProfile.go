@@ -64,6 +64,7 @@ func UpsertRemoteProfile(ctx context.Context, collection data.Collection, profil
 
 	setOptionalBool(set, unset, vocab.PropertyTootDiscoverable, profile.Discoverable)
 	setOptionalBool(set, unset, vocab.PropertyTootIndexable, profile.Indexable)
+	setOptionalBool(set, unset, "canFeature", profile.CanFeature)
 
 	if source != nil {
 		set[sourcePath(source)] = source

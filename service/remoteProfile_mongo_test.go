@@ -157,7 +157,7 @@ func TestRemoteProfile_RefreshAndRecommend(t *testing.T) {
 // state of the two consent flags and every refusal
 func TestRemoteProfile_CriteriaMatchIsRecommendable(t *testing.T) {
 
-	service, session, _ := newRemoteProfileTest(t)
+	service, session, database := newRemoteProfileTest(t)
 
 	variants := map[string]func(mapof.Any){
 		"both true":              func(mapof.Any) {},
@@ -199,8 +199,10 @@ func TestRemoteProfile_CriteriaMatchIsRecommendable(t *testing.T) {
 
 	require.Len(t, expected, 5, "both true, both absent, each one absent, and the public allowed to feature")
 
-	found, err := service.QueryRecommendableByTags(session, []string{"poetry"}, 100)
-	require.NoError(t, err)
+	// RULE: The criteria are queried alone.  A refusing profile is stored with no featured hashtags (Redact),
+	// so a query by hashtag would pass even if a criterion were missing.
+	found := make([]model.RemoteProfile, 0)
+	require.NoError(t, service.collection(session).Query(&found, notDeleted(recommendableCriteria())))
 
 	actual := make(map[string]bool)
 	for _, profile := range found {
@@ -208,6 +210,12 @@ func TestRemoteProfile_CriteriaMatchIsRecommendable(t *testing.T) {
 	}
 
 	require.Equal(t, expected, actual)
+
+	// And the refusal is stored, not only decided in memory
+	stored := loadStoredProfile(t, database, "https://remote.social/users/followers may feature")
+	require.NotNil(t, stored.CanFeature)
+	require.False(t, *stored.CanFeature)
+	require.False(t, stored.IsRecommendable(), "a profile read back refuses as it did when it was fetched")
 }
 
 // TestRemoteProfile_FeaturedTagMarkerOptsOut refuses an account that features an opt-out hashtag
