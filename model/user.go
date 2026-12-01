@@ -59,6 +59,7 @@ type User struct {
 	IsPublic             bool                       `json:"isPublic"             bson:"isPublic"`             // If TRUE, then this user's profile is publicly visible
 	IsBridgeBluesky      delta.Bool                 `json:"isBridgeBluesky"      bson:"isBridgeBluesky"`      // If TRUE, then allow this user to be bridged to Bluesky
 	IsIndexable          bool                       `json:"isIndexable"          bson:"isIndexable"`          // If TRUE, then this user's profile can be indexed by search engines.
+	IsDiscoverable       bool                       `json:"isDiscoverable"       bson:"isDiscoverable"`       // If TRUE, this user agreed to be featured in directories, recommendations, and other people's Collections (Mastodon's `discoverable`). FALSE until they opt in.
 
 	journal.Journal `json:"-" bson:",inline"`
 }
@@ -303,6 +304,7 @@ func (user User) GetJSONLD() mapof.Any {
 		vocab.ContextTypeActivityStreams,
 		vocab.ContextTypeSecurity,
 		vocab.ContextTypeToot,
+		ContextFeaturedTags,
 		// TEMPORARY: the MLS context (0.4.0) has an invalid "@type": "id" that fails strict
 		// JSON-LD expansion, so Funkwhale cannot follow any Emissary actor. Restore once
 		// swicg/activitypub-e2ee fixes it. See model/AGENTS.md.
@@ -319,7 +321,7 @@ func (user User) GetJSONLD() mapof.Any {
 		vocab.PropertyURL:               user.Host() + "/@" + user.Username,
 		vocab.PropertyName:              user.DisplayName,
 		vocab.PropertyPreferredUsername: user.Username,
-		vocab.PropertyTootDiscoverable:  true,
+		vocab.PropertyTootDiscoverable:  user.IsDiscoverable,
 		vocab.PropertyTootIndexable:     user.IsIndexable,
 		vocab.PropertyInbox:             user.ActivityPubInboxURL(),
 		vocab.PropertyOutbox:            user.ActivityPubOutboxURL(),
@@ -331,6 +333,10 @@ func (user User) GetJSONLD() mapof.Any {
 
 		// Always allow general direct messages, but MLS messages require additional approval.
 		"emissary:messages": user.ActivityPubInboxURL_DirectMessages(),
+
+		// Featured hashtags (Mastodon's featuredTags): the hashtags on this User's profile, the plainest
+		// statement of what they write about.  Other servers read them as interest signals.
+		PropertyFeaturedTags: user.ActivityPubFeaturedTagsURL(),
 
 		// Removing "Featured" until I can sort out how to use it for Bandwagon "featured" posts
 		// WITHOUT making all of the posts "pinned" --> https://mastodon.me.uk/@delanthear/114873976765234644
@@ -460,6 +466,25 @@ func (user *User) ActivityPubImageURL() string {
 		return ""
 	}
 	return user.ProfileURL + "/attachments/" + user.ImageID.Hex()
+}
+
+// ActivityPubFeaturedTagsURL returns the URL of this User's "featuredTags" collection
+func (user *User) ActivityPubFeaturedTagsURL() string {
+	if user.ProfileURL == "" {
+		return ""
+	}
+	return user.ActivityPubURL() + "/pub/featuredTags"
+}
+
+// FeaturedTags returns the hashtags this User features: their profile hashtags, at most
+// FeaturedTagsMax of them, in the order they wrote them
+func (user *User) FeaturedTags() []string {
+
+	if len(user.Hashtags) > FeaturedTagsMax {
+		return user.Hashtags[:FeaturedTagsMax]
+	}
+
+	return user.Hashtags
 }
 
 // ActivityPubFeaturedURL returns the URL of this User's "featured" collection
@@ -628,7 +653,7 @@ func (user User) Toot(host string) object.Account {
 		AvatarStatic:   user.ActivityPubIconURL(),
 		Header:         user.ActivityPubImageURL(),
 		HeaderStatic:   user.ActivityPubImageURL(),
-		Discoverable:   user.IsPublic,
+		Discoverable:   user.IsDiscoverable,
 		CreatedAt:      MastodonDate(time.UnixMilli(user.CreateDate)), // CreateDate is milliseconds (journal UnixMilli)
 		FollowersCount: user.FollowerCount,
 		FollowingCount: user.FollowingCount,

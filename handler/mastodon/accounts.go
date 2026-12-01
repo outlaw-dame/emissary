@@ -333,8 +333,9 @@ func PatchAccount_UpdateCredentials(serverFactory *server.Factory) func(model.Au
 			user.StatusMessage = *t.Note
 		}
 
+		// Mastodon's discoverable is consent to be featured and recommended, never whether the profile is public
 		if t.Discoverable != nil {
-			user.IsPublic = *t.Discoverable
+			user.IsDiscoverable = *t.Discoverable
 		}
 
 		// Profile fields replace the User's profile links, in the order the client sent them
@@ -872,13 +873,38 @@ func GetAccount_Endorsements(serverFactory *server.Factory) func(model.Authoriza
 	}
 }
 
-// GetAccount_FeaturedTags implements the Mastodon "get account featured tags" endpoint, and always returns an empty list
+// GetAccount_FeaturedTags implements the Mastodon "get account featured tags" endpoint for a local account.
+// A remote account's featured hashtags are not read yet, so it returns an empty list, as Mastodon does for an
+// account it cannot show.
 func GetAccount_FeaturedTags(serverFactory *server.Factory) func(model.Authorization, txn.GetAccount_FeaturedTags) ([]object.Tag, toot.PageInfo, error) {
+
+	const location = "handler.mastodon.GetAccount_FeaturedTags"
 
 	return func(auth model.Authorization, t txn.GetAccount_FeaturedTags) ([]object.Tag, toot.PageInfo, error) {
 
-		// Emissary does not (currently?) publish featured tags
-		return []object.Tag{}, toot.PageInfo{}, nil
+		factory, session, cancel, err := statusSession(serverFactory, t.Host, location)
+
+		if err != nil {
+			return nil, toot.PageInfo{}, err
+		}
+
+		defer cancel()
+
+		user, err := loadUserByAccountID(factory, session, t.ID)
+
+		// RULE: Only a public local User's tags are shown
+		if (err != nil) || !user.IsPublic {
+			return []object.Tag{}, toot.PageInfo{}, nil
+		}
+
+		tags := user.FeaturedTags()
+		result := make([]object.Tag, 0, len(tags))
+
+		for _, tag := range tags {
+			result = append(result, object.Tag{Name: tag, URL: model.HashtagURL(user.Host(), user.TagURL, tag)})
+		}
+
+		return result, toot.PageInfo{}, nil
 	}
 }
 

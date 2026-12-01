@@ -1064,6 +1064,8 @@
 							{type:"toggle", path:"isPublic", options:{true-text:"YES. Profile is visible to everyone", false-text:"NO. Profile is only visible to me."}}
 							{type:"html", description:"<div class='text-lg bold'>Index on Search Engines</div>When you enable this option, you are requesting that your profile be included in search results. Not all search engines will obey this request, so your profile may still show up on search engines that do not honor this request."}
 							{type:"toggle", path:"isIndexable", options:{true-text:"YES. Please index my profile", false-text:"NO. Please DO NOT index my profile."}}
+							{type:"html", description:"<div class='text-lg bold'>Featured and Recommended</div>When you enable this option, your profile may be listed in directories, suggested to people who share your interests, and added to other people's Collections, here and on other servers. It is off until you turn it on."}
+							{type:"toggle", path:"isDiscoverable", options:{true-text:"YES. Feature and recommend my profile", false-text:"NO. DO NOT feature or recommend my profile."}}
 							{type:"html", description:"<div class='text-lg bold'>Bridge to Bluesky</div>When you enable this option, your profile and posts will be connected to ATProto networks (like BlueSky, BlackSky, EuroSky, and others) via <a href='https://fed.brid.gy'>Bridgy Fed</a>.",  options:{"show-if-option":"show-bluesky"}}
 							{type:"toggle", path:"isBridgeBluesky", options:{true-text:"YES. Show my posts on BlueSky", false-text:"NO. DO NOT show my posts on BlueSky.", "show-if-option":"show-bluesky"}}
 						]	
