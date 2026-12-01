@@ -42,3 +42,8 @@ const TopicNewsItem = 11
 // TopicDirectMessageSent is triggered when a User sends a direct message.
 // It is addressed by the USER's ID, and carries the sent Object's ID in Message.RecordID.
 const TopicDirectMessageSent = 12
+
+// TopicNotificationLog wakes the durable notification streams (/@me/streams/notifications) when a User's
+// NotificationLog grows.  It is sent by every server's change watcher, so a reader on any server wakes
+// whichever server wrote the entry.  It carries no data: the reader re-reads the log.
+const TopicNotificationLog = 13

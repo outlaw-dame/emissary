@@ -36,6 +36,7 @@ type changeWatcher struct {
 	fullDocument options.FullDocument                                          // UpdateLookup makes update events carry the document, too
 	onOpen       func(ctx context.Context, collection *mongo.Collection) error // resynchronizes after every open (optional)
 	onDocument   func(ctx context.Context, document bson.Raw)                  // receives the document carried by each change event
+	onKey        func(ctx context.Context, key bson.Raw)                       // when set, receives each event's documentKey instead (updates carry no document without UpdateLookup)
 }
 
 // run supervises the change stream until ctx is canceled, reopening it whenever it ends
@@ -73,8 +74,11 @@ func (watcher changeWatcher) run(ctx context.Context, server data.Server) {
 			return
 		}
 
-		// RULE: A standalone server can never open a change stream, so stop trying
+		// RULE: A standalone server can never open a change stream, so stop trying.  Say so once, because
+		// nothing else will: live updates that depend on this watcher (on any server) are slower or absent,
+		// e.g. the durable notification stream falls back to its 10-second re-read.
 		if isNotReplicaSet(err) {
+			log.Warn().Str("loc", location).Str("collection", watcher.collection).Msg("MongoDB is not a replica set, so this change stream cannot run. Live updates that depend on it will be delayed or missing.")
 			return
 		}
 
@@ -161,6 +165,15 @@ func (watcher changeWatcher) runOnce(ctx context.Context, collection *mongo.Coll
 
 		progressed = true
 
+		if watcher.onKey != nil {
+
+			if key, ok := documentKey(changeStream.Current); ok {
+				watcher.onKey(ctx, key)
+			}
+
+			continue
+		}
+
 		if document, ok := fullDocument(changeStream.Current); ok {
 			watcher.onDocument(ctx, document)
 		}
@@ -174,6 +187,19 @@ func (watcher changeWatcher) runOnce(ctx context.Context, collection *mongo.Coll
 func fullDocument(event bson.Raw) (bson.Raw, bool) {
 
 	value, err := event.LookupErr("fullDocument")
+
+	if err != nil {
+		return nil, false
+	}
+
+	return value.DocumentOK()
+}
+
+// documentKey returns the documentKey ({_id: ...}) of a change event, if the event has one.
+// Inserts, updates, replaces, and deletes all carry it, whether or not they carry the document.
+func documentKey(event bson.Raw) (bson.Raw, bool) {
+
+	value, err := event.LookupErr("documentKey")
 
 	if err != nil {
 		return nil, false

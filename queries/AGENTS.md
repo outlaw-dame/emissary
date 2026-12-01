@@ -10,6 +10,8 @@ Because the loop never ends on its own, whoever owns the context owns its lifeti
 
 ## The realtime watchers see inserts and replacements, never `$set`
 
+`WatchNotificationLog` is the exception: its appends are `$set`/`$push` updates, so it sets the watcher's `onKey`, which hands over each event's `documentKey` (every insert, update, replace, and delete carries one) instead of a document. The log's `_id` is the User's ID, which is all its wake-up needs.
+
 `WatchStreams`, `WatchUsers`, and `WatchImports` open without `UpdateLookup`, so an update written with `$set` carries no document and sends no browser nudge; only whole-document saves do. `WatchDomain` does use `UpdateLookup`, because the upgrade runner writes `databaseVersion` with `$set` and never touches the cached record, so the watcher is the only thing that brings the cache up to date. A stale cached version is harmless on its own, because every whole-document save starts from a `Domain.Load` of the stored record rather than from the cache (see [../service/AGENTS.md](../service/AGENTS.md)), but `UpgradeMongoDB` reads its starting version from the cache at boot, and a version that never arrived would re-run migrations after the next restart (see [BOOT-MIGRATIONS](../../emissary-specs/projects/BOOT-MIGRATIONS.md) §2).
 
 ## The Domain record's `_id` is the zero ObjectID
@@ -43,6 +45,18 @@ This package exists for Mongo-only features (aggregation pipelines, raw multi-do
 ## v027 keys ACTOR rules by the RAW trigger — both MatchKey shapes live on disk
 
 Service `Rule.Save` keys ACTOR rules by the resolved canonical actor URL, but [upgrades/v027.go](upgrades/v027.go) computes `model.RuleMatchKey(record.Type, record.Trigger)` from the raw stored trigger, because a migration cannot resolve handles over the network per-row. Both shapes persist, and point lookups probe both (`loadActorRule` in [../service/rule_blocks.go](../service/rule_blocks.go)). Do not write a migration that "fixes" raw-keyed rules by resolving them — that re-introduces network calls into a migration — and see [../model/AGENTS.md](../model/AGENTS.md) for the matching-engine side of this contract.
+
+## A NotificationLog is one document per User, and that is what orders it
+
+[notificationLog.go](notificationLog.go) keeps each User's counter and newest 200 entries in a single document. An append is ONE atomic update: a two-stage update pipeline that increments `seq` and pushes the entry numbered with the new value, then slices to the newest 200. A counter in one document and entries in another would let a reader see entry 6 before a slower writer stored entry 5, and skip 5 for good; in one document a reader sees 1..N or nothing new. `TestNotificationLog_ConcurrentAppendsHaveNoGapsOrDuplicates` races sixteen writers on the local replica set.
+
+**It used to be a read-then-compare-and-set with eight retries, and that lost entries.** On a real replica set, eight concurrent writers exhausted the retries and the losing append was dropped (2026-11-30). Do not go back to an optimistic retry loop for a hot per-User document.
+
+**The pipeline is safe from the broadcasting `$set` below** because `seq` is a scalar and `entries` is rebuilt with `$concatArrays`, which treats the stored array as one array. Every value from Go goes through `$literal`, so a string beginning with `$` is stored as text, not read as a field path (`TestNotificationLog_StoresDollarStringsLiterally`).
+
+**Readers get a page, never the whole log.** `LoadNotificationLogAfter` filters and slices the entries in a find projection (aggregation expressions there need MongoDB 4.4+), and computes the oldest retained sequence as `earliest`. Every open stream re-reads on each wake-up and every 10 seconds, so loading all 200 entries each time is what this avoids.
+
+**Without a replica set, the log still works but wakes slowly.** `WatchNotificationLog` needs a change stream; on a standalone MongoDB the watcher logs one warning and stops, and readers see new entries only on the stream's 10-second re-read.
 
 ## A PrivilegePeriod outlives its Privilege, and is never recycled
 

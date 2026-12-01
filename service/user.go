@@ -406,6 +406,13 @@ func (service *User) Delete(session data.Session, user *model.User, note string)
 		return derp.Wrap(err, location, "Deleting User's external connections", user.UserID, note)
 	}
 
+	// Delete the User's notification log (the durable stream behind /@me/streams/notifications).  It holds
+	// only pointers to Notifications, so it is removed outright rather than recycled, and a failure is
+	// reported without stopping the deletion: an orphaned log is never read again, and costs one document.
+	if err := queries.DeleteNotificationLog(session.Context(), session, user.UserID); err != nil {
+		derp.Report(derp.Wrap(err, location, "Deleting User's notification log", user.UserID, note))
+	}
+
 	// Delete the User from the database
 	if err := service.collection(session).Delete(user, note); err != nil {
 		return derp.Wrap(err, location, "Deleting User", user.UserID, note)

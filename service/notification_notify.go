@@ -258,6 +258,9 @@ func (service *Notification) notify(session data.Session, user *model.User, acti
 	// Publish an in-app SSE nudge (best-effort, published post-commit).
 	service.publishSSE(session, notification)
 
+	// Append to the User's durable notification log (best-effort, published post-commit).
+	service.appendNotificationLog(session, notification)
+
 	// Enqueue a Web Push delivery task (best-effort, published post-commit).
 	service.enqueueWebPush(session, notification)
 
@@ -382,6 +385,19 @@ func (service *Notification) publishSSE(session data.Session, notification *mode
 		"objectId": notification.UserID.Hex(),
 		"recordId": notification.NotificationID.Hex(),
 		"topic":    realtime.TopicNotification,
+	}, queue.WithInline())
+}
+
+// appendNotificationLog adds this notification to its recipient's NotificationLog, the durable stream behind
+// /@me/streams/notifications. Post-commit, so a reader that wakes on the entry finds the Notification saved.
+// Inline, so the entry (and every server's change watcher with it) follows the commit without waiting for a
+// queue worker. A failed append costs readers only the live nudge: the Notification itself is saved.
+func (service *Notification) appendNotificationLog(session data.Session, notification *model.Notification) {
+	postcommit.Publish(session, service.queue, "AppendNotificationLog", mapof.Any{
+		"hostname":       uri.Hostname(service.host),
+		"userId":         notification.UserID.Hex(),
+		"notificationId": notification.NotificationID.Hex(),
+		"type":           notification.Type,
 	}, queue.WithInline())
 }
 

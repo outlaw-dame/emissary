@@ -87,6 +87,9 @@ func (consumer Consumer) Run(task queue.Task) queue.Result {
 	case "PollFollowing-Record":
 		return WithFollowing(consumer.serverFactory, args, PollFollowing_Record)
 
+	case "AppendNotificationLog":
+		return WithSession(consumer.serverFactory, args, AppendNotificationLog)
+
 	case "PublishRealtimeMessage":
 		return WithFactory(consumer.serverFactory, args, PublishRealtimeMessage)
 
