@@ -28,7 +28,7 @@ The packages under `tools/` are small, self-contained leaf libraries — see [RE
 ## durablestream
 
 - **It serves the read path of the Durable Streams protocol and nothing else** (PROTOCOL.md in `durable-streams/durable-streams`, section 3 allows a read-only server). PUT, POST, and DELETE answer 405. It is standard library only; the caller authorizes the request and supplies a `Log` and a `Waker`.
-- **A `Log` must be contiguous.** Offsets are 20-digit sequence numbers, and a reader at offset N receives N+1 onward; a log that let N+2 become visible before N+1 would make readers skip N+1 forever. `isGone` answers 410 for an offset behind the oldest retained entry or past the tail.
+- **A `Log` must be contiguous.** Offsets are 20-digit sequence numbers, and a reader at offset N receives N+1 onward; a log that let N+2 become visible before N+1 would make readers skip N+1 forever. `isGone` answers 410 for an offset behind the oldest retained entry or past the tail, and it is checked after **every** read, not only the first: more appends than the log keeps can land while a long-poll or SSE reader waits, or the log can be reset behind it. Checking only before the wait answered 200 with the newest entries and skipped the dropped ones without a word (found by review, 2026-12-01).
 - **Responses are `no-store`, because every stream here is one person's data.** The protocol's CDN collapsing (`Stream-Cursor`, `Cache-Control: public`) is implemented only as far as the cursor; never mark a per-user stream cacheable.
 - **Live reads subscribe before their first read,** so an append between the read and the wait still wakes them, and re-read every `PollInterval` whatever the `Waker` says, so a lost wake-up costs latency, never data.
 

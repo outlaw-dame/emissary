@@ -454,6 +454,47 @@ func TestLongPoll_PollsWithoutAWaker(t *testing.T) {
 	}
 }
 
+// TestLongPoll_GoneWhenRetentionOvertakesTheWait pins the 410 a waiting reader gets when more entries
+// arrive than the log keeps: answering 200 would skip the dropped ones without a word
+func TestLongPoll_GoneWhenRetentionOvertakesTheWait(t *testing.T) {
+
+	log := newMemoryLog(3)
+	log.append(`1`)
+
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		log.append(`2`, `3`, `4`, `5`, `6`) // keeps 4..6, so entry 2 is gone for a reader at 1
+	}()
+
+	response := get(t, log, "/s?offset="+FormatOffset(1)+"&live=long-poll", Options{LongPollTimeout: 5 * time.Second, PollInterval: time.Hour})
+
+	if response.Code != http.StatusGone {
+		t.Errorf("expected 410, got %d with body %s", response.Code, response.Body.String())
+	}
+}
+
+// TestLongPoll_GoneWhenTheLogIsResetDuringTheWait pins the 410 for a log that starts over behind a
+// waiting reader (an account deleted and recreated)
+func TestLongPoll_GoneWhenTheLogIsResetDuringTheWait(t *testing.T) {
+
+	log := newMemoryLog(0)
+	log.append(`1`, `2`)
+
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		log.mutex.Lock()
+		log.messages, log.tail = nil, 0
+		log.mutex.Unlock()
+		log.append(`"new"`) // the new log's tail is 1, behind the reader at 2
+	}()
+
+	response := get(t, log, "/s?offset="+FormatOffset(2)+"&live=long-poll", Options{LongPollTimeout: 5 * time.Second, PollInterval: time.Hour})
+
+	if response.Code != http.StatusGone {
+		t.Errorf("expected 410, got %d with body %s", response.Code, response.Body.String())
+	}
+}
+
 /******************************************
  * SSE
  ******************************************/
@@ -672,5 +713,44 @@ func TestResponseCursor_IsTheIntervalAndAlwaysAdvancesPastTheEcho(t *testing.T) 
 
 	if got := responseCursor(options, strconv.Itoa(-4)); got != "10" {
 		t.Errorf("a malformed echo is ignored, got %s", got)
+	}
+}
+
+// TestSSE_EndsAtOnceWhenTheLogIsResetBehindIt pins that a live reader whose log starts over behind it is
+// let go at once, so its reconnect hears the 410, instead of waiting out the connection's lifetime
+func TestSSE_EndsAtOnceWhenTheLogIsResetBehindIt(t *testing.T) {
+
+	log := newMemoryLog(0)
+	log.append(`1`, `2`)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = Serve(w, r, log, log, Options{SSELifetime: 10 * time.Second, PollInterval: time.Hour})
+	}))
+	defer server.Close()
+
+	response, err := http.Get(server.URL + "/s?offset=" + FormatOffset(2) + "&live=sse")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = response.Body.Close() }()
+
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		log.mutex.Lock()
+		log.messages, log.tail = nil, 0
+		log.mutex.Unlock()
+		log.append(`"new"`) // wakes the reader; the new log's tail is behind it
+	}()
+
+	started := time.Now()
+
+	if _, err := io.ReadAll(response.Body); err != nil {
+		t.Fatal(err)
+	}
+
+	if elapsed := time.Since(started); elapsed > 3*time.Second {
+		t.Errorf("the stream should end once the log is reset behind it, took %v", elapsed)
 	}
 }
