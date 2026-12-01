@@ -29,6 +29,17 @@ var actorFlagProperties = []string{
 	"memorial",
 }
 
+// propertyInteractionPolicy is the interaction policy an actor publishes (GoToSocial's vocabulary, which
+// Mastodon 4.6 uses for Collections): who may do what to it without asking.  Only canFeature is kept.
+const propertyInteractionPolicy = "interactionPolicy"
+
+// propertyCanFeature is the part of an interaction policy that says who may feature the account in a
+// Collection (FEP-7aa9): automaticApproval lists who may do it at once, manualApproval who may ask
+const propertyCanFeature = "canFeature"
+
+// interactionPolicyMaxValues bounds how many entries of each approval list are kept
+const interactionPolicyMaxValues = 16
+
 // actorLanguageMapProperties are the language maps of an actor's text that are kept, as maps of strings
 var actorLanguageMapProperties = []string{"summaryMap", "nameMap"}
 
@@ -118,6 +129,11 @@ func Actor(document streams.Document) map[string]any {
 		}
 	}
 
+	// Who may feature the account in a Collection, kept only when the actor publishes it
+	if canFeature := canFeaturePolicy(document.Get(propertyInteractionPolicy).Get(propertyCanFeature)); canFeature != nil {
+		result[propertyInteractionPolicy] = map[string]any{propertyCanFeature: canFeature}
+	}
+
 	// Cryptography
 	if publicKey := document.PublicKey(); publicKey.NotNil() {
 		result[vocab.PropertyPublicKey] = map[string]any{
@@ -154,6 +170,42 @@ func ActorSummary(document streams.Document) map[string]any {
 		vocab.PropertyIcon:              Image(document.Icon()),
 		vocab.PropertyTag:               Tags(document.Tag()),
 		vocab.PropertyURL:               document.URL(),
+	}
+
+	return result
+}
+
+// canFeaturePolicy returns a canFeature policy as its two approval lists of IDs, or nil when the value is
+// not an embedded object.  Each list keeps its strings (and the ids of embedded objects), at most
+// interactionPolicyMaxValues of them, and is left out when it has none.
+func canFeaturePolicy(value streams.Document) map[string]any {
+
+	if !value.IsMap() {
+		return nil
+	}
+
+	result := make(map[string]any)
+
+	for _, property := range []string{"automaticApproval", "manualApproval"} {
+
+		values := make([]string, 0)
+
+		for item := range value.Get(property).Range() {
+
+			// RULE: Only a string or an embedded object's id is read.  Getting the id of a string returns the
+			// string itself, with no request.
+			if id := item.ID(); id != "" {
+				values = append(values, id)
+			}
+
+			if len(values) == interactionPolicyMaxValues {
+				break
+			}
+		}
+
+		if len(values) > 0 {
+			result[property] = values
+		}
 	}
 
 	return result

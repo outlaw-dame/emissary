@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/benpate/hannibal/streams"
+	"github.com/benpate/hannibal/vocab"
+	"github.com/benpate/rosetta/mapof"
 	"github.com/stretchr/testify/require"
 )
 
@@ -100,4 +102,32 @@ func TestActor_KeepsAccountTypeAndLanguageMaps(t *testing.T) {
 
 	require.NotContains(t, wrongShape, "accountType")
 	require.NotContains(t, wrongShape, "summaryMap")
+}
+
+// TestActor_KeepsCanFeaturePolicy keeps who may feature an account in a Collection, as lists of IDs, and
+// nothing else from its interaction policy
+func TestActor_KeepsCanFeaturePolicy(t *testing.T) {
+
+	actor := streams.NewDocument(mapof.Any{
+		vocab.PropertyID:   "https://remote.example/users/writer",
+		vocab.PropertyType: vocab.ActorTypePerson,
+		"interactionPolicy": mapof.Any{
+			"canFeature": mapof.Any{
+				"automaticApproval": "https://www.w3.org/ns/activitystreams#Public",
+				"manualApproval":    []any{mapof.Any{"id": "https://remote.example/users/writer/followers"}, 7},
+			},
+			"canQuote": mapof.Any{"automaticApproval": "https://www.w3.org/ns/activitystreams#Public"},
+		},
+	})
+
+	result := Actor(actor)
+
+	require.Equal(t, map[string]any{"canFeature": map[string]any{
+		"automaticApproval": []string{"https://www.w3.org/ns/activitystreams#Public"},
+		"manualApproval":    []string{"https://remote.example/users/writer/followers"},
+	}}, result["interactionPolicy"])
+
+	// Absent stays absent
+	delete(actor.Map(), "interactionPolicy")
+	require.NotContains(t, Actor(actor), "interactionPolicy")
 }

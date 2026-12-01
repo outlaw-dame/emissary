@@ -1,7 +1,9 @@
 package model
 
 import (
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/benpate/data/journal"
 	"github.com/benpate/hannibal/streams"
@@ -16,7 +18,7 @@ import (
 // actor in each Domain database, read from the actor's own document, never from a directory's copy of it,
 // so a directory can only suggest an account and never vouch for it.
 //
-// Discoverable and Indexable are tri-state: nil when the actor's software publishes no such flag, and then
+// Discoverable, Indexable, and CanFeature are tri-state: nil when the actor's software publishes no such flag, and then
 // the account is judged by its opt-out markers alone; TRUE or FALSE when it does, and FALSE always refuses.
 type RemoteProfile struct {
 	RemoteProfileID primitive.ObjectID             `bson:"_id"`
@@ -28,6 +30,7 @@ type RemoteProfile struct {
 	AccountType     string                         `bson:"accountType,omitempty"`     // The accountType it declares, when it is another Emissary
 	Discoverable    *bool                          `bson:"discoverable,omitempty"`    // toot:discoverable: consent to be featured and recommended; nil when not published
 	Indexable       *bool                          `bson:"indexable,omitempty"`       // toot:indexable: consent to have its posts searched; nil when not published
+	CanFeature      *bool                          `bson:"canFeature,omitempty"`      // interactionPolicy.canFeature: anyone may feature it in a Collection without asking; nil when not published
 	IsBot           bool                           `bson:"isBot"`                     // An Application or Service actor
 	IsLocked        bool                           `bson:"isLocked"`                  // manuallyApprovesFollowers
 	IsSuspended     bool                           `bson:"isSuspended"`               // toot:suspended
@@ -40,6 +43,7 @@ type RemoteProfile struct {
 	FeaturedTags    []string                       `bson:"featuredTags,omitempty"`    // Its featured hashtags (Mastodon featuredTags), normalized, at most ten
 	PinnedIDs       []string                       `bson:"pinnedIds,omitempty"`       // Its pinned posts (Mastodon featured), at most five
 	Sources         map[string]RemoteProfileSource `bson:"sources,omitempty"`         // Where Qwerty heard of it, and why it would recommend it, keyed by RemoteProfileSourceKey so each source writes only its own entry
+	ActiveUntil     int64                          `bson:"activeUntil"`               // Unix epoch SECONDS until which the account counts as active (see RemoteProfileActiveUntil); 0 when it has not been
 	FetchedDate     int64                          `bson:"fetchedDate"`               // Unix epoch SECONDS when the actor was last read
 	journal.Journal `json:"-" bson:",inline"`
 }
@@ -73,14 +77,64 @@ func (profile RemoteProfile) ID() string {
 	return profile.RemoteProfileID.Hex()
 }
 
-// IsRecommendable returns TRUE only for an account that has not refused to be found: for each of discoverable
-// and indexable, a published flag must be TRUE (a software that publishes no such flag is not held to it); it
-// carries no opt-out marker; and it is not automated, suspended, a memorial, moved, or unavailable.  Every
-// recommendation passes through this, and recommendableCriteria in the service is the same rule as a query;
-// change both together.  A directory listing alone is never consent.
+// An account is active, and may be recommended, while it has published at least RemoteProfileMinPosts posts
+// or RemoteProfileMinBoosts boosts within the last RemoteProfileActiveWindow (Damon, 2026-12-01)
+const (
+	RemoteProfileActiveWindow = 45 * 24 * time.Hour
+	RemoteProfileMinPosts     = 2
+	RemoteProfileMinBoosts    = 4
+)
+
+// RemoteProfileActiveUntil returns when an account stops counting as active, from the publish dates (Unix
+// epoch SECONDS, in any order) of its recent posts and boosts: the date of its RemoteProfileMinPosts-th
+// newest post or its RemoteProfileMinBoosts-th newest boost, whichever is later, plus
+// RemoteProfileActiveWindow.  It returns 0 when it has neither.  Storing this one date, rather than a count,
+// lets the rule be checked against the day an account is recommended, not the day it was read.
+func RemoteProfileActiveUntil(postDates []int64, boostDates []int64) int64 {
+
+	nth := func(dates []int64, n int) int64 {
+		if len(dates) < n {
+			return 0
+		}
+		sorted := slices.Clone(dates)
+		slices.Sort(sorted)
+		slices.Reverse(sorted)
+		return sorted[n-1]
+	}
+
+	latest := max(nth(postDates, RemoteProfileMinPosts), nth(boostDates, RemoteProfileMinBoosts))
+
+	if latest <= 0 {
+		return 0
+	}
+
+	return latest + int64(RemoteProfileActiveWindow/time.Second)
+}
+
+// IsRecommendable returns TRUE for an account that has consented (HasConsent) and is active today
+// (IsActiveAt).  Every recommendation passes through this, and recommendableCriteria in the service is the
+// same rule as a query; change both together.  A directory listing alone is never consent.
 func (profile RemoteProfile) IsRecommendable() bool {
+	return profile.IsRecommendableAt(time.Now())
+}
+
+// IsRecommendableAt is IsRecommendable on a given day
+func (profile RemoteProfile) IsRecommendableAt(now time.Time) bool {
+	return profile.HasConsent() && profile.IsActiveAt(now)
+}
+
+// IsActiveAt returns TRUE when the account published enough within RemoteProfileActiveWindow before `now`
+func (profile RemoteProfile) IsActiveAt(now time.Time) bool {
+	return profile.ActiveUntil >= now.Unix()
+}
+
+// HasConsent returns TRUE only for an account that has not refused to be found: for each of discoverable,
+// indexable, and canFeature, a published flag must be TRUE (a software that publishes no such flag is not held to it); it
+// carries no opt-out marker; and it is not automated, suspended, a memorial, moved, or unavailable.
+func (profile RemoteProfile) HasConsent() bool {
 	return !isRefused(profile.Discoverable) &&
 		!isRefused(profile.Indexable) &&
+		!isRefused(profile.CanFeature) &&
 		!profile.IsOptedOut && (len(profile.OptOutMarkers) == 0) &&
 		!profile.IsBot &&
 		!profile.IsSuspended &&
@@ -105,6 +159,31 @@ func optionalBool(document streams.Document, name string) *bool {
 	}
 
 	result := convert.Bool(value)
+	return &result
+}
+
+// canFeaturePublicly reads who may feature an account in a Collection (Mastodon 4.6, FEP-7aa9), from its
+// interactionPolicy.canFeature: nil when the actor publishes no such policy, TRUE when its automaticApproval
+// includes the public, and FALSE otherwise.  Mastodon names its followers there when the account is
+// locked, and only the account itself when it is not discoverable.  An account that only accepts requests
+// (manualApproval) is FALSE too, because recommending it would feature it without asking.
+func canFeaturePublicly(actor streams.Document) *bool {
+
+	policy := actor.Get("interactionPolicy").Get("canFeature")
+
+	if !policy.IsMap() {
+		return nil
+	}
+
+	result := false
+
+	for item := range policy.Get("automaticApproval").Range() {
+		switch item.ID() {
+		case vocab.NamespaceActivityStreamsPublic, vocab.NamespaceASPublic, "Public":
+			result = true
+		}
+	}
+
 	return &result
 }
 
@@ -133,6 +212,7 @@ func (profile *RemoteProfile) ApplyActor(actor streams.Document) {
 
 	profile.Discoverable = optionalBool(actor, vocab.PropertyTootDiscoverable)
 	profile.Indexable = optionalBool(actor, vocab.PropertyTootIndexable)
+	profile.CanFeature = canFeaturePublicly(actor)
 	profile.IsLocked = actor.Get("manuallyApprovesFollowers").Bool()
 	profile.IsSuspended = actor.Get("suspended").Bool()
 	profile.IsMemorial = actor.Get("memorial").Bool()
@@ -202,6 +282,7 @@ func (profile *RemoteProfile) Redact() {
 	profile.Handle = ""
 	profile.FeaturedTags = nil
 	profile.PinnedIDs = nil
+	profile.ActiveUntil = 0
 }
 
 // AddSource records that a source listed this account, replacing that source's earlier entry

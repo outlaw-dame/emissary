@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/queries"
@@ -71,7 +72,20 @@ func remoteActor(id string, summary string, discoverable bool) streams.Document 
 				mapof.Any{"id": "https://elsewhere.social/statuses/2", "type": "Note"}, // not the actor's own server
 			},
 		},
+		"outbox": activeOutbox(time.Now()),
 	})
+}
+
+// activeOutbox is an embedded outbox holding two posts from the past week, which is active enough to be
+// recommended (model.RemoteProfileMinPosts)
+func activeOutbox(now time.Time) mapof.Any {
+	return mapof.Any{
+		"type": "OrderedCollection",
+		"orderedItems": []any{
+			mapof.Any{"type": "Create", "published": now.Add(-24 * time.Hour).Format(time.RFC3339)},
+			mapof.Any{"type": "Create", "published": now.Add(-7 * 24 * time.Hour).Format(time.RFC3339)},
+		},
+	}
 }
 
 // newRemoteProfileTest returns a RemoteProfile service, a plain session, and the database
@@ -157,7 +171,7 @@ func TestRemoteProfile_RefreshAndRecommend(t *testing.T) {
 // state of the two consent flags and every refusal
 func TestRemoteProfile_CriteriaMatchIsRecommendable(t *testing.T) {
 
-	service, session, _ := newRemoteProfileTest(t)
+	service, session, database := newRemoteProfileTest(t)
 
 	variants := map[string]func(mapof.Any){
 		"both true":              func(mapof.Any) {},
@@ -173,6 +187,16 @@ func TestRemoteProfile_CriteriaMatchIsRecommendable(t *testing.T) {
 		"memorial":               func(a mapof.Any) { a["memorial"] = true },
 		"moved":                  func(a mapof.Any) { a["movedTo"] = "https://elsewhere.social/users/x" },
 		"marker in a summaryMap": func(a mapof.Any) { a["summaryMap"] = mapof.Any{"en": "&#35;NoAI"} },
+		"public may feature": func(a mapof.Any) {
+			a["interactionPolicy"] = mapof.Any{"canFeature": mapof.Any{"automaticApproval": "https://www.w3.org/ns/activitystreams#Public"}}
+		},
+		"followers may feature": func(a mapof.Any) {
+			a["interactionPolicy"] = mapof.Any{"canFeature": mapof.Any{"automaticApproval": []any{"https://remote.social/users/x/followers"}}}
+		},
+		"quiet for 46 days": func(a mapof.Any) { a["outbox"] = activeOutbox(time.Now().Add(-46 * 24 * time.Hour)) },
+		"one post": func(a mapof.Any) {
+			a["outbox"] = mapof.Any{"type": "OrderedCollection", "orderedItems": []any{mapof.Any{"type": "Create", "published": time.Now().Format(time.RFC3339)}}}
+		},
 	}
 
 	expected := make(map[string]bool)
@@ -191,10 +215,12 @@ func TestRemoteProfile_CriteriaMatchIsRecommendable(t *testing.T) {
 		}
 	}
 
-	require.Len(t, expected, 4, "both true, both absent, and each one absent")
+	require.Len(t, expected, 5, "both true, both absent, each one absent, and the public allowed to feature")
 
-	found, err := service.QueryRecommendableByTags(session, []string{"poetry"}, 100)
-	require.NoError(t, err)
+	// RULE: The criteria are queried alone.  A refusing profile is stored with no featured hashtags (Redact),
+	// so a query by hashtag would pass even if a criterion were missing.
+	found := make([]model.RemoteProfile, 0)
+	require.NoError(t, service.collection(session).Query(&found, notDeleted(recommendableCriteria(time.Now()))))
 
 	actual := make(map[string]bool)
 	for _, profile := range found {
@@ -202,6 +228,22 @@ func TestRemoteProfile_CriteriaMatchIsRecommendable(t *testing.T) {
 	}
 
 	require.Equal(t, expected, actual)
+
+	// And the refusal is stored, not only decided in memory
+	stored := loadStoredProfile(t, database, "https://remote.social/users/followers may feature")
+	require.NotNil(t, stored.CanFeature)
+	require.False(t, *stored.CanFeature)
+	require.False(t, stored.IsRecommendable(), "a profile read back refuses as it did when it was fetched")
+
+	// Activity is stored as the day the account stops counting as active, so it is judged on the day of
+	// the recommendation, not the day of the fetch
+	active := loadStoredProfile(t, database, "https://remote.social/users/both true")
+	require.True(t, active.IsRecommendableAt(time.Now()))
+	require.False(t, active.IsRecommendableAt(time.Now().Add(45*24*time.Hour)), "the newer post is a day old and the older a week, so 45 days on it has gone quiet")
+
+	found = make([]model.RemoteProfile, 0)
+	require.NoError(t, service.collection(session).Query(&found, notDeleted(recommendableCriteria(time.Now().Add(45*24*time.Hour)))))
+	require.Empty(t, found, "and the query agrees")
 }
 
 // TestRemoteProfile_FeaturedTagMarkerOptsOut refuses an account that features an opt-out hashtag
@@ -260,11 +302,14 @@ func TestRemoteProfile_FlagsSurviveTheNormalizer(t *testing.T) {
 		"indexable":         true,
 		"accountType":       "WRITER",
 		"featuredTags":      tagsURL,
+		"outbox":            activeOutbox(time.Now()),
+		"interactionPolicy": map[string]any{"canFeature": map[string]any{"automaticApproval": []any{"https://www.w3.org/ns/activitystreams#Public"}}},
 	}
 
 	profile, err := service.RefreshFromActor(session, normalize(raw), nil)
 	require.NoError(t, err)
 	require.True(t, profile.IsRecommendable())
+	require.Equal(t, true, *profile.CanFeature, "interactionPolicy.canFeature survives the normalizer")
 	require.Equal(t, []string{"books"}, profile.FeaturedTags, "featuredTags survives the normalizer")
 	require.Equal(t, "WRITER", profile.AccountType)
 	require.Equal(t, true, *profile.Indexable)
@@ -275,6 +320,9 @@ func TestRemoteProfile_FlagsSurviveTheNormalizer(t *testing.T) {
 		"indexable false":    func(a map[string]any) { a["indexable"] = false },
 		"suspended":          func(a map[string]any) { a["suspended"] = true },
 		"memorial":           func(a map[string]any) { a["memorial"] = true },
+		"followers may feature": func(a map[string]any) {
+			a["interactionPolicy"] = map[string]any{"canFeature": map[string]any{"automaticApproval": []any{actorID + "/followers"}}}
+		},
 		"marker in summaryMap": func(a map[string]any) {
 			a["summaryMap"] = map[string]any{"en": "Poems. #NoBot"}
 		},
@@ -331,6 +379,7 @@ func TestRemoteProfile_CollectionsFetchOnlyFromTheActorsHost(t *testing.T) {
 		"type":         "Person",
 		"featuredTags": "https://evil.com/tags", // another host: never fetched
 		"featured":     featuredURL,
+		"outbox":       activeOutbox(time.Now()),
 	}, streams.WithClient(client))
 
 	profile, err := service.RefreshFromActor(session, actor, nil)

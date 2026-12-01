@@ -174,6 +174,9 @@ func PreProcessor(task *queue.Task) error {
 	case "PurgeStagedUploads":
 		task.Priority = 1024
 
+	case "DiscoverRemoteProfiles":
+		task.Priority = 1024
+
 	case "RecycleDomain":
 		task.Priority = 1024
 	}
