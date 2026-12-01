@@ -141,6 +141,13 @@ func GetTag(serverFactory *server.Factory) func(model.Authorization, txn.GetTag)
 
 		defer cancel()
 
+		// Whether the caller follows this tag, in any spelling
+		if following, err := factory.TagFollow().IsFollowing(session, auth.UserID, name); err == nil {
+			result.Following = following
+		} else {
+			derp.Report(derp.Wrap(err, location, "Checking followed tags"))
+		}
+
 		histories, err := fetchHashtagHistories(factory, session, auth.UserID, t.Host, name)
 
 		if err != nil {

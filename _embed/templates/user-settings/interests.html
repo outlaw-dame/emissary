@@ -1,0 +1,26 @@
+<div class="app-content padding">
+	<title>Choose Your Interests</title>
+	<link rel="stylesheet" href="/.templates/user-settings/stylesheet">
+
+	<h1>What are you interested in?</h1>
+
+	<form hx-post="/@me/settings/interests" hx-push-url="false">
+
+		<div class="flex-row flex-wrap margin-bottom">
+			{{- range .Interests -}}
+				<label class="margin-right">
+					<input type="checkbox" name="interest" value="{{.Name}}">
+					{{.Name}}
+				</label>
+			{{- end -}}
+		</div>
+
+		<label class="block margin-bottom">
+			<input type="checkbox" name="consent" value="true">
+			Follow the hashtags for these interests, so posts about them appear in my newsfeed.
+			I can unfollow any of them later in Settings.
+		</label>
+
+		<button type="submit" class="primary">Continue</button>
+	</form>
+</div>

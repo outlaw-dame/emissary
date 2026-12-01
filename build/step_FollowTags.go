@@ -1,0 +1,73 @@
+package build
+
+import (
+	"io"
+
+	"github.com/EmissarySocial/emissary/model/step"
+	"github.com/EmissarySocial/emissary/tools/formdata"
+	"github.com/benpate/derp"
+)
+
+// StepFollowTags is a Step that follows or unfollows hashtags for the signed-in User.
+type StepFollowTags step.FollowTags
+
+// Get renders nothing.  Implements the Step interface.
+func (s StepFollowTags) Get(builder Builder, _ io.Writer) PipelineBehavior {
+	return nil
+}
+
+// Post follows or unfollows the posted hashtags.  The User is always the signed-in User, never the
+// object being built, and every value comes from the request body (never the query string, so a
+// crafted link cannot add a tag): "tag" (any number) for follow and unfollow, "interest" (any
+// number) and "consent" for interests.
+func (s StepFollowTags) Post(builder Builder, _ io.Writer) PipelineBehavior {
+
+	const location = "build.StepFollowTags.Post"
+
+	// RULE: User MUST be authenticated to use this step
+	if !builder.IsAuthenticated() {
+		return Halt().WithError(derp.Unauthorized(location, "Anonymous user is not authorized to perform this action"))
+	}
+
+	values, err := formdata.ParseBody(builder.request())
+
+	if err != nil {
+		return Halt().WithError(derp.Wrap(err, location, "Parsing form values"))
+	}
+
+	userID := builder.AuthenticatedID()
+	session := builder.session()
+	tagFollowService := builder.factory().TagFollow()
+
+	switch s.Action {
+
+	case step.FollowTagsActionInterests:
+
+		// RULE: Interests are followed only with the User's explicit consent
+		if values.Get("consent") != "true" {
+			return Continue()
+		}
+
+		if _, err := tagFollowService.FollowInterests(session, userID, values["interest"]...); err != nil {
+			return Halt().WithError(derp.Wrap(err, location, "Following interests"))
+		}
+
+	case step.FollowTagsActionUnfollow:
+
+		for _, tag := range values["tag"] {
+			if err := tagFollowService.Unfollow(session, userID, tag); err != nil {
+				return Halt().WithError(derp.Wrap(err, location, "Unfollowing hashtag", tag))
+			}
+		}
+
+	default:
+
+		for _, tag := range values["tag"] {
+			if _, err := tagFollowService.Follow(session, userID, tag); err != nil {
+				return Halt().WithError(derp.Wrap(err, location, "Following hashtag", tag))
+			}
+		}
+	}
+
+	return Continue()
+}

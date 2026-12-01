@@ -521,6 +521,49 @@
 			]
 		}
 
+		// Followed hashtags (Mastodon's followed tags).  See service.TagFollow.
+		tags: {
+			roles:["self"]
+			steps:[
+				{do:"view-html"}
+			]
+		}
+
+		tags-list: {
+			roles:["self"]
+			steps:[
+				{do:"set-header", name:"Cache-Control", value:"no-store"}
+				{do:"view-html"}
+			]
+		}
+
+		tag-follow: {
+			roles:["self"]
+			steps:[
+				{do:"follow-tags", action:"follow"}
+				{do:"refresh-page"}
+			]
+		}
+
+		tag-unfollow: {
+			roles:["self"]
+			steps:[
+				{do:"follow-tags", action:"unfollow"}
+				{do:"refresh-page"}
+			]
+		}
+
+		// Onboarding: follows the hashtags of the chosen interests, only when "consent" is "true",
+		// and starts a backfill of each so the newsfeed has posts before onboarding ends
+		interests: {
+			roles:["self"]
+			steps:[
+				{do:"view-html"}
+				{do:"follow-tags", action:"interests"}
+				{do:"forward-to", url:"/@me/newsfeed"}
+			]
+		}
+
 		general: {
 			roles:["self"]
 			steps:[

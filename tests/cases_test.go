@@ -225,6 +225,7 @@ var unpinnedPostReaders = map[string]string{
 	"edit-attachments":   "not pinned: stores, deletes, and sorts attachments through the Attachment service",
 	"edit-connection":    "not pinned: provider forms are defined in Go, not in templates",
 	"edit-content":       "not pinned: content is converted by service.Content, not set through form or schema",
+	"follow-tags":        "not pinned: follows hashtags through the TagFollow service",
 	"require-password":   "not pinned: checks a password against the database",
 	"set-circle-sharing": "not pinned: reads circle IDs that must exist in the database",
 	"set-password":       "not pinned: hashes and stores a password through the User service",
