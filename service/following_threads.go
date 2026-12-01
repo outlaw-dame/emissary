@@ -36,6 +36,9 @@ const (
 
 	// newsItemMarkedNewReplies means the NewsItem existed, and moved from READ to NEW-REPLIES
 	newsItemMarkedNewReplies
+
+	// newsItemTagsAdded means the NewsItem existed, and a followed hashtag added itself to MatchedTags
+	newsItemTagsAdded
 )
 
 // primaryPostWalk carries the state of a single provenance traversal: the rule check it applies at
@@ -94,6 +97,14 @@ func (service *Following) SaveNewsItem(session data.Session, following *model.Fo
 
 	if err != nil {
 		return derp.Wrap(err, location, "Saving newsItem", newsItem)
+	}
+
+	// The first time this User sees a post, offer it to everyone who follows one of its hashtags, as
+	// Mastodon fans out every public post it receives (FanOutOnWriteService).  Queued post-commit.
+	if save == newsItemCreated {
+		if err := service.offerToTagFollowers(session, document); err != nil {
+			return derp.Wrap(err, location, "Offering post to tag followers", document.ID())
+		}
 	}
 
 	// RULE: Crawl only when this save brought something new.  A poll re-reads the same outbox
@@ -363,6 +374,36 @@ func (w *primaryPostWalk) climbReplyChain(document streams.Document, originType 
 // and returns what changed
 func mergeNewsItem(previous *model.NewsItem, message model.NewsItem) newsItemSaveResult {
 
+	// A followed hashtag adds its name to the item, whatever brought it first
+	tagsAdded := previous.AddMatchedTags(message.MatchedTags...)
+
+	// RULE: A followed source outranks a followed hashtag.  The first Following to deliver an item
+	// that only a tag brought becomes its origin, so the item no longer goes when the tag is unfollowed.
+	if previous.IsFromTag() && (message.Origin.Type != model.OriginTypeTag) && message.Origin.NotEmpty() {
+
+		previous.Origin = message.Origin
+		previous.FollowingID = message.FollowingID
+		previous.FolderID = message.FolderID
+		previous.References = append(previous.References, message.Origin)
+
+		if message.Origin.Type == model.OriginTypeReply {
+			previous.MarkNewReplies()
+		}
+
+		return newsItemOriginAdded
+	}
+
+	// RULE: A followed hashtag never adds itself as a reference, and never marks new replies.  The
+	// item already names its author, and a relay is not a source the User follows.
+	if message.Origin.Type == model.OriginTypeTag {
+
+		if tagsAdded {
+			return newsItemTagsAdded
+		}
+
+		return newsItemUnchanged
+	}
+
 	// A new origin is the bigger news.  AddReference already marks new replies for a REPLY origin.
 	if previous.AddReference(message.Origin) {
 		return newsItemOriginAdded
@@ -465,7 +506,7 @@ func quoteURLs(document streams.Document) []string {
 		}
 	}
 
-	for tag := document.Tag(); tag.NotNil(); tag = tag.Next() {
+	for tag := range document.Tag().Range() {
 
 		if tag.IsString() || (tag.Type() != vocab.CoreTypeLink) {
 			continue

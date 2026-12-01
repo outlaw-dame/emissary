@@ -54,6 +54,7 @@ type User struct {
 	searchTagService      *SearchTag
 	steranko              func(data.Session) *steranko.Steranko
 	streamService         *Stream
+	tagFollowService      *TagFollow
 	userConnectionService *UserConnection
 	templateService       *Template
 	webhookService        *Webhook
@@ -93,6 +94,7 @@ func (service *User) Refresh(factory *Factory) {
 	service.steranko = factory.Steranko
 	service.streamService = factory.Stream()
 	service.userConnectionService = factory.UserConnection()
+	service.tagFollowService = factory.TagFollow()
 	service.templateService = factory.Template()
 	service.webhookService = factory.Webhook()
 	service.sseUpdateChannel = factory.SSEUpdateChannel()
@@ -397,6 +399,11 @@ func (service *User) Delete(session data.Session, user *model.User, note string)
 	// Delete related Streams
 	if err := service.streamService.DeleteByParent(session, user.UserID, "Deleted with owner"); err != nil {
 		return derp.Wrap(err, location, "Deleting User's streams", user.UserID, note)
+	}
+
+	// Delete the hashtags the User follows, so no relay subscription is kept for them
+	if err := service.tagFollowService.DeleteByUserID(session, user.UserID); err != nil {
+		return derp.Wrap(err, location, "Deleting User's followed hashtags", user.UserID, note)
 	}
 
 	// Delete related connections to external services.  This removes what Emissary installed

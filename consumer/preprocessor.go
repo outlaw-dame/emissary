@@ -56,6 +56,16 @@ func PreProcessor(task *queue.Task) error {
 	case service.TaskSyncStreamSourceAttachment:
 		task.Priority = 16
 
+	// A newly followed hashtag fills the User's feed while they watch (onboarding).  Unsigned, so
+	// it may run at once from memory.
+	case service.TaskTagBackfill:
+		task.Priority = 16
+
+	// A post a relay or followed source just delivered, for its tag followers.  Signed per post,
+	// so it waits for the storage poller.
+	case service.TaskTagFanOut:
+		task.Priority = 16
+
 	// (32) User-Affecting Tasks That Should Complete Very Quickly
 
 	///////////////////////////////////////////////////
@@ -70,6 +80,10 @@ func PreProcessor(task *queue.Task) error {
 		task.Priority = 64
 
 	case "ReceiveActivityPub-Add":
+		task.Priority = 64
+
+	// A relay subscription following its demand: one signed GET and a queued Follow or Undo
+	case service.TaskRelaySubscriptionSync:
 		task.Priority = 64
 
 	case "RepairStripeConnect", "ReconcileStripeSubscriptions":
@@ -101,6 +115,9 @@ func PreProcessor(task *queue.Task) error {
 		task.Priority = 512
 
 	case "PollFollowing-Record":
+		task.Priority = 512
+
+	case service.TaskRelaySubscriptionSweep:
 		task.Priority = 512
 
 	case "ReindexActivityStream":

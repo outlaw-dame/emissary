@@ -59,57 +59,59 @@ type Factory struct {
 	exportCache         afero.Fs
 
 	// services (within this domain/factory)
-	activityStream          ActivityStream
-	annotationService       Annotation
-	attachmentService       Attachment
-	circleService           Circle
-	collectionService       Collection
-	collectionItemService   CollectionItem
-	connectionService       Connection
-	domainService           Domain
-	emailService            DomainEmail
-	encryptionKeyService    EncryptionKey
-	folderService           Folder
-	followerService         Follower
-	followingService        Following
-	groupService            Group
-	identityService         Identity
-	importService           Import
-	importItemService       ImportItem
-	inboxService            Inbox
-	keyPackageService       KeyPackage
-	locatorService          Locator
-	merchantAccountService  MerchantAccount
-	newsFeedService         NewsFeed
-	notificationService     Notification
-	oauthClient             OAuthClient
-	oauthUserToken          OAuthUserToken
-	objectService           Object
-	outboxService           Outbox
-	outbox2Service          Outbox2
-	permissionService       Permission
-	productService          Product
-	providerService         Provider
-	pushSubscriptionService PushSubscription
-	bookmarkService         Bookmark
-	responseService         Response
-	webPushService          WebPush
-	mobilePushService       MobilePush
-	ruleService             Rule
-	ruleSuppressionService  RuleSuppression
-	searchDomainService     SearchDomain
-	searchQueryService      SearchQuery
-	searchTagService        SearchTag
-	searchResultService     SearchResult
-	streamService           Stream
-	streamArchiveService    StreamArchive
-	streamDraftService      StreamDraft
-	streamSourceService     StreamSource
-	privilegeService        Privilege
-	realtimeBroker          *realtime.Broker
-	userConnectionService   UserConnection
-	userService             User
-	webhookService          Webhook
+	activityStream           ActivityStream
+	annotationService        Annotation
+	attachmentService        Attachment
+	circleService            Circle
+	collectionService        Collection
+	collectionItemService    CollectionItem
+	connectionService        Connection
+	domainService            Domain
+	emailService             DomainEmail
+	encryptionKeyService     EncryptionKey
+	folderService            Folder
+	followerService          Follower
+	followingService         Following
+	groupService             Group
+	identityService          Identity
+	importService            Import
+	importItemService        ImportItem
+	inboxService             Inbox
+	keyPackageService        KeyPackage
+	locatorService           Locator
+	merchantAccountService   MerchantAccount
+	newsFeedService          NewsFeed
+	notificationService      Notification
+	oauthClient              OAuthClient
+	oauthUserToken           OAuthUserToken
+	objectService            Object
+	outboxService            Outbox
+	outbox2Service           Outbox2
+	permissionService        Permission
+	productService           Product
+	providerService          Provider
+	pushSubscriptionService  PushSubscription
+	bookmarkService          Bookmark
+	responseService          Response
+	webPushService           WebPush
+	mobilePushService        MobilePush
+	ruleService              Rule
+	ruleSuppressionService   RuleSuppression
+	searchDomainService      SearchDomain
+	searchQueryService       SearchQuery
+	searchTagService         SearchTag
+	relaySubscriptionService RelaySubscription
+	tagFollowService         TagFollow
+	searchResultService      SearchResult
+	streamService            Stream
+	streamArchiveService     StreamArchive
+	streamDraftService       StreamDraft
+	streamSourceService      StreamSource
+	privilegeService         Privilege
+	realtimeBroker           *realtime.Broker
+	userConnectionService    UserConnection
+	userService              User
+	webhookService           Webhook
 
 	// real-time watchers
 	refreshContext   context.CancelFunc
@@ -194,6 +196,8 @@ func NewFactory(serverFactory ServerFactory, domain config.Domain, port string, 
 	factory.searchQueryService = NewSearchQuery()
 	factory.searchResultService = NewSearchResult()
 	factory.searchTagService = NewSearchTag()
+	factory.relaySubscriptionService = NewRelaySubscription()
+	factory.tagFollowService = NewTagFollow()
 	factory.streamService = NewStream()
 	factory.streamArchiveService = NewStreamArchive()
 	factory.streamDraftService = NewStreamDraft()
@@ -278,6 +282,8 @@ func (factory *Factory) Refresh(newConfig config.Domain, attachmentOriginals afe
 	factory.searchQueryService.Refresh(factory)
 	factory.searchResultService.Refresh(factory)
 	factory.searchTagService.Refresh(factory)
+	factory.relaySubscriptionService.Refresh(factory)
+	factory.tagFollowService.Refresh(factory)
 	factory.streamService.Refresh(factory)
 	factory.streamArchiveService.Refresh(factory)
 	factory.streamDraftService.Refresh(factory)
@@ -707,6 +713,16 @@ func (factory *Factory) SearchQuery() *SearchQuery {
 // SearchTag returns a fully populated SearchTag service
 func (factory *Factory) SearchTag() *SearchTag {
 	return &factory.searchTagService
+}
+
+// RelaySubscription returns a fully populated RelaySubscription service
+func (factory *Factory) RelaySubscription() *RelaySubscription {
+	return &factory.relaySubscriptionService
+}
+
+// TagFollow returns a fully populated TagFollow service
+func (factory *Factory) TagFollow() *TagFollow {
+	return &factory.tagFollowService
 }
 
 // SendLocator returns a SendLocator bound to the provided session, which resolves outbound

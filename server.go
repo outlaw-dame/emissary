@@ -533,7 +533,7 @@ func makeApplicationRoutes(factory *server.Factory, e *echo.Echo) {
 	// ActivityPub pages for the application actor
 	e.GET("/@application", handler.WithFactory(factory, handler.GetApplicationActor))
 	e.HEAD("/@application", handler.WithFactory(factory, handler.GetApplicationActor))
-	e.POST("/@application/inbox", handler.PostApplicationActor_Inbox(factory))
+	e.POST("/@application/inbox", handler.WithFactory(factory, handler.PostApplicationActor_Inbox))
 	e.GET("/@application/inbox", handler.WithFactory(factory, handler.GetEmptyCollection))
 	e.HEAD("/@application/inbox", handler.WithFactory(factory, handler.GetEmptyCollection))
 	e.GET("/@application/outbox", handler.WithFactory(factory, handler.GetEmptyCollection))
@@ -548,7 +548,7 @@ func makeApplicationRoutes(factory *server.Factory, e *echo.Echo) {
 	// Aliases for @service even though we use @application instead
 	e.GET("/@service", handler.WithFactory(factory, handler.GetApplicationActor))
 	e.HEAD("/@service", handler.WithFactory(factory, handler.GetApplicationActor))
-	e.POST("/@service/inbox", handler.PostApplicationActor_Inbox(factory))
+	e.POST("/@service/inbox", handler.WithFactory(factory, handler.PostApplicationActor_Inbox))
 	e.GET("/@service/inbox", handler.WithFactory(factory, handler.GetEmptyCollection))
 	e.HEAD("/@service/inbox", handler.WithFactory(factory, handler.GetEmptyCollection))
 	e.GET("/@service/outbox", handler.WithFactory(factory, handler.GetEmptyCollection))
