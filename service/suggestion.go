@@ -1,0 +1,749 @@
+package service
+
+import (
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/EmissarySocial/emissary/model"
+	"github.com/EmissarySocial/emissary/queries"
+	"github.com/benpate/data"
+	"github.com/benpate/data/option"
+	"github.com/benpate/derp"
+	"github.com/benpate/exp"
+	"github.com/benpate/uri"
+	"go.mongodb.org/mongo-driver/bson/primitive"
+)
+
+// Bounds on the work one request for suggestions may do.  Every query below is capped, so a User who follows
+// thousands of accounts costs the same few queries as one who follows ten.
+const (
+	suggestionMaxLocalFollows      = 500   // Local accounts read from the User's own follows and subscriptions
+	suggestionMaxFriends           = 200   // Local accounts whose public follows are read for friends_of_friends
+	suggestionMaxFriendFollowings  = 10000 // Following rows read from those accounts
+	suggestionMinFriends           = 2     // Followers among the User's friends that make friends_of_friends
+	suggestionMaxPublications      = 100   // Publications whose Recommends lists are read
+	suggestionMaxPopular           = 200   // FediDB popular accounts read
+	suggestionMaxQueuedRefreshes   = 10    // Unread remote accounts queued for a profile read per request
+	suggestionRefreshSourceName    = "suggestions"
+	suggestionRefreshSourceReason  = "friends"
+	suggestionDismissalsCollection = "SuggestionDismissal"
+)
+
+// Suggestion computes the accounts suggested to a User to follow (Mastodon's follow suggestions), and keeps the
+// accounts each User dismissed.  See AGENTS.md ("Follow suggestions name only true reasons ...").
+type Suggestion struct {
+	domainService         *Domain
+	userService           *User
+	followingService      *Following
+	recommendationService *Recommendation
+	remoteProfileService  *RemoteProfile
+	ruleService           *Rule
+	host                  string
+}
+
+// NewSuggestion returns a fully initialized Suggestion service
+func NewSuggestion() Suggestion {
+	return Suggestion{}
+}
+
+// Refresh updates any stateful data that is cached inside this service.
+func (service *Suggestion) Refresh(factory *Factory) {
+	service.domainService = factory.Domain()
+	service.userService = factory.User()
+	service.followingService = factory.Following()
+	service.recommendationService = factory.Recommendation()
+	service.remoteProfileService = factory.RemoteProfile()
+	service.ruleService = factory.Rule()
+	service.host = factory.Host()
+}
+
+// Close stops any background processes controlled by this service
+func (service *Suggestion) Close() {
+	// Nothing to do here.
+}
+
+// dismissals returns the SuggestionDismissal collection for the provided database session
+func (service *Suggestion) dismissals(session data.Session) data.Collection {
+	return session.Collection(suggestionDismissalsCollection)
+}
+
+/******************************************
+ * Dismissals
+ ******************************************/
+
+// Dismiss records that a User never wants an account suggested again.  It is one atomic upsert, so dismissing
+// the same account twice, or from two servers at once, leaves one row.
+func (service *Suggestion) Dismiss(session data.Session, userID primitive.ObjectID, actorID string) error {
+
+	const location = "service.Suggestion.Dismiss"
+
+	actorID = strings.TrimSpace(actorID)
+
+	if userID.IsZero() || (actorID == "") {
+		return nil
+	}
+
+	if _, err := queries.UpsertSuggestionDismissal(session.Context(), service.dismissals(session), userID, actorID, time.Now().UnixMilli()); err != nil {
+		return derp.Wrap(err, location, "Recording dismissal", userID)
+	}
+
+	return nil
+}
+
+// dismissedActors returns which of the provided accounts the User dismissed
+func (service *Suggestion) dismissedActors(session data.Session, userID primitive.ObjectID, actorIDs []string) (map[string]bool, error) {
+
+	result := make(map[string]bool)
+
+	if len(actorIDs) == 0 {
+		return result, nil
+	}
+
+	rows := make([]model.SuggestionDismissal, 0)
+	criteria := exp.Equal("userId", userID).AndIn("actorId", actorIDs)
+
+	if err := service.dismissals(session).Query(&rows, criteria, option.Fields(model.SuggestionDismissalFields()...)); err != nil {
+		return nil, derp.Wrap(err, "service.Suggestion.dismissedActors", "Querying dismissals", userID)
+	}
+
+	for _, row := range rows {
+		result[row.ActorID] = true
+	}
+
+	return result, nil
+}
+
+// DeleteByUserID removes every dismissal a deleted User recorded
+func (service *Suggestion) DeleteByUserID(session data.Session, userID primitive.ObjectID) error {
+
+	if err := service.dismissals(session).HardDelete(exp.Equal("userId", userID)); err != nil {
+		return derp.Wrap(err, "service.Suggestion.DeleteByUserID", "Deleting dismissals", userID)
+	}
+
+	return nil
+}
+
+/******************************************
+ * Computing Suggestions
+ ******************************************/
+
+// SuggestionList is the result of Query: the candidates, best first, and the records needed to describe them
+type SuggestionList struct {
+	Candidates   []model.SuggestionCandidate       // Every suggestion, best first
+	Users        map[primitive.ObjectID]model.User // The local Users among the candidates
+	Publications map[primitive.ObjectID]model.User // The publications named in the candidates' RecommendedBy
+	Profiles     map[string]model.RemoteProfile    // The stored profiles of remote candidates, when read
+}
+
+// Query returns the accounts to suggest to a User, best first, at most maxResults of them.  Every reason on a
+// candidate is true today, and every account the User follows, has asked to follow, blocks, mutes (or whose
+// domain they or the server block), or dismissed is left out, as is every account that refused to be
+// recommended.
+func (service *Suggestion) Query(session data.Session, user *model.User, maxResults int, now time.Time) (SuggestionList, error) {
+
+	const location = "service.Suggestion.Query"
+
+	result := SuggestionList{
+		Candidates:   make([]model.SuggestionCandidate, 0),
+		Users:        make(map[primitive.ObjectID]model.User),
+		Publications: make(map[primitive.ObjectID]model.User),
+		Profiles:     make(map[string]model.RemoteProfile),
+	}
+
+	merger := newSuggestionMerger()
+
+	// Everyone the User follows or asked to follow, and the local accounts among them
+	followed, localFollowed, err := service.followedActors(session, user.UserID)
+
+	if err != nil {
+		return result, derp.Wrap(err, location, "Loading follows", user.UserID)
+	}
+
+	// The local accounts the User follows or subscribes to
+	subscribed, err := service.followingService.subscribedActorURLs(session, user)
+
+	if err != nil {
+		return result, derp.Wrap(err, location, "Loading subscriptions", user.UserID)
+	}
+
+	friends, err := service.localAccounts(session, user, append(localFollowed, subscribed...))
+
+	if err != nil {
+		return result, derp.Wrap(err, location, "Loading followed local accounts", user.UserID)
+	}
+
+	// 1. featured: the Recommends list of the User who represents this domain
+	if err := service.addFeatured(session, user, merger); err != nil {
+		return result, derp.Wrap(err, location, "Reading the domain's Recommends list", user.UserID)
+	}
+
+	// 2. Recommended by publications the User follows or subscribes to (Emissary's extension only)
+	publications := suggestionPublications(friends, user.UserID)
+
+	if err := service.addRecommendedBy(session, publications, merger); err != nil {
+		return result, derp.Wrap(err, location, "Reading publications' Recommends lists", user.UserID)
+	}
+
+	// The publications are shown as accounts, so load them whole (localAccounts reads only a few fields)
+	if len(publications) > 0 {
+
+		publicationIDs := make([]primitive.ObjectID, 0, len(publications))
+
+		for _, publication := range publications {
+			publicationIDs = append(publicationIDs, publication.UserID)
+		}
+
+		loaded, err := service.userService.Query(session, exp.In("_id", publicationIDs))
+
+		if err != nil {
+			return result, derp.Wrap(err, location, "Loading publications", user.UserID)
+		}
+
+		for _, publication := range loaded {
+			result.Publications[publication.UserID] = publication
+		}
+	}
+
+	// 3. friends_of_friends: followed by at least two local accounts the User follows, who show their follows
+	if err := service.addFriendsOfFriends(session, user.UserID, localFollowed, friends, merger); err != nil {
+		return result, derp.Wrap(err, location, "Reading friends' follows", user.UserID)
+	}
+
+	// 4. most_followed: FediDB's popular accounts that are recommendable today
+	popular, err := service.remoteProfileService.QueryPopular(session, now, suggestionMaxPopular)
+
+	if err != nil {
+		return result, derp.Wrap(err, location, "Querying popular accounts")
+	}
+
+	for _, profile := range popular {
+		candidate := merger.get(profile.ActorID)
+		candidate.AddSource(model.SuggestionSourceMostFollowed)
+		candidate.PopularRank = remoteProfilePopularRank(profile)
+		result.Profiles[profile.ActorID] = profile
+	}
+
+	// Remove everyone the User follows, and the User themself
+	candidates := merger.list()
+	candidates = slices.DeleteFunc(candidates, func(candidate model.SuggestionCandidate) bool {
+		return followed[candidate.ActorID] || (candidate.ActorID == user.ActivityPubURL())
+	})
+
+	// Remove what the User dismissed, and what their rules (or the server's) block or mute
+	if candidates, err = service.removeDismissedAndFiltered(session, user.UserID, candidates, now); err != nil {
+		return result, derp.Wrap(err, location, "Applying dismissals and rules", user.UserID)
+	}
+
+	// Remove accounts that refuse to be recommended
+	if candidates, err = service.removeRefusing(session, user.UserID, candidates, &result, now); err != nil {
+		return result, derp.Wrap(err, location, "Checking consent", user.UserID)
+	}
+
+	slices.SortStableFunc(candidates, model.CompareSuggestionCandidates)
+
+	if (maxResults > 0) && (len(candidates) > maxResults) {
+		candidates = candidates[:maxResults]
+	}
+
+	result.Candidates = candidates
+	return result, nil
+}
+
+// followedActors returns every account the User follows or has asked to follow (any Following, whatever its
+// status), by both its actor id and its human-facing URL, and the actor ids of those on this server.  Every
+// row is read, because a follow left out of this set would be suggested again; only the local list is capped.
+func (service *Suggestion) followedActors(session data.Session, userID primitive.ObjectID) (map[string]bool, []string, error) {
+
+	followed := make(map[string]bool)
+	local := make([]string, 0)
+
+	rows, err := service.followingService.Range(session, exp.Equal("userId", userID), option.Fields("_id", "profileUrl", "url"))
+
+	if err != nil {
+		return nil, nil, derp.Wrap(err, "service.Suggestion.followedActors", "Querying follows", userID)
+	}
+
+	for row := range rows {
+
+		for _, value := range []string{row.ProfileURL, row.URL} {
+			if value != "" {
+				followed[value] = true
+			}
+		}
+
+		if actorID := followingActorID(row); service.isLocal(actorID) && (len(local) < suggestionMaxLocalFollows) {
+			local = append(local, actorID)
+		}
+	}
+
+	return followed, local, nil
+}
+
+// localAccounts loads the public local Users named by these actor ids, other than the User themself
+func (service *Suggestion) localAccounts(session data.Session, user *model.User, actorIDs []string) ([]model.User, error) {
+
+	actorIDs = uniqueStrings(actorIDs)
+
+	if len(actorIDs) == 0 {
+		return make([]model.User, 0), nil
+	}
+
+	users, err := service.userService.Query(session,
+		exp.In("profileUrl", actorIDs).AndEqual("isPublic", true).AndNotEqual("_id", user.UserID),
+		option.Fields("_id", "profileUrl", "displayName", "username", "accountType", "isPublic"),
+		option.SortAsc("_id"),
+		option.MaxRows(suggestionMaxLocalFollows),
+	)
+
+	if err != nil {
+		return nil, derp.Wrap(err, "service.Suggestion.localAccounts", "Querying local Users")
+	}
+
+	return users, nil
+}
+
+// addFeatured adds the visible rows of the domain's primary user's Recommends list, as `featured`: the
+// accounts the site itself recommends, which is what Mastodon's staff picks are
+func (service *Suggestion) addFeatured(session data.Session, user *model.User, merger *suggestionMerger) error {
+
+	if service.domainService == nil {
+		return nil
+	}
+
+	primaryUserID := service.domainService.Cached().PrimaryUserID
+
+	if primaryUserID.IsZero() {
+		return nil
+	}
+
+	// RULE: Only a User who still represents the domain speaks for it
+	primaryUser := model.NewUser()
+
+	if err := service.userService.LoadByID(session, primaryUserID, &primaryUser); err != nil {
+
+		if derp.IsNotFound(err) {
+			return nil
+		}
+
+		return derp.Wrap(err, "service.Suggestion.addFeatured", "Loading primary user", primaryUserID)
+	}
+
+	if !primaryUser.RepresentsDomain() {
+		return nil
+	}
+
+	items, err := service.recommendationService.QueryVisible(session, primaryUser.UserID, false)
+
+	if err != nil {
+		return derp.Wrap(err, "service.Suggestion.addFeatured", "Reading Recommends list", primaryUserID)
+	}
+
+	for _, item := range items {
+		merger.get(item.ActorID).AddSource(model.SuggestionSourceFeatured)
+	}
+
+	return nil
+}
+
+// addRecommendedBy adds the visible rows of every publication's Recommends list, naming the publication.  The
+// rows of all the lists are read in one query, and their consent in one more.
+func (service *Suggestion) addRecommendedBy(session data.Session, publications []model.User, merger *suggestionMerger) error {
+
+	const location = "service.Suggestion.addRecommendedBy"
+
+	if len(publications) == 0 {
+		return nil
+	}
+
+	ownerIDs := make([]primitive.ObjectID, 0, len(publications))
+
+	for _, publication := range publications {
+		ownerIDs = append(ownerIDs, publication.UserID)
+	}
+
+	rows, err := service.recommendationService.Query(session, exp.In("userId", ownerIDs).AndEqual("removedDate", 0))
+
+	if err != nil {
+		return derp.Wrap(err, location, "Querying Recommendations")
+	}
+
+	optedOut, err := service.recommendationService.optedOutActors(session, rows)
+
+	if err != nil {
+		return derp.Wrap(err, location, "Checking recommended accounts")
+	}
+
+	visible := visibleRecommendations(rows, optedOut, false)
+
+	// Each publication's list, in the order the publications are named, and in each owner's own order
+	byOwner := make(map[primitive.ObjectID][]model.Recommendation)
+
+	for _, item := range visible {
+		byOwner[item.UserID] = append(byOwner[item.UserID], item.Recommendation)
+	}
+
+	for _, publication := range publications {
+
+		list := byOwner[publication.UserID]
+		sortRecommendations(list)
+
+		for _, row := range list {
+			merger.get(row.ActorID).AddRecommendedBy(publication.UserID)
+		}
+	}
+
+	return nil
+}
+
+// addFriendsOfFriends adds the accounts that at least suggestionMinFriends of the User's local friends follow,
+// counting only follows each friend chose to show on their profile (Following.IsPublic), because a private
+// follow must never be revealed by a suggestion
+func (service *Suggestion) addFriendsOfFriends(session data.Session, userID primitive.ObjectID, localFollowed []string, friends []model.User, merger *suggestionMerger) error {
+
+	// Only the accounts the User follows count as friends (a subscription alone is not a follow)
+	followedSet := make(map[string]bool, len(localFollowed))
+
+	for _, actorID := range localFollowed {
+		followedSet[actorID] = true
+	}
+
+	friendIDs := make([]primitive.ObjectID, 0, len(friends))
+
+	for _, friend := range friends {
+		if followedSet[friend.ProfileURL] && (len(friendIDs) < suggestionMaxFriends) {
+			friendIDs = append(friendIDs, friend.UserID)
+		}
+	}
+
+	if len(friendIDs) < suggestionMinFriends {
+		return nil
+	}
+
+	rows, err := service.followingService.Query(session,
+		exp.In("userId", friendIDs).AndEqual("isPublic", true),
+		option.Fields("_id", "userId", "profileUrl", "url"),
+		option.SortAsc("_id"),
+		option.MaxRows(suggestionMaxFriendFollowings),
+	)
+
+	if err != nil {
+		return derp.Wrap(err, "service.Suggestion.addFriendsOfFriends", "Querying friends' follows", userID)
+	}
+
+	// Add them most-followed first, then by actor id, so the order found never depends on a map's order
+	counts := countFriendFollows(rows)
+	actorIDs := make([]string, 0, len(counts))
+
+	for actorID, count := range counts {
+		if count >= suggestionMinFriends {
+			actorIDs = append(actorIDs, actorID)
+		}
+	}
+
+	slices.SortFunc(actorIDs, func(a string, b string) int {
+		if counts[a] != counts[b] {
+			return counts[b] - counts[a]
+		}
+		return strings.Compare(a, b)
+	})
+
+	for _, actorID := range actorIDs {
+		candidate := merger.get(actorID)
+		candidate.AddSource(model.SuggestionSourceFriendsOfFriends)
+		candidate.FriendCount = counts[actorID]
+	}
+
+	return nil
+}
+
+// removeDismissedAndFiltered removes the accounts the User dismissed, and those an ACTOR or DOMAIN rule of the
+// User (or of the whole server) blocks or mutes
+func (service *Suggestion) removeDismissedAndFiltered(session data.Session, userID primitive.ObjectID, candidates []model.SuggestionCandidate, now time.Time) ([]model.SuggestionCandidate, error) {
+
+	if len(candidates) == 0 {
+		return candidates, nil
+	}
+
+	actorIDs := make([]string, 0, len(candidates))
+	keysByActor := make(map[string][]string, len(candidates))
+	allKeys := make([]string, 0, len(candidates)*3)
+
+	for _, candidate := range candidates {
+		actorIDs = append(actorIDs, candidate.ActorID)
+		keys := model.ActorMatchKeys(candidate.ActorID)
+		keysByActor[candidate.ActorID] = keys
+		allKeys = append(allKeys, keys...)
+	}
+
+	dismissed, err := service.dismissedActors(session, userID, actorIDs)
+
+	if err != nil {
+		return nil, derp.Wrap(err, "service.Suggestion.removeDismissedAndFiltered", "Loading dismissals")
+	}
+
+	rules, err := service.ruleService.QueryByMatchKeys(session, userID, uniqueStrings(allKeys))
+
+	if err != nil {
+		return nil, derp.Wrap(err, "service.Suggestion.removeDismissedAndFiltered", "Loading rules")
+	}
+
+	return slices.DeleteFunc(candidates, func(candidate model.SuggestionCandidate) bool {
+
+		if dismissed[candidate.ActorID] {
+			return true
+		}
+
+		return model.NewRuleDispositionForKeys(keysByActor[candidate.ActorID], rules, now.Unix()).IsFiltered()
+	}), nil
+}
+
+// removeRefusing removes every account that does not want to be suggested.  A local User must be public,
+// discoverable, must not have moved, and must not have turned off "Let publications recommend me".  A remote
+// account is removed when its stored profile refuses (RefusesRecommendation); one suggested only because the
+// User's friends follow it is a machine suggestion, so it also needs a stored profile that is recommendable
+// today, and one never read is queued for a read and left out this time.
+func (service *Suggestion) removeRefusing(session data.Session, userID primitive.ObjectID, candidates []model.SuggestionCandidate, result *SuggestionList, now time.Time) ([]model.SuggestionCandidate, error) {
+
+	const location = "service.Suggestion.removeRefusing"
+
+	localIDs := make([]string, 0)
+	remoteIDs := make([]string, 0)
+
+	for _, candidate := range candidates {
+		if service.isLocal(candidate.ActorID) {
+			localIDs = append(localIDs, candidate.ActorID)
+		} else if _, known := result.Profiles[candidate.ActorID]; !known {
+			remoteIDs = append(remoteIDs, candidate.ActorID)
+		}
+	}
+
+	// Local accounts, loaded whole because they are shown
+	localUsers := make(map[string]model.User)
+
+	if len(localIDs) > 0 {
+
+		users, err := service.userService.Query(session, exp.In("profileUrl", localIDs))
+
+		if err != nil {
+			return nil, derp.Wrap(err, location, "Querying local Users")
+		}
+
+		for _, user := range users {
+			localUsers[user.ProfileURL] = user
+		}
+	}
+
+	// Remote accounts' stored profiles
+	if len(remoteIDs) > 0 {
+
+		profiles, err := service.remoteProfileService.QueryByActorIDs(session, remoteIDs)
+
+		if err != nil {
+			return nil, derp.Wrap(err, location, "Querying RemoteProfiles")
+		}
+
+		for _, profile := range profiles {
+			result.Profiles[profile.ActorID] = profile
+		}
+	}
+
+	queued := 0
+
+	candidates = slices.DeleteFunc(candidates, func(candidate model.SuggestionCandidate) bool {
+
+		if service.isLocal(candidate.ActorID) {
+			user, exists := localUsers[candidate.ActorID]
+			return !exists || !isSuggestableUser(user, userID)
+		}
+
+		profile, known := result.Profiles[candidate.ActorID]
+
+		if known && profile.RefusesRecommendation() {
+			return true
+		}
+
+		// RULE: A list someone chose by hand may name an account never read; a machine suggestion may not
+		if isHandPicked(candidate) {
+			return false
+		}
+
+		if !known {
+			if queued < suggestionMaxQueuedRefreshes {
+				service.remoteProfileService.Queue(session, candidate.ActorID, model.RemoteProfileSource{Name: suggestionRefreshSourceName, Reason: suggestionRefreshSourceReason})
+				queued++
+			}
+			return true
+		}
+
+		return !profile.IsRecommendableAt(now)
+	})
+
+	// Mark the local candidates, and keep their Users for the caller
+	for index := range candidates {
+		if user, exists := localUsers[candidates[index].ActorID]; exists {
+			candidates[index].LocalUserID = user.UserID
+			result.Users[user.UserID] = user
+		}
+	}
+
+	return candidates, nil
+}
+
+// isLocal returns TRUE when an actor ID is on this server
+func (service *Suggestion) isLocal(actorID string) bool {
+	return (actorID != "") && strings.EqualFold(uri.Hostname(actorID), uri.Hostname(service.host))
+}
+
+/******************************************
+ * Helpers
+ ******************************************/
+
+// suggestionMerger keeps one candidate per account, in the order each was first found
+type suggestionMerger struct {
+	byActor map[string]*model.SuggestionCandidate
+	order   []string
+}
+
+func newSuggestionMerger() *suggestionMerger {
+	return &suggestionMerger{byActor: make(map[string]*model.SuggestionCandidate)}
+}
+
+// get returns the candidate for an account, creating it the first time the account is named
+func (merger *suggestionMerger) get(actorID string) *model.SuggestionCandidate {
+
+	if candidate, exists := merger.byActor[actorID]; exists {
+		return candidate
+	}
+
+	candidate := &model.SuggestionCandidate{ActorID: actorID, Sources: make([]string, 0), Order: len(merger.order)}
+	merger.byActor[actorID] = candidate
+	merger.order = append(merger.order, actorID)
+	return candidate
+}
+
+// list returns every candidate with at least one reason, in the order each was first found
+func (merger *suggestionMerger) list() []model.SuggestionCandidate {
+
+	result := make([]model.SuggestionCandidate, 0, len(merger.order))
+
+	for _, actorID := range merger.order {
+
+		candidate := merger.byActor[actorID]
+
+		if (actorID == "") || ((len(candidate.Sources) == 0) && (len(candidate.RecommendedBy) == 0)) {
+			continue
+		}
+
+		candidate.Sources = model.SuggestionSources(candidate.Sources)
+		result = append(result, *candidate)
+	}
+
+	return result
+}
+
+// suggestionPublications returns the publications among the User's followed and subscribed local accounts,
+// ordered by name (then ID), at most suggestionMaxPublications of them
+func suggestionPublications(users []model.User, userID primitive.ObjectID) []model.User {
+
+	result := make([]model.User, 0)
+
+	for _, user := range users {
+		if user.IsPublication() && user.IsPublic && (user.UserID != userID) {
+			result = append(result, user)
+		}
+	}
+
+	slices.SortStableFunc(result, func(a model.User, b model.User) int {
+		if order := strings.Compare(strings.ToLower(publicationName(a)), strings.ToLower(publicationName(b))); order != 0 {
+			return order
+		}
+		return strings.Compare(a.UserID.Hex(), b.UserID.Hex())
+	})
+
+	if len(result) > suggestionMaxPublications {
+		result = result[:suggestionMaxPublications]
+	}
+
+	return result
+}
+
+// publicationName returns the name a publication is shown by
+func publicationName(user model.User) string {
+
+	if name := strings.TrimSpace(user.DisplayName); name != "" {
+		return name
+	}
+
+	return user.Username
+}
+
+// countFriendFollows counts, for each followed account, how many different friends follow it
+func countFriendFollows(rows []model.Following) map[string]int {
+
+	seen := make(map[string]map[primitive.ObjectID]bool)
+
+	for _, row := range rows {
+
+		actorID := followingActorID(row)
+
+		if actorID == "" {
+			continue
+		}
+
+		if seen[actorID] == nil {
+			seen[actorID] = make(map[primitive.ObjectID]bool)
+		}
+
+		seen[actorID][row.UserID] = true
+	}
+
+	result := make(map[string]int, len(seen))
+
+	for actorID, followers := range seen {
+		result[actorID] = len(followers)
+	}
+
+	return result
+}
+
+// followingActorID returns the actor a Following names: its computer-facing URL, or its human-facing URL
+func followingActorID(following model.Following) string {
+
+	if following.ProfileURL != "" {
+		return following.ProfileURL
+	}
+
+	return following.URL
+}
+
+// isSuggestableUser returns TRUE for a local User who may be suggested to another
+func isSuggestableUser(user model.User, viewerID primitive.ObjectID) bool {
+	return (user.UserID != viewerID) &&
+		user.IsPublic &&
+		user.IsDiscoverable &&
+		!user.NoRecommend &&
+		(user.MovedTo == "") &&
+		!user.IsDeleted()
+}
+
+// isHandPicked returns TRUE when a person chose the candidate: the site's staff, or a publication
+func isHandPicked(candidate model.SuggestionCandidate) bool {
+	return candidate.HasSource(model.SuggestionSourceFeatured) || (len(candidate.RecommendedBy) > 0)
+}
+
+// uniqueStrings returns the non-empty values, each once, in their first order
+func uniqueStrings(values []string) []string {
+
+	seen := make(map[string]bool, len(values))
+	result := make([]string, 0, len(values))
+
+	for _, value := range values {
+		if (value != "") && !seen[value] {
+			seen[value] = true
+			result = append(result, value)
+		}
+	}
+
+	return result
+}

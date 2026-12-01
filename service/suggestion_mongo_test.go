@@ -1,0 +1,203 @@
+package service
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/EmissarySocial/emissary/model"
+	indexsync "github.com/EmissarySocial/emissary/queries/sync"
+	"github.com/EmissarySocial/emissary/tools/postcommit"
+	"github.com/stretchr/testify/require"
+	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/mongo"
+)
+
+// These tests run against the local replica set and skip without it.  Records are inserted raw, so no Save
+// side effect (notifications, federation, index rebuilds) runs; the pure rules are pinned in suggestion_test.go.
+
+const suggestionTestHost = "https://local.example"
+
+// newSuggestionTestService returns a Suggestion service wired with every service Query reads, for a test database
+func newSuggestionTestService(domain *Domain) *Suggestion {
+	return &Suggestion{
+		domainService:         domain,
+		userService:           &User{},
+		followingService:      &Following{privilegeService: &Privilege{}, circleService: &Circle{}},
+		recommendationService: &Recommendation{userService: &User{}, remoteProfileService: &RemoteProfile{}, host: suggestionTestHost},
+		remoteProfileService:  &RemoteProfile{},
+		ruleService:           &Rule{},
+		host:                  suggestionTestHost,
+	}
+}
+
+// TestSuggestionDismissal_UniqueIndex refuses a second row for the same account and User
+func TestSuggestionDismissal_UniqueIndex(t *testing.T) {
+
+	database := newDomainTestDatabase(t)
+	ctx := context.Background()
+	require.NoError(t, indexsync.SuggestionDismissal(ctx, database))
+
+	collection := database.Collection("SuggestionDismissal")
+	userID := primitive.NewObjectID()
+	row := func() bson.M {
+		return bson.M{"_id": primitive.NewObjectID(), "userId": userID, "actorId": "https://remote.example/users/a", "createDate": 1}
+	}
+
+	_, err := collection.InsertOne(ctx, row())
+	require.NoError(t, err)
+
+	_, err = collection.InsertOne(ctx, row())
+	require.True(t, mongo.IsDuplicateKeyError(err), "a second row for the same account is refused")
+}
+
+// TestSuggestion_ConcurrentDismissalsMakeOneRow dismisses one account from several servers at once
+func TestSuggestion_ConcurrentDismissalsMakeOneRow(t *testing.T) {
+
+	database := newDomainTestDatabase(t)
+	require.NoError(t, indexsync.SuggestionDismissal(context.Background(), database))
+
+	userID := primitive.NewObjectID()
+	actorID := "https://remote.example/users/a"
+
+	var wait sync.WaitGroup
+	for range 8 {
+		wait.Go(func() {
+			// Each writer gets its own session and service, as a second server would
+			session := newStreamTokenSession(t, database)
+			require.NoError(t, newSuggestionTestService(nil).Dismiss(session, userID, actorID))
+		})
+	}
+
+	wait.Wait()
+
+	count, err := database.Collection("SuggestionDismissal").CountDocuments(context.Background(), bson.M{"userId": userID})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), count)
+
+	// Deleting the User removes their dismissals, and nobody else's
+	other := primitive.NewObjectID()
+	session := newStreamTokenSession(t, database)
+	require.NoError(t, newSuggestionTestService(nil).Dismiss(session, other, actorID))
+	require.NoError(t, newSuggestionTestService(nil).DeleteByUserID(session, userID))
+
+	count, err = database.Collection("SuggestionDismissal").CountDocuments(context.Background(), bson.M{})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), count)
+}
+
+// TestSuggestion_Query builds suggestions from every source, merges them, orders them, and leaves out
+// everything the User follows, blocks, or dismissed, and everyone who refuses
+func TestSuggestion_Query(t *testing.T) {
+
+	database := newDomainTestDatabase(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	insert := func(collection string, document bson.M) {
+		document["deleteDate"] = 0
+		_, err := database.Collection(collection).InsertOne(ctx, document)
+		require.NoError(t, err)
+	}
+
+	local := func(username string) string { return suggestionTestHost + "/@" + username }
+	remote := func(username string) string { return "https://remote.example/users/" + username }
+
+	addUser := func(username string, accountType string, isPublic bool, isDiscoverable bool, noRecommend bool) primitive.ObjectID {
+		userID := primitive.NewObjectID()
+		insert("User", bson.M{
+			"_id": userID, "username": username, "displayName": username, "profileUrl": local(username),
+			"accountType": accountType, "isPublic": isPublic, "isDiscoverable": isDiscoverable, "noRecommend": noRecommend,
+		})
+		return userID
+	}
+
+	follow := func(userID primitive.ObjectID, actorID string, isPublic bool) {
+		insert("Following", bson.M{"_id": primitive.NewObjectID(), "userId": userID, "profileUrl": actorID, "url": actorID, "isPublic": isPublic})
+	}
+
+	viewerID := addUser("viewer", model.AccountTypeStandard, true, false, false)
+	friendA := addUser("friend-a", model.AccountTypeStandard, true, true, false)
+	friendB := addUser("friend-b", model.AccountTypeStandard, true, true, false)
+	paperID := addUser("paper", model.AccountTypeWriter, true, true, false)
+	addUser("local-good", model.AccountTypeStandard, true, true, false)
+	addUser("local-shy", model.AccountTypeStandard, true, false, false)
+	addUser("local-norec", model.AccountTypeWriter, true, true, true)
+
+	// The viewer follows two friends, a publication, and one remote account
+	follow(viewerID, local("friend-a"), true)
+	follow(viewerID, local("friend-b"), true)
+	follow(viewerID, local("paper"), true)
+	follow(viewerID, remote("already"), false)
+
+	// Both friends publicly follow these; private follows never count
+	for _, friendID := range []primitive.ObjectID{friendA, friendB} {
+		for _, actorID := range []string{remote("good"), remote("unread"), local("local-good"), local("local-shy"), remote("already"), remote("blocked"), remote("dismissed"), local("viewer")} {
+			follow(friendID, actorID, true)
+		}
+		follow(friendID, remote("private"), false)
+	}
+
+	// Only friend A follows this one
+	follow(friendA, remote("lonely"), true)
+
+	// The publication recommends a remote account never read, and a local User who refused recommendations
+	insert("Recommendation", bson.M{"_id": primitive.NewObjectID(), "userId": paperID, "actorId": remote("picked"), "rank": 1, "removedDate": 0})
+	insert("Recommendation", bson.M{"_id": primitive.NewObjectID(), "userId": paperID, "actorId": local("local-norec"), "rank": 2, "removedDate": 0})
+
+	// Remote profiles: one recommendable, one popular on FediDB, and one popular that refuses
+	profile := func(actorID string, discoverable bool, sources bson.M) {
+		insert("RemoteProfile", bson.M{
+			"_id": primitive.NewObjectID(), "actorId": actorID, "discoverable": discoverable,
+			"isBot": false, "isSuspended": false, "isMemorial": false, "movedTo": "", "isOptedOut": false, "isUnavailable": false,
+			"activeUntil": now.Add(24 * time.Hour).Unix(), "fetchedDate": now.Unix(), "sources": sources,
+		})
+	}
+
+	popular := func(rank int) bson.M {
+		return bson.M{model.DiscoverySourceFediDB: bson.M{"name": model.DiscoverySourceFediDB, "reason": DiscoveryReasonPopular, "rank": rank, "date": now.Unix()}}
+	}
+
+	profile(remote("good"), true, bson.M{})
+	profile(remote("popular"), true, popular(2))
+	profile(remote("popular-refuses"), false, popular(1))
+
+	// The viewer blocks one account and dismissed another
+	insert("Rule", bson.M{"_id": primitive.NewObjectID(), "userId": viewerID, "type": model.RuleTypeActor, "action": model.RuleActionBlock, "trigger": remote("blocked"), "matchKey": model.RuleMatchKey(model.RuleTypeActor, remote("blocked")), "expireDate": 0})
+
+	session := spoolingSession{Session: newStreamTokenSession(t, database), tasks: postcommit.NewTasks()}
+	service := newSuggestionTestService(nil)
+	require.NoError(t, service.Dismiss(session, viewerID, remote("dismissed")))
+
+	viewer := model.NewUser()
+	require.NoError(t, service.userService.LoadByID(session, viewerID, &viewer))
+
+	list, err := service.Query(session, &viewer, 40, now)
+	require.NoError(t, err)
+
+	actorIDs := make([]string, 0, len(list.Candidates))
+	for _, candidate := range list.Candidates {
+		actorIDs = append(actorIDs, candidate.ActorID)
+	}
+
+	// The publication's pick first, then friends_of_friends (by actor id at equal counts), then popular
+	require.Equal(t, []string{remote("picked"), local("local-good"), remote("good"), remote("popular")}, actorIDs)
+
+	picked := list.Candidates[0]
+	require.Equal(t, []string{}, picked.Sources, "a publication's pick has no standard source")
+	require.Equal(t, []primitive.ObjectID{paperID}, picked.RecommendedBy)
+	require.Contains(t, list.Publications, paperID)
+
+	require.Equal(t, []string{model.SuggestionSourceFriendsOfFriends}, list.Candidates[1].Sources)
+	require.Equal(t, 2, list.Candidates[1].FriendCount)
+	require.False(t, list.Candidates[1].LocalUserID.IsZero(), "a local candidate names its User")
+	require.Contains(t, list.Users, list.Candidates[1].LocalUserID)
+
+	require.Equal(t, []string{model.SuggestionSourceMostFollowed}, list.Candidates[3].Sources)
+	require.Equal(t, 2, list.Candidates[3].PopularRank)
+
+	// A friends_of_friends account never read is queued for a read, and left out this time
+	require.Len(t, session.tasks.Drain(), 1)
+}

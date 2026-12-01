@@ -415,6 +415,36 @@ func (service *RemoteProfile) QueryRecommendableByTags(session data.Session, tag
 	return result, nil
 }
 
+// QueryPopular returns the accounts that FediDB lists among its popular accounts and that are recommendable on
+// the provided day, at most maxRows of them.  It reads only the FediDB source's own entry, which records that
+// FediDB listed the account as popular (DiscoveryReasonPopular); its rank is FediDB's own ordering.
+func (service *RemoteProfile) QueryPopular(session data.Session, now time.Time, maxRows int) ([]model.RemoteProfile, error) {
+
+	result := make([]model.RemoteProfile, 0)
+	sourceField := "sources." + model.RemoteProfileSourceKey(model.DiscoverySourceFediDB)
+
+	criteria := exp.Equal(sourceField+".reason", DiscoveryReasonPopular).And(recommendableCriteria(now))
+
+	if err := service.collection(session).Query(&result, notDeleted(criteria), option.SortAsc(sourceField+".rank"), option.MaxRows(int64(maxRows))); err != nil {
+		return nil, derp.Wrap(err, "service.RemoteProfile.QueryPopular", "Querying RemoteProfiles")
+	}
+
+	return result, nil
+}
+
+// remoteProfilePopularRank returns the account's rank among FediDB's popular accounts (1 is first), or 0 when FediDB
+// did not list it as popular or gave no rank
+func remoteProfilePopularRank(profile model.RemoteProfile) int {
+
+	source, exists := profile.Sources[model.RemoteProfileSourceKey(model.DiscoverySourceFediDB)]
+
+	if !exists || (source.Reason != DiscoveryReasonPopular) {
+		return 0
+	}
+
+	return max(source.Rank, 0)
+}
+
 // recommendableCriteria is model.RemoteProfile.IsRecommendableAt(now) as a database filter.  Change both together.
 // A consent flag the actor did not publish is absent from the record, and {$ne: false} matches an absent
 // field, so only a published FALSE refuses.  Every other field is written on every save.
