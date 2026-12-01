@@ -115,6 +115,6 @@ func TestNotification_RecommendChannel(t *testing.T) {
 	notification := NewNotification()
 	notification.Type = NotificationTypeRecommend
 
-	require.Equal(t, []string{NotificationChannelFollow}, notification.Channels())
+	require.Equal(t, []string{NotificationChannelRecommend}, notification.Channels())
 	require.Equal(t, "", notification.MastodonType())
 }

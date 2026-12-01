@@ -165,8 +165,11 @@ func (notification Notification) Channels() []string {
 	case NotificationTypeLike, NotificationTypeDislike, NotificationTypeAnnounce:
 		return []string{NotificationChannelReaction}
 
-	case NotificationTypeFollow, NotificationTypeRecommend:
+	case NotificationTypeFollow:
 		return []string{NotificationChannelFollow}
+
+	case NotificationTypeRecommend:
+		return []string{NotificationChannelRecommend}
 	}
 
 	return []string{}

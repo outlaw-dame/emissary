@@ -64,8 +64,8 @@ func TestUserSchema(t *testing.T) {
 // TestUser_NotificationDefaults pins the locked design for a new User's channels
 func TestUser_NotificationDefaults(t *testing.T) {
 
-	// Conversational channels (direct messages, mentions, replies) start enabled;
-	// ambient ones (followers, reactions) start off.
+	// Conversational channels (direct messages, mentions, replies) and recommendations start
+	// enabled; ambient ones (followers, reactions) start off.
 	user := NewUser()
 
 	require.Equal(t, sliceof.String{
@@ -73,6 +73,7 @@ func TestUser_NotificationDefaults(t *testing.T) {
 		NotificationChannelMentionFollowing,
 		NotificationChannelMentionNotFollowing,
 		NotificationChannelReply,
+		NotificationChannelRecommend,
 	}, user.NotificationChannels)
 }
 

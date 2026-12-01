@@ -66,6 +66,11 @@ const NotificationChannelFollow = "FOLLOW"
 // NotificationChannelReaction enables notifications for likes, dislikes, and boosts
 const NotificationChannelReaction = "REACTION"
 
+// NotificationChannelRecommend enables notifications for a publication adding the recipient to its
+// Recommends list.  It is on by default, unlike FOLLOW: a recommendation is rare, and it asks the
+// recipient to decide something (recommend back, or remove themselves).
+const NotificationChannelRecommend = "RECOMMEND"
+
 // AllNotificationChannels returns every notification channel a User may enable,
 // in display order
 func AllNotificationChannels() sliceof.String {
@@ -79,19 +84,21 @@ func AllNotificationChannels() sliceof.String {
 		NotificationChannelReply,
 		NotificationChannelFollow,
 		NotificationChannelReaction,
+		NotificationChannelRecommend,
 	}
 }
 
 // DefaultNotificationChannels returns the channels enabled for new Users
 func DefaultNotificationChannels() sliceof.String {
 
-	// Conversational events (direct messages, mentions, replies) notify by default;
-	// ambient events (followers, reactions) are opt-in. An EMPTY slice is a valid,
+	// Conversational events (direct messages, mentions, replies) and recommendations notify by
+	// default; ambient events (followers, reactions) are opt-in. An EMPTY slice is a valid,
 	// deliberate state meaning "everything off".
 	return sliceof.String{
 		NotificationChannelDirectMessage,
 		NotificationChannelMentionFollowing,
 		NotificationChannelMentionNotFollowing,
 		NotificationChannelReply,
+		NotificationChannelRecommend,
 	}
 }
