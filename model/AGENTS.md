@@ -123,6 +123,10 @@ Rosetta bounds a list's length only through the schema, never in its accessors (
 
 The actor uses no `mls:` terms, so dropping the context costs nothing. Restore it once upstream fixes 0.4.0, and verify first by expanding a live actor with pyld 2.0.4. `service/keyPackage.go` still carries the context, so KeyPackage documents are equally unexpandable until then. `CalcProfileFingerprint` hashes the whole actor including `@context`, so either change federates one `Update` per User on their next profile save.
 
+## The `accountType` term is a federation change
+
+`User.GetJSONLD` publishes a non-standard account type as the plain term `accountType` (never `emissary:accountType`, which `assanitizer` strips from every remote load), declaring the term in `@context` only then, and federates an organization as `type: Organization` rather than `Person`. A standard User's actor is byte-for-byte what it was, so deploying this sends no Updates. Mastodon and others read `Organization` as an ordinary account, so this changes nothing for them, and the profile fingerprint sends an `Update` when the type changes. `AccountTypeOfActor` reads both back, and normalizes an unknown value to standard, so a newer server's type never breaks an older one. Automation is a separate flag (`Application`/`Service`), as Mastodon's `bot` is.
+
 ## `discoverable` is consent, and it is off until a User turns it on
 
 Mastodon's `discoverable` (toot:discoverable) means "you may feature and recommend me": in profile directories, follow suggestions, trends, and other people's Collections. `User.GetJSONLD` hard-coded it TRUE until 2026-12-01, which told every server that every Emissary User had opted in, and the Mastodon API mapped a client's Discoverable onto `IsPublic`, so turning it off in an app hid the whole profile. It is now `User.IsDiscoverable`, FALSE by default and for every existing User, set in Settings → Visibility, the admin's user form, or the Mastodon API. Never derive it from `IsPublic`: a public profile is not consent to be recommended. Qwerty's recommendations hold remote accounts to the same rule, so ours must not claim a consent its Users never gave.

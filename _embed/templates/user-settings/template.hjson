@@ -491,6 +491,13 @@
 										options:{provider:"following-behaviors"}
 									}
 									{
+										type:"select"
+										label:"Show Posts In"
+										path:"relation"
+										description:"Subscriptions holds writers, journalists, creators, and publications. Following one of them shows only their free, public posts."
+										options:{enum:[{value:"follow", label:"For You (Follow)"}, {value:"subscribe", label:"Subscriptions (Subscribe)"}]}
+									}
+									{
 										type:"toggle"
 										path:"isPublic"
 										default:false

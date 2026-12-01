@@ -10,14 +10,15 @@ import (
 // hannibal's vocabulary does not name.
 const propertyManuallyApprovesFollowers = "manuallyApprovesFollowers"
 
+// propertyAccountType is the account type an Emissary server publishes (model.AccountTypeProperty; tools
+// packages may not import model's constants for this, so the name is repeated and a test pins them together)
+const propertyAccountType = "accountType"
+
 // propertyMovedTo is the ActivityPub "movedTo" property: the account this one has moved to
 const propertyMovedTo = "movedTo"
 
 // propertyFeaturedTags is Mastodon's "featuredTags" collection of the account's featured hashtags
 const propertyFeaturedTags = "featuredTags"
-
-// propertyAccountType is the plain key under which Emissary publishes an account's type
-const propertyAccountType = "accountType"
 
 // actorFlagProperties are the boolean consent and state flags an actor may publish.  Each is kept when
 // present, TRUE or FALSE, and left out when absent.

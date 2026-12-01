@@ -115,6 +115,11 @@ func (service *Following) Connect(session data.Session, following *model.Followi
 	following.IconURL = actor.IconOrImage().URL()
 	following.Username = actor.UsernameOrID()
 
+	// Record what kind of account this is, which decides its Newsfeed segment
+	if err := service.RefreshAccountType(session, following, actor); err != nil {
+		return derp.Wrap(err, location, "Recording account type", following.FollowingID)
+	}
+
 	// Persist, folding onto any existing follow of this actor so a duplicate (double-click,
 	// concurrent request, or a create that raced another) updates the original row instead of
 	// inserting a second one. profileUrl is resolved above, so reconciliation is now meaningful;

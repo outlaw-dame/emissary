@@ -30,6 +30,11 @@ func PollFollowing_Record(factory *service.Factory, session data.Session, user *
 		return actorError(factory, session, following, err)
 	}
 
+	// Keep the account type current, so an account that changes type moves between Newsfeed segments
+	if err := factory.Following().RefreshAccountType(session, following, actor); err != nil {
+		return queue.Error(derp.Wrap(err, location, "Refreshing account type", following.URL))
+	}
+
 	// Send the Follow again if the remote actor never accepted it.  Until it does, the remote server
 	// pushes nothing to our inbox, and its outbox (a relay's is always empty) is all a poll can read.
 	factory.Following().ResendUnacceptedFollow(session, following, &actor, time.Now().Unix())

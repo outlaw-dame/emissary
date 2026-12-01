@@ -56,3 +56,15 @@ const FollowingBehaviorPostsAndReplies = "POSTS+REPLIES"
 
 // FollowingBehaviorPosts declares that only Posts (not Replies) should be imported from a followed account
 const FollowingBehaviorPosts = "POSTS"
+
+/******************************************
+ * Following Relations
+ ******************************************/
+
+// FollowingRelationFollow is an ordinary follow.  From a writer, journalist, creator, or
+// organization it brings only their free, public posts.  Empty reads the same way.
+const FollowingRelationFollow = "follow"
+
+// FollowingRelationSubscribe is a subscription the User chose with a Subscribe button, free or paid.
+// It marks the account as a publication in the User's Newsfeed, whatever the account declares.
+const FollowingRelationSubscribe = "subscribe"
