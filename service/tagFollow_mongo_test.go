@@ -865,7 +865,8 @@ func TestRelaySubscription_AnnounceQueuesOneFanOut(t *testing.T) {
 
 // TestRelaySubscription_Sweep re-sends a Follow whose Accept never came (same id, within the window),
 // Undoes a subscription nobody follows and one on a relay the domain left, and queues a sync for a
-// followed tag with no subscription
+// followed tag with no subscription, and for one whose Follow went unanswered past its window, whose
+// sync then starts a fresh Follow cycle
 func TestRelaySubscription_Sweep(t *testing.T) {
 
 	harness := newTagTestHarness(t)
@@ -917,8 +918,155 @@ func TestRelaySubscription_Sweep(t *testing.T) {
 		syncs = append(syncs, task.Arguments.GetString("value"))
 	}
 
-	require.ElementsMatch(t, []string{"moved", "uncovered"}, syncs, "a followed tag with no subscription on this relay gets a sync")
+	require.ElementsMatch(t, []string{"moved", "stale", "uncovered"}, syncs, "a followed tag with no live subscription on this relay gets a sync")
 	require.Equal(t, model.RelaySubscriptionStateInactive, harness.loadSubscription(t, "orphan").StateID)
+
+	// The stale tag's sync sends a new Follow, with a new id and a new window
+	harness.relayActor("stale", "https://relay.example.com/tag/stale")
+	require.NoError(t, harness.relay.Sync(session, model.RelaySubscriptionKindTag, "stale"))
+
+	follows = sentActivities(spool.Drain(), vocab.ActivityTypeFollow)
+	require.Len(t, follows, 1)
+	require.NotEqual(t, tagTestHost+"/@application/relay/stale", follows[0].GetString(vocab.PropertyID))
+
+	stale := harness.loadSubscription(t, "stale")
+	require.Equal(t, model.RelaySubscriptionStatePending, stale.StateID)
+	require.Equal(t, follows[0].GetString(vocab.PropertyID), stale.FollowActivityID)
+	require.GreaterOrEqual(t, stale.FirstSentDate, now)
+
+	// ...and the next sweep, within the new window, leaves it alone
+	require.NoError(t, harness.relay.Sweep(session))
+
+	for _, task := range tasksNamed(spool.Drain(), TaskRelaySubscriptionSync) {
+		require.NotEqual(t, "stale", task.Arguments.GetString("value"))
+	}
+}
+
+// TestRelaySubscription_AnnounceResendsALostUndo sends the Undo again when a relay keeps delivering
+// through a subscription this domain ended, and no more than once a day
+func TestRelaySubscription_AnnounceResendsALostUndo(t *testing.T) {
+
+	harness := newTagTestHarness(t)
+	session, spool := harness.session(t)
+	canonical := "https://relay.example.com/tag/apple"
+	harness.relayActor("apple", canonical)
+
+	userID := primitive.NewObjectID()
+	_, err := harness.tagFollow.Follow(session, userID, "apple")
+	require.NoError(t, err)
+	require.NoError(t, harness.relay.Sync(session, model.RelaySubscriptionKindTag, "apple"))
+
+	_, err = harness.tagFollow.Unfollow(session, userID, "apple")
+	require.NoError(t, err)
+	require.NoError(t, harness.relay.Sync(session, model.RelaySubscriptionKindTag, "apple"))
+	require.Len(t, sentActivities(spool.Drain(), vocab.ActivityTypeUndo), 1)
+
+	announce := streams.NewDocument(mapof.Any{
+		vocab.PropertyID:     "https://relay.example.com/announce/1",
+		vocab.PropertyType:   vocab.ActivityTypeAnnounce,
+		vocab.PropertyActor:  canonical,
+		vocab.PropertyObject: "https://remote.example.com/notes/1",
+	})
+
+	// Moments after the Undo, a delivery already in flight sends nothing more
+	require.NoError(t, harness.relay.ReceiveAnnounce(session, announce))
+	require.Empty(t, spool.Drain())
+
+	// A day later the relay is still delivering, so the Undo was lost: send it once more
+	subscription := harness.loadSubscription(t, "apple")
+	subscription.LastSentDate -= relayUndoResendInterval
+	require.NoError(t, harness.relay.Save(session, &subscription, "test setup"))
+
+	require.NoError(t, harness.relay.ReceiveAnnounce(session, announce))
+
+	tasks := spool.Drain()
+	require.Empty(t, tasksNamed(tasks, TaskTagFanOut), "an unwanted delivery is never fanned out")
+
+	undos := sentActivities(tasks, vocab.ActivityTypeUndo)
+	require.Len(t, undos, 1)
+	require.Equal(t, []string{canonical}, undos[0][vocab.PropertyTo])
+	require.Equal(t, model.RelaySubscriptionStateInactive, harness.loadSubscription(t, "apple").StateID)
+
+	// ...and not again on the next delivery
+	require.NoError(t, harness.relay.ReceiveAnnounce(session, announce))
+	require.Empty(t, spool.Drain())
+}
+
+// TestRelaySubscription_ConcurrentSyncsKeepANewFollower interleaves two syncs of one tag in two
+// transactions, as two servers would: S1 counts no demand on a snapshot taken before a new follow
+// commits, and S2 runs after that commit and finds the subscription still ACTIVE.  S2's write makes
+// S1's Undo a write conflict, so the driver runs S1 again, it counts the follower, and the
+// subscription stays ACTIVE with no Undo sent.
+func TestRelaySubscription_ConcurrentSyncsKeepANewFollower(t *testing.T) {
+
+	harness := newTagTestHarness(t)
+	canonical := "https://relay.example.com/tag/apple"
+	harness.relayActor("apple", canonical)
+
+	// One follower, an accepted subscription, and then that follower leaves
+	setup, setupSpool := harness.session(t)
+	alice := primitive.NewObjectID()
+	_, err := harness.tagFollow.Follow(setup, alice, "apple")
+	require.NoError(t, err)
+	require.NoError(t, harness.relay.Sync(setup, model.RelaySubscriptionKindTag, "apple"))
+
+	subscription := harness.loadSubscription(t, "apple")
+	subscription.StateID = model.RelaySubscriptionStateActive
+	require.NoError(t, harness.relay.Save(setup, &subscription, "test setup"))
+
+	_, err = harness.tagFollow.Unfollow(setup, alice, "apple")
+	require.NoError(t, err)
+	setupSpool.Drain()
+
+	snapshotTaken := make(chan struct{})
+	release := make(chan struct{})
+	s1Spool := postcommit.NewTasks()
+	s1Done := make(chan error, 1)
+	attempts := 0
+
+	go func() {
+		_, err := harness.server.WithTransaction(postcommit.WithContext(context.Background(), s1Spool), func(session data.Session) (any, error) {
+
+			s1Spool.Reset()
+			attempts++
+
+			// The first attempt takes its snapshot before the new follow commits, and waits
+			if attempts == 1 {
+				demand, err := harness.relay.demand(session, model.RelaySubscriptionKindTag, "apple")
+				close(snapshotTaken)
+				<-release
+
+				if (err != nil) || (demand != 0) {
+					return nil, derp.Internal("test", "First attempt saw demand", demand, err)
+				}
+			}
+
+			return nil, harness.relay.Sync(session, model.RelaySubscriptionKindTag, "apple")
+		})
+		s1Done <- err
+	}()
+
+	<-snapshotTaken
+
+	// A new follower commits, and S2 syncs and commits while S1 is still open
+	bob := primitive.NewObjectID()
+	_, err = harness.tagFollow.Follow(harness.plainSession(t), bob, "apple")
+	require.NoError(t, err)
+
+	s2Spool := postcommit.NewTasks()
+	_, err = harness.server.WithTransaction(postcommit.WithContext(context.Background(), s2Spool), func(session data.Session) (any, error) {
+		s2Spool.Reset()
+		return nil, harness.relay.Sync(session, model.RelaySubscriptionKindTag, "apple")
+	})
+	require.NoError(t, err)
+	require.Empty(t, sentActivities(s2Spool.Drain(), vocab.ActivityTypeFollow), "S2 found the subscription ACTIVE")
+
+	close(release)
+	require.NoError(t, <-s1Done)
+
+	require.Greater(t, attempts, 1, "S1's first attempt must lose to S2's write")
+	require.Empty(t, sentActivities(s1Spool.Drain(), vocab.ActivityTypeUndo), "the winning attempt counted the new follower")
+	require.Equal(t, model.RelaySubscriptionStateActive, harness.loadSubscription(t, "apple").StateID)
 }
 
 // TestFollowing_OffersReceivedPostsToTagFollowers queues a fan-out for a post that a followed source

@@ -24,8 +24,14 @@ import (
 const relayResendInterval = int64(60 * 60)
 
 // relayResendWindow is how long, in seconds, re-sends of one unaccepted Follow continue.  After
-// that the subscription stays PENDING until a new follower (or the sweep) starts a fresh Follow.
+// that the next sync starts a fresh Follow cycle, with a new id; the sweep queues that sync, so a
+// relay that dropped every Follow is still asked again, about once an hour, while anyone wants it.
 const relayResendWindow = followResendWindow
+
+// relayUndoResendInterval is how long, in seconds, an Undo waits before an Announce through the
+// subscription it ended sends it again.  An Undo can be lost as easily as an Accept, and a relay
+// that never received it keeps delivering forever; one more Undo a day is cheap.
+const relayUndoResendInterval = int64(24 * 60 * 60)
 
 // RelaySubscription manages the domain's own follows of relay actors (buzzrelay's /tag/{tag}, and
 // later /instance/{host}).  They are sent by the domain's @application actor, so they are shared by
@@ -241,13 +247,13 @@ func (service *RelaySubscription) subscribe(session data.Session, subscription *
 	switch subscription.StateID {
 
 	case model.RelaySubscriptionStateActive:
-		return nil
+		return service.confirmDemand(session, subscription)
 
 	case model.RelaySubscriptionStatePending:
 
 		// A Follow sent moments ago is still waiting for its Accept
 		if now-subscription.LastSentDate < relayResendInterval {
-			return nil
+			return service.confirmDemand(session, subscription)
 		}
 
 		// Within the window, the same Follow goes again, so its Accept still names this record
@@ -278,6 +284,25 @@ func (service *RelaySubscription) subscribe(session data.Session, subscription *
 	subscription.AcceptedDate = 0
 
 	return service.sendFollow(session, subscription, now, "Sent Follow")
+}
+
+// confirmDemand writes a wanted subscription that needs nothing sent, so that this sync conflicts
+// with any sync that is ending it at the same moment.
+//
+// RULE: Two syncs of one tag can interleave across servers.  S1 counts no demand (a follow has not
+// committed yet) and goes on to Undo; S2 runs after the follow commits, counts one, and finds the
+// subscription still ACTIVE because S1 has not committed either.  Were S2 to return without a write,
+// S1 would then commit INACTIVE, and the new follower would get nothing until the sweep.  With this
+// write, the two transactions write the same document, MongoDB refuses whichever commits second as a
+// write conflict, and the driver runs that one again on a fresh snapshot: S1 then counts the follow
+// and keeps the subscription, or S2 finds it INACTIVE and follows again.
+func (service *RelaySubscription) confirmDemand(session data.Session, subscription *model.RelaySubscription) error {
+
+	if err := service.Save(session, subscription, "Demand confirmed"); err != nil {
+		return derp.Wrap(err, "service.RelaySubscription.confirmDemand", "Saving subscription", subscription.RelaySubscriptionID)
+	}
+
+	return nil
 }
 
 // sendFollow marks a subscription PENDING, saves it, and queues its Follow post-commit
@@ -313,15 +338,7 @@ func (service *RelaySubscription) unsubscribe(session data.Session, subscription
 	}
 
 	if (subscription.RelayActorID != "") && !shared {
-
-		follow := mapof.Any{
-			vocab.PropertyID:     subscription.FollowActivityID,
-			vocab.PropertyType:   vocab.ActivityTypeFollow,
-			vocab.PropertyActor:  service.actorID,
-			vocab.PropertyObject: subscription.RelayActorID,
-		}
-
-		service.outboxService.SendUndoFollow(session, service.actorID, follow)
+		service.sendUndo(session, subscription)
 	}
 
 	subscription.StateID = model.RelaySubscriptionStateInactive
@@ -333,6 +350,19 @@ func (service *RelaySubscription) unsubscribe(session data.Session, subscription
 	}
 
 	return nil
+}
+
+// sendUndo queues, post-commit, an Undo of the subscription's current Follow
+func (service *RelaySubscription) sendUndo(session data.Session, subscription *model.RelaySubscription) {
+
+	follow := mapof.Any{
+		vocab.PropertyID:     subscription.FollowActivityID,
+		vocab.PropertyType:   vocab.ActivityTypeFollow,
+		vocab.PropertyActor:  service.actorID,
+		vocab.PropertyObject: subscription.RelayActorID,
+	}
+
+	service.outboxService.SendUndoFollow(session, service.actorID, follow)
 }
 
 // isActorShared returns TRUE if another wanted subscription follows the same relay actor
@@ -401,9 +431,10 @@ func (service *RelaySubscription) ReceiveAccept(session data.Session, accept str
 
 // ReceiveAnnounce takes a post that a subscribed relay delivered, and queues its fan-out post-commit.
 // It never fetches the post here: the relay's request is answered at once, and the fan-out task loads
-// it.  An Announce from a relay actor that no wanted subscription names is ignored.  A delivery
-// through a PENDING subscription proves the relay kept the follow (its Accept was lost on the way),
-// so the subscription becomes ACTIVE.
+// it.  An Announce from a relay actor that no wanted subscription names is ignored, and when that
+// actor is one this domain Undid, the Undo is sent again (at most once per relayUndoResendInterval),
+// because the relay evidently never received it.  A delivery through a PENDING subscription proves
+// the relay kept the follow (its Accept was lost on the way), so the subscription becomes ACTIVE.
 func (service *RelaySubscription) ReceiveAnnounce(session data.Session, announce streams.Document) error {
 
 	const location = "service.RelaySubscription.ReceiveAnnounce"
@@ -439,7 +470,7 @@ func (service *RelaySubscription) ReceiveAnnounce(session data.Session, announce
 
 	if !wanted {
 		log.Debug().Str("actor", announce.ActorID()).Msg("Ignoring Announce from an unsubscribed relay actor")
-		return nil
+		return service.resendLostUndo(session, subscriptions)
 	}
 
 	// buzzrelay's object is the bare post URI
@@ -453,6 +484,45 @@ func (service *RelaySubscription) ReceiveAnnounce(session data.Session, announce
 	return nil
 }
 
+// resendLostUndo sends the Undo again for a relay actor that still delivers although every
+// subscription to it was ended, at most once per relayUndoResendInterval.  The subscriptions all name
+// the same actor, so one Undo covers them; each records when it was sent, which is what throttles
+// the next one.  Two servers receiving the same delivery at once may each send one, which is harmless.
+func (service *RelaySubscription) resendLostUndo(session data.Session, subscriptions []model.RelaySubscription) error {
+
+	const location = "service.RelaySubscription.resendLostUndo"
+
+	now := time.Now().Unix()
+	sent := false
+
+	for index := range subscriptions {
+
+		subscription := &subscriptions[index]
+
+		if subscription.IsWanted() || (subscription.RelayActorID == "") || (subscription.FollowActivityID == "") {
+			continue
+		}
+
+		if now-subscription.LastSentDate < relayUndoResendInterval {
+			continue
+		}
+
+		if !sent {
+			log.Debug().Str("relay", subscription.RelayActorID).Msg("Re-sending a lost Undo to a relay that still delivers")
+			service.sendUndo(session, subscription)
+			sent = true
+		}
+
+		subscription.LastSentDate = now
+
+		if err := service.Save(session, subscription, "Re-sent Undo"); err != nil {
+			return derp.Wrap(err, location, "Saving subscription", subscription.RelaySubscriptionID)
+		}
+	}
+
+	return nil
+}
+
 /******************************************
  * Sweep
  ******************************************/
@@ -460,7 +530,9 @@ func (service *RelaySubscription) ReceiveAnnounce(session data.Session, announce
 // Sweep reconciles every relay subscription with its demand, and is safe to run on any server, any
 // number of times.  It re-sends Follows still waiting for an Accept (buzzrelay sends its Accept once,
 // with no retry), Undoes subscriptions nobody wants or that belong to a relay this domain no longer
-// uses, and queues a sync for every followed tag that has no subscription waiting or accepted.
+// uses, and queues a sync for every followed tag that has no subscription waiting or accepted.  A
+// Follow whose re-send window has run out without an Accept counts as no subscription, so its sync
+// starts a fresh Follow cycle rather than leaving the tag dead until a new follower arrives.
 func (service *RelaySubscription) Sweep(session data.Session) error {
 
 	const location = "service.RelaySubscription.Sweep"
@@ -506,17 +578,21 @@ func (service *RelaySubscription) Sweep(session data.Session) error {
 			continue
 		}
 
-		covered[subscription.Kind+":"+subscription.Value] = true
+		// A Follow still waiting for its Accept goes again, within its window.  Past the window, the
+		// tag is left uncovered, and the sync queued below starts a fresh Follow cycle (it fetches the
+		// relay actor, which this sweep does not).
+		if (subscription.StateID == model.RelaySubscriptionStatePending) && (now-subscription.LastSentDate >= relayResendInterval) {
 
-		// A Follow still waiting for its Accept goes again, within its window
-		if (subscription.StateID == model.RelaySubscriptionStatePending) &&
-			(now-subscription.LastSentDate >= relayResendInterval) &&
-			(now-subscription.FirstSentDate < relayResendWindow) {
+			if now-subscription.FirstSentDate >= relayResendWindow {
+				continue
+			}
 
 			if err := service.sendFollow(session, subscription, now, "Re-sent Follow"); err != nil {
 				return derp.Wrap(err, location, "Re-sending Follow", subscription.RelaySubscriptionID)
 			}
 		}
+
+		covered[subscription.Kind+":"+subscription.Value] = true
 	}
 
 	// Every followed tag needs a subscription; one that has none gets its own sync task, which
