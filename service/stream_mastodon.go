@@ -47,8 +47,21 @@ func (service *Stream) QueryByUser(session data.Session, authorization model.Aut
 // (Unix seconds) of the newest one -- the same set QueryByUser lists, for an account's
 // statuses_count and last_status_at.
 func (service *Stream) SummarizeByUser(session data.Session, authorization model.Authorization, ownerID primitive.ObjectID) (int64, int64, error) {
+	return service.summarizeByUser(session, authorization, ownerID, exp.All())
+}
 
-	criteria := exp.And(
+// SummarizeHashtagByUser is SummarizeByUser limited to the posts tagged with any of the given tag
+// names (alternate spellings of one tag), for a featured hashtag's statuses_count and last_status_at.
+func (service *Stream) SummarizeHashtagByUser(session data.Session, authorization model.Authorization, ownerID primitive.ObjectID, names []string) (int64, int64, error) {
+	return service.summarizeByUser(session, authorization, ownerID, exp.In("tags.name", names))
+}
+
+// summarizeByUser counts the posts that SummarizeByUser counts and that also match the criteria,
+// and returns the publish date of the newest one
+func (service *Stream) summarizeByUser(session data.Session, authorization model.Authorization, ownerID primitive.ObjectID, criteria exp.Expression) (int64, int64, error) {
+
+	criteria = exp.And(
+		criteria,
 		userPostsCriteria(ownerID),
 		service.visibilityCriteria(authorization, ownerID),
 	)

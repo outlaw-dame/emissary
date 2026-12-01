@@ -45,6 +45,10 @@ func PreProcessor(task *queue.Task) error {
 	case "SendWebPushNotification":
 		task.Priority = 16
 
+	// A post the User just saved: one fetch, usually from the cache, so the Saved list can show it
+	case "SnapshotBookmark":
+		task.Priority = 16
+
 	// A Like, Dislike, or Announce that a User's inbox accepted: one fetch of the reacted-to post,
 	// then its response count and the newsfeed.  The inbox answered the sender without waiting for it.
 	case "ProcessInboxReaction":

@@ -22,6 +22,7 @@ type Factory interface {
 	Model(string) (service.ModelService, error)
 	ActivityStream() *service.ActivityStream
 	Annotation() *service.Annotation
+	Bookmark() *service.Bookmark
 	Attachment() *service.Attachment
 	Circle() *service.Circle
 	Connection() *service.Connection

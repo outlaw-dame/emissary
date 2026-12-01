@@ -145,6 +145,9 @@ func New(stepInfo mapof.Any, funcMap template.FuncMap) (Step, error) {
 	case "mark-folder-read":
 		return NewMarkFolderRead(stepInfo)
 
+	case "set-bookmark":
+		return NewSetBookmark(stepInfo, funcMap)
+
 	case "mark-notifications-read":
 		return NewMarkNotificationsRead(stepInfo)
 

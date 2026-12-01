@@ -96,6 +96,26 @@
 			]
 		}
 
+		// Save a post for later (?url=, ?value=true) or remove it (?value=false), then redraw its button.
+		// A bookmark is private to the User and never federates; the step changes nothing on GET.
+		bookmark: {
+			roles: ["self"]
+			steps: [
+				{do:"set-header", name:"Cache-Control", value:"no-store"}
+				{do:"set-bookmark"}
+				{do:"view-html", file:"bookmark-button", method:"both"}
+			]
+		}
+
+		// The save-for-later button for one post (?url=), lazy-loaded beside a post's other actions
+		bookmark-button: {
+			roles: ["self"]
+			steps: [
+				{do:"set-header", name:"Cache-Control", value:"no-store"}
+				{do:"view-html"}
+			]
+		}
+
 		annotation-button: {
 			roles: ["self"]
 			steps: [
