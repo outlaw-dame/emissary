@@ -180,8 +180,6 @@ func WithStream(serverFactory ServerFactory, args mapof.Any, handler func(*servi
 // WithUser wraps a consumer function, using the "userId" argument to load a User object from the database.
 func WithUser(serverFactory ServerFactory, args mapof.Any, handler func(*service.Factory, data.Session, *model.User, mapof.Any) queue.Result) queue.Result {
 
-	const location = "consumer.WithUser"
-
 	return WithSession(serverFactory, args, func(factory *service.Factory, session data.Session, args mapof.Any) queue.Result {
 
 		userService := factory.User()
