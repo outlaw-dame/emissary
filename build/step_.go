@@ -105,6 +105,9 @@ func ExecutableStep(stepInfo step.Step) Step {
 	case step.MarkFolderRead:
 		return StepMarkFolderRead(s)
 
+	case step.SetBookmark:
+		return StepSetBookmark(s)
+
 	case step.MarkNotificationsRead:
 		return StepMarkNotificationsRead(s)
 

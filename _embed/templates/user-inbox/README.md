@@ -37,3 +37,8 @@ The `reply` action posts a new stream into the user's own outbox: `set-args` set
 ### The hyperscript bundle
 
 [hyperscript/listitem._hs](hyperscript/listitem._hs) defines `listItem(messageId)`, installed on every list row: when the row scrolls off the top of the viewport it POSTs `message-read` once (guarded by a `data-read` attribute) and triggers `refreshSidebar` — scroll-past-marks-read. The `hyperscript` bundle concatenates the folder's hyperscript files, and index.html loads it as `/.templates/user-inbox/hyperscript`.
+
+## Saved for later
+
+A bookmark is one User's private "save for later" mark on a post, keyed by its URL (`model.Bookmark`, the same records the Mastodon API's bookmarks read). [bookmark-button.html](bookmark-button.html) draws the button for `?url=`: it posts the opposite of its state to the `bookmark` action, whose `set-bookmark` step saves or removes it, and which answers with the button redrawn. The builder reads them through `.IsBookmarked url` and `.Bookmarks` (newest first, 30 a page, `?createDate=LT:n` for the next). The button uses the clock icon, because the bookmark icon already means Notes here.
+
