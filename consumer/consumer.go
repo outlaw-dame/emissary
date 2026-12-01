@@ -84,6 +84,9 @@ func (consumer Consumer) Run(task queue.Task) queue.Result {
 	case "PollFollowing-Index":
 		return WithSession(consumer.serverFactory, args, PollFollowing_Index)
 
+	case "SnapshotBookmark":
+		return WithUser(consumer.serverFactory, args, SnapshotBookmark)
+
 	case "ProcessInboxReaction":
 		return WithUser(consumer.serverFactory, args, ProcessInboxReaction)
 
