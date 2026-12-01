@@ -85,7 +85,7 @@ func (consumer Consumer) Run(task queue.Task) queue.Result {
 		return WithSession(consumer.serverFactory, args, PollFollowing_Index)
 
 	case "RefreshRemoteProfile":
-		return WithSession(consumer.serverFactory, args, RefreshRemoteProfile)
+		return WithFactory(consumer.serverFactory, args, RefreshRemoteProfile)
 
 	case "ProcessInboxReaction":
 		return WithUser(consumer.serverFactory, args, ProcessInboxReaction)

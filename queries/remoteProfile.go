@@ -6,6 +6,7 @@ import (
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/benpate/data"
 	"github.com/benpate/derp"
+	"github.com/benpate/hannibal/vocab"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
@@ -13,10 +14,21 @@ import (
 )
 
 // UpsertRemoteProfile writes what an actor says about itself onto its RemoteProfile in one atomic write,
-// creating it if needed, and adds the source that listed it.  Each source writes only its own
-// `sources.{name}` key, so two servers refreshing the same actor for different sources never lose either.
-// A duplicate-key error means another server created it at the same moment; the write is retried once as
-// an update, which then matches.
+// creating it if needed, and adds the source that listed it.
+//
+// Three rules make it safe with several servers writing at once:
+//
+//   - Each source writes only its own `sources.{key}` entry, so two servers refreshing the same actor for
+//     different sources never lose either.  The key is model.RemoteProfileSourceKey, because a source name
+//     can hold a "." or a "$", which MongoDB would read as a path or an operator.
+//   - A fetch never overwrites a newer one: the write matches only a record whose fetchedDate is not later
+//     than this fetch's.
+//   - The unique actorId index arbitrates creation.  A duplicate-key error means the record exists but did
+//     not match: either another server created it at the same moment, or it holds a newer fetch.  The write
+//     is retried once as an update, which applies in the first case and matches nothing in the second; a
+//     stale fetch then records only its source.
+//
+// It runs outside a transaction, so a duplicate-key error aborts nothing.
 func UpsertRemoteProfile(ctx context.Context, collection data.Collection, profile *model.RemoteProfile, source *model.RemoteProfileSource, nowMillis int64) error {
 
 	const location = "queries.UpsertRemoteProfile"
@@ -33,27 +45,33 @@ func UpsertRemoteProfile(ctx context.Context, collection data.Collection, profil
 		"iconUrl":       profile.IconURL,
 		"actorType":     profile.ActorType,
 		"accountType":   profile.AccountType,
-		"discoverable":  profile.Discoverable,
-		"indexable":     profile.Indexable,
 		"isBot":         profile.IsBot,
 		"isLocked":      profile.IsLocked,
 		"isSuspended":   profile.IsSuspended,
 		"isMemorial":    profile.IsMemorial,
 		"movedTo":       profile.MovedTo,
-		"optOutMarkers": profile.OptOutMarkers,
+		"optOutMarkers": nonNil(profile.OptOutMarkers),
 		"isOptedOut":    profile.IsOptedOut,
-		"featuredTags":  profile.FeaturedTags,
-		"pinnedIds":     profile.PinnedIDs,
+		"isUnavailable": false,
+		"featuredTags":  nonNil(profile.FeaturedTags),
+		"pinnedIds":     nonNil(profile.PinnedIDs),
 		"fetchedDate":   profile.FetchedDate,
 		"updateDate":    nowMillis,
 	}
 
+	// A consent flag the actor does not publish is removed, never stored as FALSE
+	unset := bson.M{"unavailableCode": ""}
+
+	setOptionalBool(set, unset, vocab.PropertyTootDiscoverable, profile.Discoverable)
+	setOptionalBool(set, unset, vocab.PropertyTootIndexable, profile.Indexable)
+
 	if source != nil {
-		set["sources."+source.Name] = source
+		set[sourcePath(source)] = source
 	}
 
 	update := bson.M{
-		"$set": set,
+		"$set":   set,
+		"$unset": unset,
 		"$setOnInsert": bson.M{
 			"_id":        primitive.NewObjectID(),
 			"actorId":    profile.ActorID,
@@ -62,12 +80,27 @@ func UpsertRemoteProfile(ctx context.Context, collection data.Collection, profil
 		},
 	}
 
-	filter := bson.M{"actorId": profile.ActorID, "deleteDate": 0}
+	// RULE: never overwrite a newer fetch
+	filter := bson.M{
+		"actorId":     profile.ActorID,
+		"deleteDate":  0,
+		"fetchedDate": bson.M{"$lte": profile.FetchedDate},
+	}
 
 	_, err := mongoCollection.UpdateOne(ctx, filter, update, options.Update().SetUpsert(true))
 
 	if mongo.IsDuplicateKeyError(err) {
-		_, err = mongoCollection.UpdateOne(ctx, filter, update)
+
+		var result *mongo.UpdateResult
+		result, err = mongoCollection.UpdateOne(ctx, filter, update)
+
+		// A newer fetch is stored.  Keep it, and record only that this source listed the account.
+		if (err == nil) && (result.MatchedCount == 0) && (source != nil) {
+			_, err = mongoCollection.UpdateOne(ctx,
+				bson.M{"actorId": profile.ActorID, "deleteDate": 0},
+				bson.M{"$set": bson.M{sourcePath(source): source}},
+			)
+		}
 	}
 
 	if err != nil {
@@ -75,4 +108,68 @@ func UpsertRemoteProfile(ctx context.Context, collection data.Collection, profil
 	}
 
 	return nil
+}
+
+// MarkRemoteProfileUnavailable records that an actor's server refused to serve it, on a profile that is
+// already stored and holds no newer fetch.  It clears everything that shows or describes the account, as
+// model.RemoteProfile.Redact does, and creates nothing: an account never stored has nothing to withdraw.
+func MarkRemoteProfileUnavailable(ctx context.Context, collection data.Collection, actorID string, statusCode int, fetchedDate int64, nowMillis int64) error {
+
+	const location = "queries.MarkRemoteProfileUnavailable"
+
+	mongoCollection := mongoCollection(collection)
+
+	if mongoCollection == nil {
+		return derp.Internal(location, "Collection is not a MongoDB collection")
+	}
+
+	filter := bson.M{
+		"actorId":     actorID,
+		"deleteDate":  0,
+		"fetchedDate": bson.M{"$lte": fetchedDate},
+	}
+
+	update := bson.M{"$set": bson.M{
+		"isUnavailable":   true,
+		"unavailableCode": statusCode,
+		"handle":          "",
+		"name":            "",
+		"iconUrl":         "",
+		"featuredTags":    []string{},
+		"pinnedIds":       []string{},
+		"fetchedDate":     fetchedDate,
+		"updateDate":      nowMillis,
+	}}
+
+	if _, err := mongoCollection.UpdateOne(ctx, filter, update); err != nil {
+		return derp.Wrap(err, location, "Marking RemoteProfile unavailable", actorID)
+	}
+
+	return nil
+}
+
+// sourcePath returns the field path of one source's entry
+func sourcePath(source *model.RemoteProfileSource) string {
+	return "sources." + model.RemoteProfileSourceKey(source.Name)
+}
+
+// setOptionalBool sets a tri-state flag, or unsets it when it is nil
+func setOptionalBool(set bson.M, unset bson.M, name string, value *bool) {
+
+	if value == nil {
+		unset[name] = ""
+		return
+	}
+
+	set[name] = *value
+}
+
+// nonNil returns an empty slice in place of nil, so the stored value is [] and never null
+func nonNil(value []string) []string {
+
+	if value == nil {
+		return []string{}
+	}
+
+	return value
 }

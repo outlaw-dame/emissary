@@ -22,6 +22,6 @@ func TestRefreshRemoteProfile_Priority(t *testing.T) {
 
 // TestRefreshRemoteProfile_RequiresActor fails permanently, before touching the factory, without an actor
 func TestRefreshRemoteProfile_RequiresActor(t *testing.T) {
-	result := RefreshRemoteProfile(nil, nil, mapof.Any{})
+	result := RefreshRemoteProfile(nil, mapof.Any{})
 	require.Equal(t, queue.Failure(nil).Status, result.Status)
 }
