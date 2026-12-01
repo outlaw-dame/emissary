@@ -175,13 +175,10 @@ func GetTag(serverFactory *server.Factory) func(model.Authorization, txn.GetTag)
 	}
 }
 
-// localHashtagStatuses returns this server's own posts tagged with a hashtag, as the caller may see them.
-// A failure is reported and yields nothing, so the remote results still show.
-func localHashtagStatuses(factory *service.Factory, session data.Session, auth model.Authorization, hashtag string, limit int64, criteria exp.Expression) []object.Status {
+// hashtagSpellings returns the names a hashtag may be stored under: tag names keep whatever spelling
+// was first used, so it tries the likely ones and every spelling the server already knows.
+func hashtagSpellings(factory *service.Factory, session data.Session, hashtag string) []string {
 
-	const location = "handler.mastodon.localHashtagStatuses"
-
-	// Tag names keep whatever spelling was first used, so try the likely ones
 	names := []string{hashtag, strings.ToLower(hashtag)}
 
 	if known, err := factory.SearchTag().QueryByValue(session, []string{model.ToToken(hashtag)}); err == nil {
@@ -189,6 +186,17 @@ func localHashtagStatuses(factory *service.Factory, session data.Session, auth m
 			names = append(names, tag.Name)
 		}
 	}
+
+	return names
+}
+
+// localHashtagStatuses returns this server's own posts tagged with a hashtag, as the caller may see them.
+// A failure is reported and yields nothing, so the remote results still show.
+func localHashtagStatuses(factory *service.Factory, session data.Session, auth model.Authorization, hashtag string, limit int64, criteria exp.Expression) []object.Status {
+
+	const location = "handler.mastodon.localHashtagStatuses"
+
+	names := hashtagSpellings(factory, session, hashtag)
 
 	streams, err := factory.Stream().QueryByHashtag(session, auth, names, criteria, option.MaxRows(limit))
 
