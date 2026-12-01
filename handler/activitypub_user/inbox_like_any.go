@@ -74,6 +74,13 @@ func inbox_LikeOrAnnounce(context Context, activity streams.Document) error {
 		return derp.Wrap(err, location, "Saving activity", activity.ID())
 	}
 
+	// RULE: A reaction must name its object.  One embedded without an id cannot be fetched or recorded,
+	// so it is dropped here rather than queued as a task that would fail on every delivery.
+	if activity.Object().ID() == "" {
+		log.Debug().Str("location", location).Str("activity", activity.ID()).Msg("Dropping reaction whose object has no id")
+		return nil
+	}
+
 	// RULE: The reacted-to document is fetched by a post-commit task, never during this request.  The
 	// fetch reaches another server, and a sender such as a relay hangs up after a few seconds: a slow
 	// fetch used to roll this transaction back and lose the delivery, and every failure made the relay
