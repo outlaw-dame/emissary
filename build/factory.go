@@ -61,6 +61,7 @@ type Factory interface {
 	StreamDraft() *service.StreamDraft
 	StreamSource() *service.StreamSource
 	TagFollow() *service.TagFollow
+	Recommendation() *service.Recommendation
 	Privilege() *service.Privilege
 	Template() *service.Template
 	Theme() *service.Theme
