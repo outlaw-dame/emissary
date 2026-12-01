@@ -167,3 +167,44 @@ func TestRemoteProfile_AddSource(t *testing.T) {
 	require.Len(t, profile.Sources, 2)
 	require.Equal(t, 3, profile.Sources["fedidb"].Rank)
 }
+
+// TestRemoteProfile_CanFeature reads Mastodon 4.6's Collections consent (interactionPolicy.canFeature): only an
+// account that lets the public feature it without asking may be recommended, and an actor without the
+// policy is judged as before
+func TestRemoteProfile_CanFeature(t *testing.T) {
+
+	read := func(policy any) RemoteProfile {
+		actor := eligibleActor()
+		if policy != nil {
+			actor["interactionPolicy"] = mapof.Any{"canFeature": policy}
+		}
+		profile := NewRemoteProfile()
+		profile.ApplyActor(streams.NewDocument(actor))
+		return profile
+	}
+
+	// Not published: nil, and the account is judged by its other flags
+	profile := read(nil)
+	require.Nil(t, profile.CanFeature)
+	require.True(t, profile.IsRecommendable())
+
+	// The public, in each spelling Mastodon and other software use
+	for _, public := range []any{vocab.NamespaceActivityStreamsPublic, vocab.NamespaceASPublic, "Public", []any{vocab.NamespaceActivityStreamsPublic}} {
+		profile = read(mapof.Any{"automaticApproval": public})
+		require.Equal(t, true, *profile.CanFeature, public)
+		require.True(t, profile.IsRecommendable(), public)
+	}
+
+	refusals := map[string]any{
+		"followers only (a locked account)": mapof.Any{"automaticApproval": []any{"https://remote.example/users/writer/followers"}},
+		"itself only (not discoverable)":    mapof.Any{"automaticApproval": []any{"https://remote.example/users/writer"}},
+		"the public may only ask":           mapof.Any{"manualApproval": []any{vocab.NamespaceActivityStreamsPublic}},
+	}
+
+	for name, policy := range refusals {
+		profile = read(policy)
+		require.NotNil(t, profile.CanFeature, name)
+		require.False(t, *profile.CanFeature, name)
+		require.False(t, profile.IsRecommendable(), name)
+	}
+}

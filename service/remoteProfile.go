@@ -19,7 +19,9 @@ import (
 // RemoteProfile keeps what Qwerty knows about accounts on other servers that it might recommend
 type RemoteProfile struct {
 	activityService *ActivityStream
+	domainService   *Domain
 	hostname        string
+	userAgent       string
 	queue           *queue.Queue
 }
 
@@ -31,7 +33,9 @@ func NewRemoteProfile() RemoteProfile {
 // Refresh updates any stateful data that is cached inside this service.
 func (service *RemoteProfile) Refresh(factory *Factory) {
 	service.activityService = factory.ActivityStream()
+	service.domainService = factory.Domain()
 	service.hostname = factory.Hostname()
+	service.userAgent = factory.Hostname() + " /Emissary@v" + factory.Version() + " (https://emissary.social)"
 	service.queue = factory.Queue()
 }
 
@@ -301,6 +305,7 @@ func (service *RemoteProfile) QueryRecommendableByTags(session data.Session, tag
 func recommendableCriteria() exp.Expression {
 	return exp.NotEqual("discoverable", false).
 		AndNotEqual("indexable", false).
+		AndNotEqual("canFeature", false).
 		AndEqual("isBot", false).
 		AndEqual("isSuspended", false).
 		AndEqual("isMemorial", false).

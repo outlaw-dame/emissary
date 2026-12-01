@@ -16,7 +16,7 @@ import (
 // actor in each Domain database, read from the actor's own document, never from a directory's copy of it,
 // so a directory can only suggest an account and never vouch for it.
 //
-// Discoverable and Indexable are tri-state: nil when the actor's software publishes no such flag, and then
+// Discoverable, Indexable, and CanFeature are tri-state: nil when the actor's software publishes no such flag, and then
 // the account is judged by its opt-out markers alone; TRUE or FALSE when it does, and FALSE always refuses.
 type RemoteProfile struct {
 	RemoteProfileID primitive.ObjectID             `bson:"_id"`
@@ -28,6 +28,7 @@ type RemoteProfile struct {
 	AccountType     string                         `bson:"accountType,omitempty"`     // The accountType it declares, when it is another Emissary
 	Discoverable    *bool                          `bson:"discoverable,omitempty"`    // toot:discoverable: consent to be featured and recommended; nil when not published
 	Indexable       *bool                          `bson:"indexable,omitempty"`       // toot:indexable: consent to have its posts searched; nil when not published
+	CanFeature      *bool                          `bson:"canFeature,omitempty"`      // interactionPolicy.canFeature: anyone may feature it in a Collection without asking; nil when not published
 	IsBot           bool                           `bson:"isBot"`                     // An Application or Service actor
 	IsLocked        bool                           `bson:"isLocked"`                  // manuallyApprovesFollowers
 	IsSuspended     bool                           `bson:"isSuspended"`               // toot:suspended
@@ -73,14 +74,15 @@ func (profile RemoteProfile) ID() string {
 	return profile.RemoteProfileID.Hex()
 }
 
-// IsRecommendable returns TRUE only for an account that has not refused to be found: for each of discoverable
-// and indexable, a published flag must be TRUE (a software that publishes no such flag is not held to it); it
+// IsRecommendable returns TRUE only for an account that has not refused to be found: for each of discoverable,
+// indexable, and canFeature, a published flag must be TRUE (a software that publishes no such flag is not held to it); it
 // carries no opt-out marker; and it is not automated, suspended, a memorial, moved, or unavailable.  Every
 // recommendation passes through this, and recommendableCriteria in the service is the same rule as a query;
 // change both together.  A directory listing alone is never consent.
 func (profile RemoteProfile) IsRecommendable() bool {
 	return !isRefused(profile.Discoverable) &&
 		!isRefused(profile.Indexable) &&
+		!isRefused(profile.CanFeature) &&
 		!profile.IsOptedOut && (len(profile.OptOutMarkers) == 0) &&
 		!profile.IsBot &&
 		!profile.IsSuspended &&
@@ -105,6 +107,31 @@ func optionalBool(document streams.Document, name string) *bool {
 	}
 
 	result := convert.Bool(value)
+	return &result
+}
+
+// canFeaturePublicly reads who may feature an account in a Collection (Mastodon 4.6, FEP-7aa9), from its
+// interactionPolicy.canFeature: nil when the actor publishes no such policy, TRUE when its automaticApproval
+// includes the public, and FALSE otherwise.  Mastodon names its followers there when the account is
+// locked, and only the account itself when it is not discoverable.  An account that only accepts requests
+// (manualApproval) is FALSE too, because recommending it would feature it without asking.
+func canFeaturePublicly(actor streams.Document) *bool {
+
+	policy := actor.Get("interactionPolicy").Get("canFeature")
+
+	if !policy.IsMap() {
+		return nil
+	}
+
+	result := false
+
+	for item := range policy.Get("automaticApproval").Range() {
+		switch item.ID() {
+		case vocab.NamespaceActivityStreamsPublic, vocab.NamespaceASPublic, "Public":
+			result = true
+		}
+	}
+
 	return &result
 }
 
@@ -133,6 +160,7 @@ func (profile *RemoteProfile) ApplyActor(actor streams.Document) {
 
 	profile.Discoverable = optionalBool(actor, vocab.PropertyTootDiscoverable)
 	profile.Indexable = optionalBool(actor, vocab.PropertyTootIndexable)
+	profile.CanFeature = canFeaturePublicly(actor)
 	profile.IsLocked = actor.Get("manuallyApprovesFollowers").Bool()
 	profile.IsSuspended = actor.Get("suspended").Bool()
 	profile.IsMemorial = actor.Get("memorial").Bool()

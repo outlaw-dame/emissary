@@ -50,6 +50,15 @@ func ScheduleDaily(serverFactory ServerFactory) queue.Result {
 
 		// Add "PurgeStagedUploads" tasks to the queue
 		q.NewTask("PurgeStagedUploads", mapof.Any{"hostname": factory.Hostname()})
+
+		// Add one "DiscoverRemoteProfiles" task for each discovery source this Domain reads.  Each is signed
+		// by Domain and source, so a source still running from the day before is not started twice.
+		for _, source := range factory.Domain().Cached().DiscoverySources() {
+			q.NewTask("DiscoverRemoteProfiles",
+				mapof.Any{"hostname": factory.Hostname(), "source": source},
+				queue.WithSignature("DiscoverRemoteProfiles:"+factory.Hostname()+":"+source),
+			)
+		}
 	}
 
 	// Stupendous.

@@ -173,6 +173,12 @@ func TestRemoteProfile_CriteriaMatchIsRecommendable(t *testing.T) {
 		"memorial":               func(a mapof.Any) { a["memorial"] = true },
 		"moved":                  func(a mapof.Any) { a["movedTo"] = "https://elsewhere.social/users/x" },
 		"marker in a summaryMap": func(a mapof.Any) { a["summaryMap"] = mapof.Any{"en": "&#35;NoAI"} },
+		"public may feature": func(a mapof.Any) {
+			a["interactionPolicy"] = mapof.Any{"canFeature": mapof.Any{"automaticApproval": "https://www.w3.org/ns/activitystreams#Public"}}
+		},
+		"followers may feature": func(a mapof.Any) {
+			a["interactionPolicy"] = mapof.Any{"canFeature": mapof.Any{"automaticApproval": []any{"https://remote.social/users/x/followers"}}}
+		},
 	}
 
 	expected := make(map[string]bool)
@@ -191,7 +197,7 @@ func TestRemoteProfile_CriteriaMatchIsRecommendable(t *testing.T) {
 		}
 	}
 
-	require.Len(t, expected, 4, "both true, both absent, and each one absent")
+	require.Len(t, expected, 5, "both true, both absent, each one absent, and the public allowed to feature")
 
 	found, err := service.QueryRecommendableByTags(session, []string{"poetry"}, 100)
 	require.NoError(t, err)
@@ -260,11 +266,13 @@ func TestRemoteProfile_FlagsSurviveTheNormalizer(t *testing.T) {
 		"indexable":         true,
 		"accountType":       "WRITER",
 		"featuredTags":      tagsURL,
+		"interactionPolicy": map[string]any{"canFeature": map[string]any{"automaticApproval": []any{"https://www.w3.org/ns/activitystreams#Public"}}},
 	}
 
 	profile, err := service.RefreshFromActor(session, normalize(raw), nil)
 	require.NoError(t, err)
 	require.True(t, profile.IsRecommendable())
+	require.Equal(t, true, *profile.CanFeature, "interactionPolicy.canFeature survives the normalizer")
 	require.Equal(t, []string{"books"}, profile.FeaturedTags, "featuredTags survives the normalizer")
 	require.Equal(t, "WRITER", profile.AccountType)
 	require.Equal(t, true, *profile.Indexable)
@@ -275,6 +283,9 @@ func TestRemoteProfile_FlagsSurviveTheNormalizer(t *testing.T) {
 		"indexable false":    func(a map[string]any) { a["indexable"] = false },
 		"suspended":          func(a map[string]any) { a["suspended"] = true },
 		"memorial":           func(a map[string]any) { a["memorial"] = true },
+		"followers may feature": func(a map[string]any) {
+			a["interactionPolicy"] = map[string]any{"canFeature": map[string]any{"automaticApproval": []any{actorID + "/followers"}}}
+		},
 		"marker in summaryMap": func(a map[string]any) {
 			a["summaryMap"] = map[string]any{"en": "Poems. #NoBot"}
 		},
