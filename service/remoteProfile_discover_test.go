@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/benpate/derp"
@@ -31,6 +32,19 @@ func (fetcher *fakeFetcher) GetJSON(rawURL string, _ int64, result any) error {
 	}
 
 	return json.Unmarshal([]byte(answer), result)
+}
+
+func (fetcher *fakeFetcher) GetText(rawURL string, _ int64) (string, error) {
+
+	fetcher.requested = append(fetcher.requested, rawURL)
+
+	answer, exists := fetcher.answers[rawURL]
+
+	if !exists {
+		return "", derp.NotFound("fakeFetcher", "No answer", rawURL)
+	}
+
+	return answer, nil
 }
 
 func refs(candidates []discoveryCandidate) []string {
@@ -355,4 +369,40 @@ func TestDiscoveryHTTP_RunDeadline(t *testing.T) {
 
 	require.Error(t, client.GetJSON("https://example.com/data.json", discoveryMaxResponse, &result))
 	require.Empty(t, client.robots, "robots.txt was not asked for either")
+}
+
+// TestDiscover_Inkwell reads writers from inkwell.social's sitemap: a one-part path that also begins entry
+// paths, with at least two entries, the newest changed within the activity window
+func TestDiscover_Inkwell(t *testing.T) {
+
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	date := func(age time.Duration) string { return now.Add(-age).Format(time.RFC3339) }
+	day := 24 * time.Hour
+
+	location := func(path string, age time.Duration) string {
+		return "<url><loc>https://inkwell.social" + path + "</loc><lastmod>" + date(age) + "</lastmod></url>"
+	}
+
+	sitemap := `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">` +
+		location("", 0) + location("/explore", 0) + location("/switch", 0) + location("/switch/medium", 1*day) + location("/switch/substack", 2*day) +
+		location("/older", 30*day) + location("/older/a", 20*day) + location("/older/b", 30*day) +
+		location("/newer", 3*day) + location("/newer/a", 1*day) + location("/newer/b", 9*day) +
+		location("/single", 1*day) + location("/single/a", 1*day) +
+		location("/quiet", 1*day) + location("/quiet/a", 50*day) + location("/quiet/b", 60*day) +
+		location("/future", 1*day) + location("/future/a", -30*day) + location("/future/b", 60*day) +
+		location("/orphan/a", 1*day) + location("/orphan/b", 2*day) +
+		location("/tag/poetry", 0) +
+		`<url><loc>https://elsewhere.example/stray</loc></url><url><loc>https://elsewhere.example/stray/a</loc></url><url><loc>https://elsewhere.example/stray/b</loc></url>` +
+		`</urlset>`
+
+	fetcher := &fakeFetcher{answers: map[string]string{discoveryInkwellSitemap: sitemap}}
+
+	result := discoverInkwell(fetcher, now)
+
+	require.Equal(t, []string{"@newer@inkwell.social", "@older@inkwell.social"}, refs(result))
+	require.Equal(t, []int{1, 2}, []int{result[0].Rank, result[1].Rank})
+
+	// Not XML, or not there: nothing
+	require.Empty(t, discoverInkwell(&fakeFetcher{answers: map[string]string{discoveryInkwellSitemap: "{}"}}, now))
+	require.Empty(t, discoverInkwell(&fakeFetcher{}, now))
 }

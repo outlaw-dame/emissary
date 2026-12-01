@@ -33,6 +33,7 @@ const (
 	DiscoverySourceWriteFreely = "writefreely" // Public blogs in the Reader of the WriteFreely instances writefreely.org lists
 	DiscoverySourceCastopod    = "castopod"    // The Castopod podcast index
 	DiscoverySourceMicroblog   = "microblog"   // Micro.blog's Discover feed
+	DiscoverySourceInkwell     = "inkwell"     // inkwell.social's sitemap of writers
 )
 
 // DiscoverySourceNames returns every discovery source, in the order they are scheduled
@@ -45,6 +46,7 @@ func DiscoverySourceNames() []string {
 		DiscoverySourceWriteFreely,
 		DiscoverySourceCastopod,
 		DiscoverySourceMicroblog,
+		DiscoverySourceInkwell,
 	}
 }
 

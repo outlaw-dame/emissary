@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"net"
 	"net/http"
 	"net/url"
@@ -43,9 +44,12 @@ import (
 //   - microblog:   micro.blog/posts/discover (Micro.blog's documented JSON Feed); only blogs that turned on
 //     ActivityPub answer WebFinger, so the others fail to load and are skipped
 //
-// Ghost, Plume, Funkwhale, and Inkwell publish no directory that may be read: Ghost's Explore is behind a
-// bot challenge and robots.txt, Inkwell's robots.txt forbids its API, Funkwhale requires sign-in by default,
-// and Plume has none.  Their accounts reach Qwerty through FediDB and through the accounts people follow.
+//   - inkwell:     inkwell.social's sitemap, which lists every writer with a public entry except those
+//     Inkwell itself holds back as spam or has suspended (apps/api SitemapController).  Its robots.txt
+//     disallows /api/ for every crawler, so /api/explore/writers is never read.
+//
+// Ghost, Plume, and Funkwhale publish no directory that may be read: Ghost's Explore is behind a bot
+// challenge and robots.txt, Funkwhale requires sign-in by default, and Plume has none.  Their accounts reach Qwerty through FediDB and through the accounts people follow.
 //
 // Every request names this server in its User-Agent, honors the host's robots.txt, and reads a bounded
 // answer; a host that refuses, fails, or answers something else contributes nothing.
@@ -85,6 +89,10 @@ const (
 	discoveryWriteFreelyIndex   = "https://writefreely.org/instances.json"
 	discoveryCastopodIndexURL   = "https://index.castopod.org/podcastindex.json"
 	discoveryMicroblogDiscovery = "https://micro.blog/posts/discover"
+	discoveryInkwellSitemap     = "https://inkwell.social/sitemap.xml"
+	discoveryInkwellHost        = "inkwell.social"
+	discoveryInkwellWriters     = 100
+	discoveryMaxSitemapResponse = 8 << 20
 )
 
 // discoveryCandidate is one account a source suggests: an actor URL or a WebFinger @user@host handle
@@ -97,6 +105,7 @@ type discoveryCandidate struct {
 // canned answers.
 type discoveryFetcher interface {
 	GetJSON(rawURL string, maxSize int64, result any) error
+	GetText(rawURL string, maxSize int64) (string, error)
 }
 
 // Discover runs one discovery source for this Domain and queues every account it suggests.  It returns how
@@ -174,6 +183,9 @@ func discoverSource(fetcher discoveryFetcher, sourceName string, directoryHosts 
 
 	case model.DiscoverySourceMicroblog:
 		add(sourceName, DiscoveryReasonBlogger, discoverMicroblog(fetcher))
+
+	case model.DiscoverySourceInkwell:
+		add(sourceName, DiscoveryReasonWriter, discoverInkwell(fetcher, time.Now()))
 	}
 
 	return result
@@ -933,6 +945,113 @@ func discoverMicroblog(fetcher discoveryFetcher) []discoveryCandidate {
 		// Micro.blog still lists some blogs at http addresses; the handle is looked up over https regardless
 		if actorRef := handle(author.Microblog.Username, httpsHostname(author.URL, true)); actorRef != "" {
 			result = append(result, discoveryCandidate{ActorRef: actorRef})
+		}
+	}
+
+	return result
+}
+
+/******************************************
+ * Inkwell
+ ******************************************/
+
+type sitemapURLSet struct {
+	URLs []struct {
+		Location     string `xml:"loc"`
+		LastModified string `xml:"lastmod"`
+	} `xml:"url"`
+}
+
+// inkwellReservedPaths are Inkwell's own pages that its sitemap lists beside the writers (apps/web sitemap.ts)
+var inkwellReservedPaths = []string{
+	"explore", "gazette", "for-writers", "switch", "about", "guide", "help", "circles", "transparency",
+	"open-source", "ai", "roadmap", "polls", "developers", "guidelines", "terms", "privacy", "brand",
+	"category", "tag", "settings", "admin", "api", "login", "get-started",
+}
+
+// discoverInkwell reads inkwell.social's sitemap.  A writer is listed as /{username}, and each public entry
+// as /{username}/{slug} with the date it last changed, so a writer is a one-part path that also begins an
+// entry's path.  It keeps writers with at least two entries, the newest changed within
+// RemoteProfileActiveWindow, most recent first: a coarse first cut, because the outbox decides activity.
+// Every Inkwell member federates as @username@inkwell.social, custom domain or not (FEDERATION.md).
+func discoverInkwell(fetcher discoveryFetcher, now time.Time) []discoveryCandidate {
+
+	body, err := fetcher.GetText(discoveryInkwellSitemap, discoveryMaxSitemapResponse)
+
+	if err != nil {
+		return nil
+	}
+
+	urlSet := sitemapURLSet{}
+
+	if err := xml.Unmarshal([]byte(body), &urlSet); err != nil {
+		return nil
+	}
+
+	type writer struct {
+		username string
+		entries  int
+		latest   time.Time
+	}
+
+	profiles := make(map[string]bool)
+	writers := make(map[string]*writer)
+
+	for _, item := range urlSet.URLs {
+
+		parsed, err := url.Parse(strings.TrimSpace(item.Location))
+
+		if (err != nil) || (parsed.Scheme != "https") || !strings.EqualFold(parsed.Hostname(), discoveryInkwellHost) {
+			continue
+		}
+
+		parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+
+		if !isDiscoveryUsername(parts[0]) || slices.Contains(inkwellReservedPaths, strings.ToLower(parts[0])) {
+			continue
+		}
+
+		username := parts[0]
+
+		switch len(parts) {
+
+		case 1:
+			profiles[username] = true
+
+		case 2:
+			entry := writers[username]
+
+			if entry == nil {
+				entry = &writer{username: username}
+				writers[username] = entry
+			}
+
+			entry.entries++
+
+			if modified, err := time.Parse(time.RFC3339, strings.TrimSpace(item.LastModified)); err == nil && modified.After(entry.latest) && !modified.After(now.Add(remoteProfileMaxSkew)) {
+				entry.latest = modified
+			}
+		}
+	}
+
+	oldest := now.Add(-model.RemoteProfileActiveWindow)
+	active := make([]*writer, 0, len(writers))
+
+	for username, entry := range writers {
+		if profiles[username] && (entry.entries >= model.RemoteProfileMinPosts) && entry.latest.After(oldest) {
+			active = append(active, entry)
+		}
+	}
+
+	slices.SortFunc(active, func(a, b *writer) int {
+		return cmp.Or(b.latest.Compare(a.latest), strings.Compare(a.username, b.username))
+	})
+
+	result := make([]discoveryCandidate, 0, min(len(active), discoveryInkwellWriters))
+
+	for _, entry := range active[:min(len(active), discoveryInkwellWriters)] {
+		if actorRef := handle(entry.username, discoveryInkwellHost); actorRef != "" {
+			result = append(result, discoveryCandidate{ActorRef: actorRef, Rank: len(result) + 1})
 		}
 	}
 
