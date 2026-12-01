@@ -100,6 +100,12 @@ func (service *RemoteProfile) RefreshFromActor(session data.Session, actor strea
 		profile.AddOptOutMarkers(model.OptOutMarker(name))
 	}
 
+	// RULE: Activity is read only from an account that consents, because reading it costs up to three more
+	// requests to the actor's server.  An account whose outbox cannot be read is not active.
+	if profile.HasConsent() {
+		profile.ActiveUntil = readActiveUntil(actor, time.Now())
+	}
+
 	// RULE: Signals are read and kept only for an account that may be recommended.  Anything else is saved
 	// with its decisions alone (see Redact), so nothing that shows or describes it is stored.
 	if profile.IsRecommendable() {
@@ -128,6 +134,88 @@ func (service *RemoteProfile) MarkUnavailable(session data.Session, actorID stri
 	}
 
 	return nil
+}
+
+// remoteProfileOutboxPages bounds how many pages of an outbox are read for activity; Mastodon writes twenty
+// activities to a page
+const remoteProfileOutboxPages = 3
+
+// remoteProfileMaxSkew is how far ahead of this server's clock an activity may be dated and still count
+const remoteProfileMaxSkew = 5 * time.Minute
+
+// readActiveUntil reads the newest pages of an actor's outbox and returns model.RemoteProfileActiveUntil for
+// its public posts (Create) and boosts (Announce) published within RemoteProfileActiveWindow before `now`.
+// It stops once both counts are met or the activities are older than the window.  Pages are read only from
+// the actor's own host, and an activity is read only when it is embedded, so no item costs a request.  An
+// activity dated in the future (past a little clock skew) is ignored, so it cannot keep an account active.
+func readActiveUntil(actor streams.Document, now time.Time) int64 {
+
+	oldest := now.Add(-model.RemoteProfileActiveWindow).Unix()
+	newest := now.Add(remoteProfileMaxSkew).Unix()
+
+	posts := make([]int64, 0, model.RemoteProfileMinPosts)
+	boosts := make([]int64, 0, model.RemoteProfileMinBoosts)
+
+	outbox, ok := loadSameHost(actor, actor.Get("outbox"))
+
+	if !ok {
+		return 0
+	}
+
+	// The collection's items, or else its first page
+	page := outbox
+
+	if items := outbox.Items(); items.IsNil() || (items.Len() == 0) {
+		if page, ok = loadSameHost(actor, outbox.First()); !ok {
+			return 0
+		}
+	}
+
+	for pageNumber := range remoteProfileOutboxPages {
+
+		reachedOlder := false
+
+		for item := range page.Items().Range() {
+
+			// RULE: Only an embedded activity is read; any getter on a bare URL would load it
+			if !item.IsMap() {
+				continue
+			}
+
+			published := item.Published().Unix()
+
+			if item.Published().IsZero() || (published > newest) {
+				continue
+			}
+
+			if published < oldest {
+				reachedOlder = true
+				continue
+			}
+
+			switch item.Type() {
+			case "Create":
+				posts = append(posts, published)
+			case "Announce":
+				boosts = append(boosts, published)
+			}
+		}
+
+		if (len(posts) >= model.RemoteProfileMinPosts) || (len(boosts) >= model.RemoteProfileMinBoosts) || reachedOlder {
+			break
+		}
+
+		// The last page allowed is never followed by a fetch of the next
+		if pageNumber == remoteProfileOutboxPages-1 {
+			break
+		}
+
+		if page, ok = loadSameHost(actor, page.Next()); !ok {
+			break
+		}
+	}
+
+	return model.RemoteProfileActiveUntil(posts, boosts)
 }
 
 // interestTags returns featured hashtag names as interests: normalized, each once, and never an opt-out marker
@@ -290,7 +378,7 @@ func (service *RemoteProfile) QueryRecommendableByTags(session data.Session, tag
 
 	result := make([]model.RemoteProfile, 0)
 
-	criteria := exp.In("featuredTags", tags).And(recommendableCriteria())
+	criteria := exp.In("featuredTags", tags).And(recommendableCriteria(time.Now()))
 
 	if err := service.collection(session).Query(&result, notDeleted(criteria), option.MaxRows(int64(maxRows))); err != nil {
 		return nil, derp.Wrap(err, "service.RemoteProfile.QueryRecommendableByTags", "Querying RemoteProfiles")
@@ -299,10 +387,10 @@ func (service *RemoteProfile) QueryRecommendableByTags(session data.Session, tag
 	return result, nil
 }
 
-// recommendableCriteria is model.RemoteProfile.IsRecommendable as a database filter.  Change both together.
+// recommendableCriteria is model.RemoteProfile.IsRecommendableAt(now) as a database filter.  Change both together.
 // A consent flag the actor did not publish is absent from the record, and {$ne: false} matches an absent
 // field, so only a published FALSE refuses.  Every other field is written on every save.
-func recommendableCriteria() exp.Expression {
+func recommendableCriteria(now time.Time) exp.Expression {
 	return exp.NotEqual("discoverable", false).
 		AndNotEqual("indexable", false).
 		AndNotEqual("canFeature", false).
@@ -311,5 +399,6 @@ func recommendableCriteria() exp.Expression {
 		AndEqual("isMemorial", false).
 		AndEqual("movedTo", "").
 		AndEqual("isOptedOut", false).
-		AndEqual("isUnavailable", false)
+		AndEqual("isUnavailable", false).
+		AndGreaterOrEqual("activeUntil", now.Unix())
 }

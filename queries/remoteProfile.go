@@ -55,6 +55,7 @@ func UpsertRemoteProfile(ctx context.Context, collection data.Collection, profil
 		"isUnavailable": false,
 		"featuredTags":  nonNil(profile.FeaturedTags),
 		"pinnedIds":     nonNil(profile.PinnedIDs),
+		"activeUntil":   profile.ActiveUntil,
 		"fetchedDate":   profile.FetchedDate,
 		"updateDate":    nowMillis,
 	}

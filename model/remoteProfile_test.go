@@ -2,6 +2,7 @@ package model
 
 import (
 	"testing"
+	"time"
 
 	"github.com/benpate/hannibal/streams"
 	"github.com/benpate/hannibal/vocab"
@@ -21,8 +22,8 @@ func eligibleActor() mapof.Any {
 	}
 }
 
-// TestRemoteProfile_IsRecommendable requires both consents and no refusal of any kind
-func TestRemoteProfile_IsRecommendable(t *testing.T) {
+// TestRemoteProfile_HasConsent requires every published consent and no refusal of any kind
+func TestRemoteProfile_HasConsent(t *testing.T) {
 
 	read := func(change func(mapof.Any)) RemoteProfile {
 		actor := eligibleActor()
@@ -32,7 +33,7 @@ func TestRemoteProfile_IsRecommendable(t *testing.T) {
 		return profile
 	}
 
-	require.True(t, read(func(mapof.Any) {}).IsRecommendable())
+	require.True(t, read(func(mapof.Any) {}).HasConsent())
 
 	refusals := map[string]func(mapof.Any){
 		"not discoverable":       func(a mapof.Any) { a["discoverable"] = false },
@@ -61,12 +62,12 @@ func TestRemoteProfile_IsRecommendable(t *testing.T) {
 		if name == "unavailable" {
 			profile.IsUnavailable = true
 		}
-		require.False(t, profile.IsRecommendable(), name)
+		require.False(t, profile.HasConsent(), name)
 	}
 
 	// An organization or a locked account is still eligible; how it is ranked is the recommender's choice
-	require.True(t, read(func(a mapof.Any) { a[vocab.PropertyType] = vocab.ActorTypeOrganization }).IsRecommendable())
-	require.True(t, read(func(a mapof.Any) { a["manuallyApprovesFollowers"] = true }).IsRecommendable())
+	require.True(t, read(func(a mapof.Any) { a[vocab.PropertyType] = vocab.ActorTypeOrganization }).HasConsent())
+	require.True(t, read(func(a mapof.Any) { a["manuallyApprovesFollowers"] = true }).HasConsent())
 }
 
 // TestRemoteProfile_ConsentIsTriState holds a published flag to its value, and a software that publishes no
@@ -84,22 +85,22 @@ func TestRemoteProfile_ConsentIsTriState(t *testing.T) {
 	profile := read(bare)
 	require.Nil(t, profile.Discoverable)
 	require.Nil(t, profile.Indexable)
-	require.True(t, profile.IsRecommendable())
+	require.True(t, profile.HasConsent())
 
 	bare[vocab.PropertySummary] = "Photos. #NoBot"
-	require.False(t, read(bare).IsRecommendable())
+	require.False(t, read(bare).HasConsent())
 
 	// One published, one not: the published one must be TRUE
 	onlyDiscoverable := mapof.Any{vocab.PropertyID: "https://pixel.example/users/b", "discoverable": true}
 	profile = read(onlyDiscoverable)
 	require.Equal(t, true, *profile.Discoverable)
 	require.Nil(t, profile.Indexable)
-	require.True(t, profile.IsRecommendable())
+	require.True(t, profile.HasConsent())
 
 	onlyDiscoverable["discoverable"] = false
 	profile = read(onlyDiscoverable)
 	require.Equal(t, false, *profile.Discoverable)
-	require.False(t, profile.IsRecommendable(), "an explicit FALSE always excludes")
+	require.False(t, profile.HasConsent(), "an explicit FALSE always excludes")
 }
 
 // TestRemoteProfile_ApplyActor_Identity builds the handle from preferredUsername and the actor's host, and
@@ -186,13 +187,13 @@ func TestRemoteProfile_CanFeature(t *testing.T) {
 	// Not published: nil, and the account is judged by its other flags
 	profile := read(nil)
 	require.Nil(t, profile.CanFeature)
-	require.True(t, profile.IsRecommendable())
+	require.True(t, profile.HasConsent())
 
 	// The public, in each spelling Mastodon and other software use
 	for _, public := range []any{vocab.NamespaceActivityStreamsPublic, vocab.NamespaceASPublic, "Public", []any{vocab.NamespaceActivityStreamsPublic}} {
 		profile = read(mapof.Any{"automaticApproval": public})
 		require.Equal(t, true, *profile.CanFeature, public)
-		require.True(t, profile.IsRecommendable(), public)
+		require.True(t, profile.HasConsent(), public)
 	}
 
 	refusals := map[string]any{
@@ -205,6 +206,49 @@ func TestRemoteProfile_CanFeature(t *testing.T) {
 		profile = read(policy)
 		require.NotNil(t, profile.CanFeature, name)
 		require.False(t, *profile.CanFeature, name)
-		require.False(t, profile.IsRecommendable(), name)
+		require.False(t, profile.HasConsent(), name)
 	}
+}
+
+// TestRemoteProfileActiveUntil keeps an account active for 45 days after its second newest post or its
+// fourth newest boost, whichever is later (Damon, 2026-12-01)
+func TestRemoteProfileActiveUntil(t *testing.T) {
+
+	day := int64(24 * 60 * 60)
+	window := 45 * day
+
+	require.Zero(t, RemoteProfileActiveUntil(nil, nil))
+	require.Zero(t, RemoteProfileActiveUntil([]int64{100 * day}, []int64{100 * day, 99 * day, 98 * day}), "one post and three boosts are not enough")
+
+	// Two posts: the older of the two newest counts, in any order
+	require.Equal(t, 90*day+window, RemoteProfileActiveUntil([]int64{80 * day, 100 * day, 90 * day}, nil))
+
+	// Four boosts: the fourth newest counts
+	require.Equal(t, 97*day+window, RemoteProfileActiveUntil(nil, []int64{100 * day, 99 * day, 98 * day, 97 * day, 10 * day}))
+
+	// Either one is enough, and the later of the two wins
+	require.Equal(t, 97*day+window, RemoteProfileActiveUntil([]int64{100 * day, 50 * day}, []int64{100 * day, 99 * day, 98 * day, 97 * day}))
+}
+
+// TestRemoteProfile_IsRecommendableAt requires consent AND activity, judged on the day of the recommendation
+func TestRemoteProfile_IsRecommendableAt(t *testing.T) {
+
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+	profile := NewRemoteProfile()
+	profile.ApplyActor(streams.NewDocument(eligibleActor()))
+	require.True(t, profile.HasConsent())
+
+	// Never active
+	require.False(t, profile.IsRecommendableAt(now))
+
+	// Two posts, the older ten days ago: active today, and for 35 more days
+	profile.ActiveUntil = RemoteProfileActiveUntil([]int64{now.Add(-24 * time.Hour).Unix(), now.Add(-10 * 24 * time.Hour).Unix()}, nil)
+	require.True(t, profile.IsRecommendableAt(now))
+	require.True(t, profile.IsRecommendableAt(now.Add(35*24*time.Hour)))
+	require.False(t, profile.IsRecommendableAt(now.Add(35*24*time.Hour+time.Second)), "quiet for 45 days")
+
+	// Activity never stands in for consent
+	profile.IsOptedOut = true
+	require.False(t, profile.IsRecommendableAt(now))
 }
