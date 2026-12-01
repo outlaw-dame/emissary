@@ -404,6 +404,16 @@ func (w Settings) RuleByToken(token string) model.Rule {
 	return rule
 }
 
+// FollowedTags returns the hashtags the signed-in User follows, newest first
+func (w Settings) FollowedTags() ([]model.TagFollow, error) {
+	return w._factory.TagFollow().QueryByUser(w._session, w.AuthenticatedID(), exp.All())
+}
+
+// Interests returns the onboarding interests, each of which follows a few hashtags
+func (w Settings) Interests() []model.Interest {
+	return model.Interests()
+}
+
 // Imports returns all Imports for the current user
 func (w Settings) Imports() (sliceof.Object[model.Import], error) {
 	importService := w._factory.Import()

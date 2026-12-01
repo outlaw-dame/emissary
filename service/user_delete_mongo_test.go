@@ -39,6 +39,7 @@ func newUserDeleteTestService() (User, <-chan struct{}) {
 		ruleService:           &Rule{},
 		searchResultService:   &SearchResult{},
 		streamService:         &Stream{},
+		tagFollowService:      &TagFollow{},
 		userConnectionService: &UserConnection{},
 		webhookService:        webhookService,
 	}, webhookCalled

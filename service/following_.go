@@ -40,6 +40,7 @@ type Following struct {
 	ruleService       *Rule
 	sseUpdateChannel  chan<- realtime.Message
 	streamService     *Stream
+	tagFollowService  *TagFollow
 	userService       *User
 	queue             *queue.Queue
 }
@@ -60,6 +61,7 @@ func (service *Following) Refresh(factory *Factory) {
 	service.folderService = factory.Folder()
 	service.host = factory.Host()
 	service.hostname = factory.Hostname()
+	service.tagFollowService = factory.TagFollow()
 	service.importItemService = factory.ImportItem()
 	service.keyService = factory.EncryptionKey()
 	service.newsFeedService = factory.NewsFeed()

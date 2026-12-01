@@ -102,6 +102,9 @@ func ExecutableStep(stepInfo step.Step) Step {
 	case step.MakeArchive:
 		return StepMakeArchive(s)
 
+	case step.FollowTags:
+		return StepFollowTags(s)
+
 	case step.MarkFolderRead:
 		return StepMarkFolderRead(s)
 

@@ -24,6 +24,7 @@ type NewsItem struct {
 	Origin              OriginLink                 `json:"origin"      bson:"origin,omitempty"`                      // Link to the original source of this NewsItem (the following and website that originally published it)
 	References          sliceof.Object[OriginLink] `json:"references"  bson:"references,omitempty"`                  // Links to other references to this NewsItem - likes, reposts, or comments that informed us of its existence
 	PrimaryFollowingIDs []primitive.ObjectID       `json:"primaryFollowingIds" bson:"primaryFollowingIds,omitempty"` // Followings that delivered this post as their own (PRIMARY), in any order: what the Newsfeed segments match
+	MatchedTags         sliceof.String             `json:"matchedTags" bson:"matchedTags,omitempty"`                 // Normalized hashtags the User follows that brought this NewsItem ("via #apple"); see TagFollow
 	URL                 string                     `json:"url"         bson:"url"`                                   // URL of this NewsItem
 	Context             string                     `json:"context"     bson:"context,omitempty"`                     // The context of this NewsItem (e.g. the conversation thread)
 	InReplyTo           string                     `json:"inReplyTo"   bson:"inReplyTo,omitempty"`                   // URL this message is in reply to
@@ -50,7 +51,7 @@ func NewNewsItem() NewsItem {
 
 // NewsItemFields returns the database fields required to populate a NewsItem
 func NewsItemFields() []string {
-	return []string{"_id", "userId", "socialRole", "origin", "url", "folderId", "publishDate", "rank", "response", "stateId", "readDate", "createDate", "updateDate"}
+	return []string{"_id", "userId", "socialRole", "origin", "url", "folderId", "matchedTags", "publishDate", "rank", "response", "stateId", "readDate", "createDate", "updateDate"}
 }
 
 // Fields returns the database fields required to populate a NewsItem
@@ -124,6 +125,24 @@ func (newsItem NewsItem) IsRead() bool {
 // NotRead returns TRUE if this message does not have a valid ReadDate
 func (newsItem NewsItem) NotRead() bool {
 	return newsItem.ReadDate == math.MaxInt64
+}
+
+// IsFromTag returns TRUE if a followed hashtag, and nothing else, brought this NewsItem: its origin is
+// still TAG, so no followed source has delivered it since
+func (newsItem NewsItem) IsFromTag() bool {
+	return newsItem.Origin.Type == OriginTypeTag
+}
+
+// HasResponse returns TRUE if the User has responded to this NewsItem (liked, disliked, or boosted it)
+func (newsItem NewsItem) HasResponse() bool {
+
+	for _, responseID := range newsItem.Response {
+		if !responseID.IsZero() {
+			return true
+		}
+	}
+
+	return false
 }
 
 // IsLiked returns TRUE if this message has been "Liked" by the recipient
@@ -313,6 +332,40 @@ func (newsItem *NewsItem) AddReference(reference OriginLink) bool {
 
 	// Sucsess!!
 	return true
+}
+
+// AddMatchedTags adds followed hashtag values to this NewsItem, each once, and returns TRUE if any was new
+func (newsItem *NewsItem) AddMatchedTags(values ...string) bool {
+
+	changed := false
+
+	for _, value := range values {
+
+		if value == "" || newsItem.MatchedTags.Contains(value) {
+			continue
+		}
+
+		newsItem.MatchedTags = append(newsItem.MatchedTags, value)
+		changed = true
+	}
+
+	return changed
+}
+
+// RemoveMatchedTag removes one followed hashtag value from this NewsItem, and returns TRUE if it was there
+func (newsItem *NewsItem) RemoveMatchedTag(value string) bool {
+
+	result := make(sliceof.String, 0, len(newsItem.MatchedTags))
+
+	for _, existing := range newsItem.MatchedTags {
+		if existing != value {
+			result = append(result, existing)
+		}
+	}
+
+	changed := len(result) != len(newsItem.MatchedTags)
+	newsItem.MatchedTags = result
+	return changed
 }
 
 /******************************************

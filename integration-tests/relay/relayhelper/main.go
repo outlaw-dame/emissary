@@ -66,6 +66,24 @@ func main() {
 	case "wait-newsfeed":
 		need(args, 3)
 		waitNewsFeed(args[0], args[1], seconds(args[2]))
+	case "set-domain-data":
+		need(args, 3)
+		setDomainData(args[0], args[1], args[2])
+	case "count-following":
+		need(args, 2)
+		countFollowing(args[0], args[1])
+	case "relay-subscription":
+		need(args, 2)
+		printRelaySubscription(args[0], args[1])
+	case "age-relay-subscription":
+		need(args, 2)
+		ageRelaySubscription(args[0], args[1])
+	case "enqueue-task":
+		need(args, 3)
+		enqueueTask(args[0], args[1], args[2])
+	case "wait-tag-item":
+		need(args, 3)
+		waitTagItem(args[0], args[1], seconds(args[2]))
 	default:
 		fail("unknown command: " + command)
 	}
@@ -245,6 +263,114 @@ func waitNewsFeed(database string, postURL string, timeout time.Duration) {
 	fail("no NewsFeed item for " + postURL)
 }
 
+// setDomainData writes one operational setting into the Domain record's data map.  The server's
+// Domain watcher carries it into the cached record.
+func setDomainData(database string, key string, value string) {
+
+	requirePrefix(database)
+	client, ctx := connect()
+	defer client.Disconnect(ctx) //nolint:errcheck
+
+	update := bson.M{"$set": bson.M{"data." + key: value}}
+
+	if _, err := client.Database(database).Collection("Domain").UpdateOne(ctx, bson.M{"_id": primitive.NilObjectID}, update); err != nil {
+		fail("setting domain data " + key + ": " + err.Error())
+	}
+}
+
+// countFollowing prints how many live Following records name actorID
+func countFollowing(database string, actorID string) {
+
+	requirePrefix(database)
+	client, ctx := connect()
+	defer client.Disconnect(ctx) //nolint:errcheck
+
+	count, err := client.Database(database).Collection("Following").CountDocuments(ctx, bson.M{"profileUrl": actorID, "deleteDate": 0})
+	if err != nil {
+		fail("counting Followings: " + err.Error())
+	}
+
+	fmt.Println(count)
+}
+
+// printRelaySubscription prints the state of the domain's subscription to a tag, or "none"
+func printRelaySubscription(database string, value string) {
+
+	requirePrefix(database)
+	client, ctx := connect()
+	defer client.Disconnect(ctx) //nolint:errcheck
+
+	result := bson.M{}
+	if err := client.Database(database).Collection("RelaySubscription").FindOne(ctx, bson.M{"kind": "TAG", "value": value}).Decode(&result); err != nil {
+		fmt.Println("none")
+		return
+	}
+
+	fmt.Println(result["stateId"], result["relayActorId"])
+}
+
+// ageRelaySubscription makes a subscription's Follow look two hours old, so the sweep sends it again
+func ageRelaySubscription(database string, value string) {
+
+	requirePrefix(database)
+	client, ctx := connect()
+	defer client.Disconnect(ctx) //nolint:errcheck
+
+	update := bson.M{"$set": bson.M{"lastSentDate": time.Now().Add(-2 * time.Hour).Unix()}}
+
+	if _, err := client.Database(database).Collection("RelaySubscription").UpdateOne(ctx, bson.M{"kind": "TAG", "value": value}, update); err != nil {
+		fail("aging the subscription to " + value + ": " + err.Error())
+	}
+}
+
+// enqueueTask stores one task for a domain, as the hourly batch would
+func enqueueTask(database string, name string, hostname string) {
+
+	requirePrefix(database)
+	client, ctx := connect()
+	defer client.Disconnect(ctx) //nolint:errcheck
+
+	now := time.Now().Unix()
+	task := bson.M{
+		"taskId":      primitive.NewObjectID().Hex(),
+		"name":        name,
+		"arguments":   bson.M{"hostname": hostname},
+		"createDate":  now,
+		"startDate":   now,
+		"timeoutDate": 0,
+		"priority":    10,
+		"retryCount":  0,
+		"retryMax":    0,
+	}
+
+	if _, err := client.Database(database).Collection("Queue").InsertOne(ctx, task); err != nil {
+		fail("enqueueing " + name + ": " + err.Error())
+	}
+}
+
+// waitTagItem waits until a NewsFeed item for url exists that a followed hashtag brought, and prints
+// its origin type, its origin URL, its followingId, and its matched tags
+func waitTagItem(database string, postURL string, timeout time.Duration) {
+
+	requirePrefix(database)
+	client, ctx := connect()
+	defer client.Disconnect(ctx) //nolint:errcheck
+
+	for deadline := time.Now().Add(timeout); time.Now().Before(deadline); time.Sleep(250 * time.Millisecond) {
+
+		result := bson.M{}
+		if err := client.Database(database).Collection("NewsFeed").FindOne(ctx, bson.M{"url": postURL, "origin.type": "TAG"}).Decode(&result); err != nil {
+			continue
+		}
+
+		origin, _ := result["origin"].(bson.M)
+		fmt.Println(origin["type"], origin["url"], result["followingId"], result["matchedTags"])
+		return
+	}
+
+	fail("no tag NewsFeed item for " + postURL)
+}
+
 /******************************************
  * buzzrelay stand-in
  *
@@ -297,6 +423,7 @@ func runRelay(address string, mode string) {
 	mux.HandleFunc("/origin/author", r.author)
 	mux.HandleFunc("/control/state/{topic}", r.state)
 	mux.HandleFunc("/control/relay/{topic}/{n}", r.relayPost)
+	mux.HandleFunc("/api/v1/timelines/tag/{topic}", r.tagTimeline)
 
 	log.Printf("relay listening at %s (%s)", r.base, mode)
 	log.Fatal(http.ListenAndServe(address, mux))
@@ -452,7 +579,23 @@ func (r *relay) note(w http.ResponseWriter, request *http.Request) {
 		"content":      "<p>Relayed post " + request.PathValue("n") + "</p>",
 		"published":    time.Now().UTC().Format(time.RFC3339),
 		"to":           []string{"https://www.w3.org/ns/activitystreams#Public"},
+		"tag": []map[string]any{
+			{"type": "Hashtag", "name": "#fediverse", "href": r.base + "/origin/tags/fediverse"},
+			{"type": "Hashtag", "name": "#Emissary", "href": r.base + "/origin/tags/emissary"},
+		},
 	})
+}
+
+// tagTimeline stands in for a Mastodon server's public tag timeline (GET /api/v1/timelines/tag/{tag}),
+// which a newly followed tag is backfilled from: one recent public post
+func (r *relay) tagTimeline(w http.ResponseWriter, request *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode([]map[string]any{{
+		"uri":        r.base + "/origin/notes/backfill-" + request.PathValue("topic"),
+		"visibility": "public",
+		"created_at": time.Now().UTC().Format(time.RFC3339),
+		"reblog":     nil,
+	}})
 }
 
 // author serves the relayed post's author

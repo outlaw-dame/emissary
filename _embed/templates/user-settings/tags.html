@@ -1,0 +1,54 @@
+{{- $isDesktop := .IsDesktop -}}
+
+<div class="app" script="init send SelectNav(id:'settings')">
+	<title>Social | Hashtags</title>
+	<link rel="stylesheet" href="/.templates/user-settings/stylesheet">
+
+	{{- if $isDesktop -}}
+		<div id="app-sidebar" class="flex-column flex-justify-between expanded">
+			{{- template "menu" "social" -}}
+		</div>
+	{{- end -}}
+
+	<div class="app-content padding">
+
+		<div id="menu-bar">
+			<div class="left">
+				{{ if not $isDesktop }}
+					<a class="turboclick" href="/@me/settings/mobile" hx-boost="true">{{icon "back"}}</a>
+				{{ end }}
+				<a class="turboclick" href="/@me/settings/following" hx-boost="true">Following</a>
+				<a class="turboclick" href="/@me/settings/followers" hx-boost="true">Followers</a>
+				<a class="turboclick" href="/@me/settings/circles" hx-boost="true">Circles</a>
+				<a class="turboclick" href="/@me/settings/rules" hx-boost="true">Rules</a>
+				<a href="/@me/settings/tags" class="selected turboclick" hx-boost="true">Hashtags</a>
+				<a class="turboclick" href="/@me/settings/notifications" hx-boost="true">Notifications</a>
+			</div>
+		</div>
+
+		<div class="alert-gray margin-bottom">
+			Follow a hashtag to see public posts that use it in your newsfeed, from people across the
+			social web, even if you do not follow them. Each post shows as its author's own, marked
+			with the hashtag that brought it.
+		</div>
+
+		<form class="flex-row flex-align-center" hx-post="/@me/settings/tag-follow" hx-push-url="false" hx-swap="none">
+			<input type="text" name="tag" placeholder="#hashtag" aria-label="Hashtag to follow" maxlength="100" required>
+			<button type="submit" class="primary">{{icon "add"}} Follow</button>
+		</form>
+
+		<table id="tags-list" class="table margin-top">
+			{{.View "tags-list"}}
+		</table>
+
+	</div>
+
+	<div
+		hx-get="{{.RelativeURL}}"
+		hx-trigger="refreshPage from:window"
+		hx-target="main"
+		hx-swap="innerHTML"
+		hx-push-url="false">
+	</div>
+
+</div>

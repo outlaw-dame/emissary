@@ -139,6 +139,9 @@ func New(stepInfo mapof.Any, funcMap template.FuncMap) (Step, error) {
 	case "make-archive":
 		return NewMakeArchive(stepInfo)
 
+	case "follow-tags":
+		return NewFollowTags(stepInfo)
+
 	case "mark-folder-read":
 		return NewMarkFolderRead(stepInfo)
 

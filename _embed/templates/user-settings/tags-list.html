@@ -1,0 +1,20 @@
+<tbody>
+{{- range .FollowedTags -}}
+	<tr>
+		<td class="flex-row flex-align-center" nowrap>
+			<div>{{icon "hash"}}</div>
+			<div class="ellipsis">{{.DisplayName}}</div>
+		</td>
+		<td class="align-right" nowrap>
+			<form hx-post="/@me/settings/tag-unfollow" hx-push-url="false" hx-swap="none">
+				<input type="hidden" name="tag" value="{{.Value}}">
+				<button type="submit">Unfollow</button>
+			</form>
+		</td>
+	</tr>
+{{- else -}}
+	<tr>
+		<td class="text-gray">You are not following any hashtags yet.</td>
+	</tr>
+{{- end -}}
+</tbody>
