@@ -437,21 +437,26 @@ func bobLoader() *stubActorLoader {
 // TestGuestCodeClaims_ActivityPubCarriesActorID pins the shape of the claims a guest code carries
 func TestGuestCodeClaims_ActivityPubCarriesActorID(t *testing.T) {
 
-	claims := guestCodeClaims(nil, model.IdentifierTypeActivityPub, "https://good.example/@bob", 12345)
+	claims := guestCodeClaims(nil, model.IdentifierTypeActivityPub, "https://good.example/@bob", 12345, "")
 
 	require.Equal(t, model.IdentifierTypeActivityPub, claims["T"])
 	require.Equal(t, "https://good.example/@bob", claims["A"])
 	require.Equal(t, int64(12345), claims["exp"])
 	require.NotContains(t, claims, "I")
+	require.NotContains(t, claims, "N")
+
+	// A return path rides along when there is one
+	claims = guestCodeClaims(nil, model.IdentifierTypeEmail, "sarah@example.com", 1, "/@writer/article")
+	require.Equal(t, "/@writer/article", claims["N"])
 
 	// An existing Identity rides along by ID
 	identity := model.NewIdentity()
-	claims = guestCodeClaims(&identity, model.IdentifierTypeEmail, "sarah@example.com", 1)
+	claims = guestCodeClaims(&identity, model.IdentifierTypeEmail, "sarah@example.com", 1, "")
 	require.Equal(t, identity.IdentityID.Hex(), claims["I"])
 
 	// A zero-valued Identity does not
 	zero := model.Identity{}
-	claims = guestCodeClaims(&zero, model.IdentifierTypeEmail, "sarah@example.com", 1)
+	claims = guestCodeClaims(&zero, model.IdentifierTypeEmail, "sarah@example.com", 1, "")
 	require.NotContains(t, claims, "I")
 }
 
@@ -469,7 +474,7 @@ func TestSendGuestCode_ResolvesOnce(t *testing.T) {
 
 	service, session := newIdentityTestService(loader)
 
-	require.NoError(t, service.SendGuestCode(session, nil, model.IdentifierTypeWebfinger, "@alice@evil.example"))
+	require.NoError(t, service.SendGuestCode(session, nil, model.IdentifierTypeWebfinger, "@alice@evil.example", ""))
 	require.Equal(t, 1, loader.calls, "the handle is resolved exactly once")
 
 	// The message was spooled, addressed to the resolved actor
@@ -500,12 +505,12 @@ func TestSendGuestCode_UnknownActorFails(t *testing.T) {
 	loader := &stubActorLoader{actors: map[string]streams.Document{}}
 	service, session := newIdentityTestService(loader)
 
-	err := service.SendGuestCode(session, nil, model.IdentifierTypeWebfinger, "@nobody@nowhere.example")
+	err := service.SendGuestCode(session, nil, model.IdentifierTypeWebfinger, "@nobody@nowhere.example", "")
 	require.Error(t, err)
 	require.Empty(t, postcommit.From(session.Context()).Drain())
 
 	// An unrecognized identifier type never reaches the network
-	require.Error(t, service.SendGuestCode(session, nil, "BOGUS", "whatever"))
+	require.Error(t, service.SendGuestCode(session, nil, "BOGUS", "whatever", ""))
 	require.Equal(t, 1, loader.calls)
 }
 

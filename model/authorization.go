@@ -15,6 +15,7 @@ import (
 type Authorization struct {
 	UserID           primitive.ObjectID `json:"U,omitzero"`  // ID of the signed-in User
 	IdentityID       primitive.ObjectID `json:"I,omitzero"`  // ID of the authenticated Identity
+	IdentityProven   bool               `json:"P,omitzero"`  // If TRUE, then IdentityID was proven in this session (by a guest code), not derived from the User's email, so it survives revalidation
 	GroupIDs         id.Slice           `json:"G,omitempty"` // deprecated IDs for all server-level groups that the User belongs to
 	ClientID         primitive.ObjectID `json:"C,omitzero"`  // ID of the OAuth Application/Client
 	Scope            string             `json:"S,omitzero"`  // OAuth Scopes that this user has access to
@@ -33,6 +34,7 @@ func NewAuthorization() Authorization {
 	result := Authorization{
 		UserID:           primitive.NilObjectID,
 		IdentityID:       primitive.NilObjectID,
+		IdentityProven:   false,
 		GroupIDs:         id.NewSlice(),
 		ClientID:         primitive.NilObjectID,
 		Scope:            "",
@@ -67,8 +69,21 @@ func (authorization *Authorization) CarryForwardSessionState(previous jwt.Claims
 	// Revalidation rebuilds this Authorization from the User record, which resets any field
 	// NOT stored there. Masquerade must survive, so it is copied forward. Every other field
 	// (DomainOwner, GroupIDs, ...) is left to be re-derived, so a demotion takes effect.
-	if previousAuthorization, ok := previous.(*Authorization); ok {
-		authorization.Masquerade = previousAuthorization.Masquerade
+	previousAuthorization, ok := previous.(*Authorization)
+
+	if !ok {
+		return
+	}
+
+	authorization.Masquerade = previousAuthorization.Masquerade
+
+	// An Identity proven in this session by a guest code is session state too: the User
+	// record cannot re-derive it, because it may belong to another email address than the
+	// User's.  Without this, a signed-in reader who claimed a purchase would lose it at the
+	// next revalidation.  An IdentityID derived from the User's email is re-derived instead.
+	if previousAuthorization.IdentityProven && !previousAuthorization.IdentityID.IsZero() {
+		authorization.IdentityID = previousAuthorization.IdentityID
+		authorization.IdentityProven = true
 	}
 }
 
@@ -133,6 +148,7 @@ func (authorization Authorization) Debug() mapof.Any {
 	return mapof.Any{
 		"userID":      authorization.UserID,
 		"identityID":  authorization.IdentityID,
+		"proven":      authorization.IdentityProven,
 		"groupIDs":    authorization.GroupIDs,
 		"clientID":    authorization.ClientID,
 		"scope":       authorization.Scope,

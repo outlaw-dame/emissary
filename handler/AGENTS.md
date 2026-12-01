@@ -63,7 +63,17 @@ Two details to preserve. Paging math reads the QUERY results (`len(values)`), ne
 
 ## Checkout never authenticates a buyer from a Stripe email
 
-Stripe does not verify customer emails, so `GetCheckoutResponse` ([checkout.go](checkout.go)) must never reach `Steranko.SetCookie` when its only identity evidence is the email Stripe reported — that would be an account takeover of any pre-existing Identity on that address. A buyer already signed in as the Privilege's Identity is redirected to `/@guest`; anyone else gets a guest-code (OTP) email and the `checkout-claim` page. The ONLY handler that sets a guest cookie is `GetIdentitySigninWithJWT` ([identity.go](identity.go)), which requires the signed OTP link. `GetCheckout` locks `customerEmail` to a signed-in guest's verified address so they cannot purchase under a different email.
+Stripe does not verify customer emails, so `GetCheckoutResponse` ([checkout.go](checkout.go)) must never set a cookie whose only identity evidence is the email Stripe reported. That would be an account takeover of any pre-existing Identity on that address. It has three outcomes:
+
+- **A buyer already signed in as the Privilege's Identity** goes straight back to the page they bought access to.
+- **A signed-in User whose session holds no Identity yet** has their cookie re-set with the Identity of their own email address, but only when that is the Identity holding the Privilege. The Identity comes from `Identity.LoadForUser`, the lookup sign-in itself uses (`SterankoUserService.claims`), so it is the Identity their session would have been given anyway at its next revalidation, and the Stripe email decides nothing. Without this, a reader who signed in before buying saw the paid content up to ten minutes later.
+- **Anyone else** gets a guest-code (OTP) email and the `checkout-claim` page, and no cookie.
+
+`GetIdentitySigninWithJWT` ([identity.go](identity.go)) remains the only handler that gives a session an Identity it could not derive itself, and it requires the signed OTP link. It marks that Identity `IdentityProven`, so a signed-in User keeps it across revalidation (`Authorization.CarryForwardSessionState`) even when it belongs to another email address. An Identity derived from the User's email is re-derived instead.
+
+`GetCheckout` locks `customerEmail` to the address a signed-in session already holds (its Identity's, or else its User's), so a signed-in buyer cannot purchase under a different email.
+
+**The `return` parameter is reduced to a path on this website** (`calcNextURL`) before it goes anywhere. It becomes Stripe's `cancel_url`, the success redirect, and the OTP link's `N` claim. Until 2026-12-01 it went to Stripe unchanged, so `/.checkout?return=https://evil.example` made the hosted page's back link leave the site. The OTP link carries the path signed, and `guestCodeNextURL` reduces it again when the link is used.
 
 ## The /@:userId/sse route is a deprecated alias — leave it unguarded
 

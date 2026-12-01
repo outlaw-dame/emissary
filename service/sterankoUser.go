@@ -194,7 +194,7 @@ func (service SterankoUserService) claims(sterankoUser steranko.User) (model.Aut
 
 	// Look up the Identity for this User.  If missing, NBD..
 	identity := model.NewIdentity()
-	if err := service.identityService.LoadByEmailAddress(service.session, user.EmailAddress, &identity); err != nil {
+	if err := service.identityService.LoadForUser(service.session, user, &identity); err != nil {
 		if !derp.IsNotFound(err) {
 			return model.Authorization{}, derp.Wrap(err, location, "Loading Identity for User")
 		}

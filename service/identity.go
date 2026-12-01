@@ -399,6 +399,22 @@ func (service *Identity) LoadByEmailAddress(session data.Session, emailAddress s
 	return service.Load(session, criteria, identity)
 }
 
+// LoadForUser retrieves the Identity that belongs to a signed-in User: the one holding the User's
+// email address.  Sign-in (SterankoUserService.claims) and checkout both use it, so they trust a
+// User's email exactly as far as each other.  A User with no email address has no Identity: the
+// empty address would otherwise match every Identity that has none, such as a guest who signed in
+// through ActivityPub, and hand that guest's purchases to the User.
+func (service *Identity) LoadForUser(session data.Session, user *model.User, identity *model.Identity) error {
+
+	const location = "service.Identity.LoadForUser"
+
+	if user.EmailAddress == "" {
+		return derp.NotFound(location, "User has no email address", user.UserID)
+	}
+
+	return service.LoadByEmailAddress(session, user.EmailAddress, identity)
+}
+
 // LoadByActivityPubActor retrieves a single Identity from the database using the provided WebFinger handle
 func (service *Identity) LoadByActivityPubActor(session data.Session, actorID string, identity *model.Identity) error {
 	criteria := exp.Equal("activityPubActor", actorID)
@@ -501,8 +517,9 @@ func (service *Identity) refreshPrivileges(session data.Session, identity *model
 	return nil
 }
 
-// SendGuestCode emails or messages a one-time sign-in code to the provided identifier
-func (service *Identity) SendGuestCode(session data.Session, identity *model.Identity, identifierType string, identifierValue string) error {
+// SendGuestCode emails or messages a one-time sign-in code to the provided identifier.  When "next"
+// is not empty, the code returns the guest to that same-origin path once they have signed in.
+func (service *Identity) SendGuestCode(session data.Session, identity *model.Identity, identifierType string, identifierValue string, next string) error {
 
 	const location = "service.Identity.SendGuestCode"
 
@@ -511,7 +528,7 @@ func (service *Identity) SendGuestCode(session data.Session, identity *model.Ide
 	// Send the Guest Code to an Email Address
 	case model.IdentifierTypeEmail:
 
-		guestCode, err := service.makeGuestCode(nil, identifierType, identifierValue)
+		guestCode, err := service.makeGuestCode(nil, identifierType, identifierValue, next)
 
 		if err != nil {
 			return derp.Wrap(err, location, "Creating Guest Code", identifierValue)
@@ -535,7 +552,7 @@ func (service *Identity) SendGuestCode(session data.Session, identity *model.Ide
 
 		// RULE: The code carries the RESOLVED actor id, never the typed handle, so the actor whose
 		// inbox receives the code is the actor the Identity is bound to on confirmation.
-		guestCode, err := service.makeGuestCode(nil, model.IdentifierTypeActivityPub, actor.ID())
+		guestCode, err := service.makeGuestCode(nil, model.IdentifierTypeActivityPub, actor.ID(), next)
 
 		if err != nil {
 			return derp.Wrap(err, location, "Creating Guest Code", actor.ID())
@@ -601,12 +618,12 @@ func (service *Identity) GuessIdentifierType(identifier string) string {
 }
 
 // makeGuestCode creates a new JWT token for the Guest to authenticate
-func (service *Identity) makeGuestCode(identity *model.Identity, identifierType string, identifier string) (string, error) {
+func (service *Identity) makeGuestCode(identity *model.Identity, identifierType string, identifier string, next string) (string, error) {
 
 	const location = "service.Identity.makeGuestCode"
 
 	// Claims for the Identifier, expiring in 1 hour
-	claims := guestCodeClaims(identity, identifierType, identifier, time.Now().Add(time.Hour).Unix())
+	claims := guestCodeClaims(identity, identifierType, identifier, time.Now().Add(time.Hour).Unix(), next)
 
 	// Create and sign the new JWT token
 	token, err := service.jwtService.NewToken(claims)
@@ -620,12 +637,18 @@ func (service *Identity) makeGuestCode(identity *model.Identity, identifierType 
 }
 
 // guestCodeClaims builds the JWT claims that a guest sign-in code carries
-func guestCodeClaims(identity *model.Identity, identifierType string, identifier string, expires int64) jwt.MapClaims {
+func guestCodeClaims(identity *model.Identity, identifierType string, identifier string, expires int64, next string) jwt.MapClaims {
 
 	claims := jwt.MapClaims{
 		"exp": expires,        // expiration
 		"T":   identifierType, // Identifier Type
 		"A":   identifier,     // Identifier (Address)
+	}
+
+	// The page to return to after signing in rides along, signed, so it cannot be swapped in transit.
+	// The handler still reduces it to a same-origin path when it reads it back.
+	if next != "" {
+		claims["N"] = next
 	}
 
 	// An Identity that already exists rides along so the code re-attaches to it
