@@ -49,9 +49,19 @@ func (service *Content) NewHardWraps(raw string) model.Content {
 	result := model.NewContent()
 	result.Format = model.ContentFormatMarkdown
 	result.Raw = raw
-	result.HTML = markdown.ToHTMLHardWraps(raw)
+	result.HTML = markdown.ToHTMLHardWraps(renderable(result.Format, raw))
 
 	return result
+}
+
+// renderable returns the part of raw content that may be rendered into Content.HTML: everything
+// above its first paywall marker.  Content.HTML is what every channel publishes (pages, ActivityPub,
+// the Mastodon API, feeds, oEmbed), so the paywall fails CLOSED: content that still holds a marker,
+// because its Template never split it, publishes only its preview, never the paid part below.
+// EditorJS also has no handler for the marker block, and would otherwise render nothing at all.
+func renderable(format string, raw string) string {
+	preview, _, _ := model.SplitPaywall(format, raw)
+	return preview
 }
 
 // Format renders a Content record's raw value into sanitized HTML, based on its source format
@@ -63,10 +73,10 @@ func (service *Content) Format(content *model.Content) {
 	switch content.Format {
 
 	case model.ContentFormatHTML:
-		content.HTML = content.Raw
+		content.HTML = renderable(content.Format, content.Raw)
 
 	case model.ContentFormatEditorJS:
-		resultHTML, err := service.editorJS.GenerateHTML(content.Raw)
+		resultHTML, err := service.editorJS.GenerateHTML(renderable(content.Format, content.Raw))
 
 		if err != nil {
 			derp.Report(derp.Wrap(err, location, "Converting EditorJS to HTML"))
@@ -77,10 +87,10 @@ func (service *Content) Format(content *model.Content) {
 
 		// ToHTML sanitizes its own output, but the shared Sanitize below is
 		// harmless (and required for the other formats), so it runs regardless.
-		content.HTML = markdown.ToHTML(content.Raw)
+		content.HTML = markdown.ToHTML(renderable(content.Format, content.Raw))
 
 	case model.ContentFormatText:
-		content.HTML = textToHTML(content.Raw)
+		content.HTML = textToHTML(renderable(content.Format, content.Raw))
 
 	default:
 		content.HTML = ""

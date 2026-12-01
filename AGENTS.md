@@ -84,6 +84,8 @@ So a Template that keeps its text somewhere other than `content.*` -- a custom `
 
 Writing `content.raw` through `set-data` does not fix it, which is the part that surprises people. `content.HTML` is produced by `service.Content.New`, and nothing but the `edit-content` step calls it -- no `save` path re-renders content -- so a `set-data` on `content.raw` stores a body that is never converted, never sanitized, and never published.
 
+**A paywall keeps the paid part out of `content.HTML`.** `edit-content` with `paywall: true` splits the body at its marker: the preview stays in `content`, and the rest goes to `contentRestricted`, which no summary, federated document, Mastodon status, feed, or oEmbed reads. Only `Stream builder .RestrictedContentHTML "<action>"` shows it, and only to a visitor who can run that action. `service.Content.Format` renders nothing below the first marker it finds, so content whose Template never split it still publishes only its preview (`TestContent_Format_PaywallFailsClosed`). Never add `contentRestricted` to `StreamSummaryFields`, the JSON-LD, or `Stream.Toot`.
+
 ## Repairing federated data takes two steps, and the second one is the cache
 
 Emissary reads its own published output back through the same `tools/ascache` layer a remote peer would, so a Domain-database repair to anything served over ActivityPub is invisible to Emissary's own consumers until the cached copy expires. Cached documents live in the **common** database's `Document` collection with `expires` and `revalidates` both set to `received + 604800` — a flat seven days and no revalidation window, so nothing re-fetches early.
