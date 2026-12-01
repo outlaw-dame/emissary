@@ -69,6 +69,11 @@ func PreProcessor(task *queue.Task) error {
 	case "ImportItem":
 		task.Priority = 64
 
+	// A candidate account a directory suggested: one actor fetch and two small collections.  Never
+	// user-facing, and a crawl queues many, so it always waits in storage.
+	case "RefreshRemoteProfile":
+		task.Priority = 64
+
 	case "ReceiveActivityPub-Add":
 		task.Priority = 64
 
