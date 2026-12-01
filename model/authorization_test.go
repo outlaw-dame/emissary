@@ -71,6 +71,73 @@ func TestAuthorization_CarryForwardSessionState(t *testing.T) {
 	require.False(t, fresh.DomainOwner, "DomainOwner must NOT be carried forward; it is re-derived from the record")
 }
 
+// TestAuthorization_CarryForwardSessionState_ProvenIdentity confirms that an Identity proven by a
+// guest code survives revalidation, and that one derived from the User's email is re-derived.
+func TestAuthorization_CarryForwardSessionState_ProvenIdentity(t *testing.T) {
+
+	provenID := primitive.NewObjectID()
+	derivedID := primitive.NewObjectID()
+
+	t.Run("A proven Identity is carried forward over a derived one", func(t *testing.T) {
+		previous := NewAuthorization()
+		previous.IdentityID = provenID
+		previous.IdentityProven = true
+
+		fresh := NewAuthorization()
+		fresh.IdentityID = derivedID
+
+		fresh.CarryForwardSessionState(&previous)
+
+		require.Equal(t, provenID, fresh.IdentityID)
+		require.True(t, fresh.IdentityProven)
+	})
+
+	t.Run("A proven Identity is carried forward when none is derived", func(t *testing.T) {
+		previous := NewAuthorization()
+		previous.IdentityID = provenID
+		previous.IdentityProven = true
+
+		fresh := NewAuthorization()
+		fresh.CarryForwardSessionState(&previous)
+
+		require.Equal(t, provenID, fresh.IdentityID)
+		require.True(t, fresh.IdentityProven)
+	})
+
+	t.Run("A derived Identity is re-derived, not carried forward", func(t *testing.T) {
+		previous := NewAuthorization()
+		previous.IdentityID = provenID
+
+		fresh := NewAuthorization()
+		fresh.IdentityID = derivedID
+		fresh.CarryForwardSessionState(&previous)
+
+		require.Equal(t, derivedID, fresh.IdentityID)
+		require.False(t, fresh.IdentityProven)
+	})
+
+	t.Run("A derived Identity that no longer exists is dropped", func(t *testing.T) {
+		previous := NewAuthorization()
+		previous.IdentityID = provenID
+
+		fresh := NewAuthorization()
+		fresh.CarryForwardSessionState(&previous)
+
+		require.True(t, fresh.IdentityID.IsZero())
+	})
+
+	t.Run("The proven flag without an Identity carries nothing", func(t *testing.T) {
+		previous := NewAuthorization()
+		previous.IdentityProven = true
+
+		fresh := NewAuthorization()
+		fresh.CarryForwardSessionState(&previous)
+
+		require.True(t, fresh.IdentityID.IsZero())
+		require.False(t, fresh.IdentityProven)
+	})
+}
+
 // TestAuthorization_CarryForwardSessionState_WrongType confirms that carrying forward from
 // an unrelated claims type is a safe no-op (no panic, no change).
 func TestAuthorization_CarryForwardSessionState_WrongType(t *testing.T) {

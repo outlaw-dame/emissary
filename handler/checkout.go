@@ -15,21 +15,17 @@ func GetCheckout(ctx *steranko.Context, factory *service.Factory, session data.S
 
 	const location = "handler.GetCheckout"
 
-	// RULE: If the buyer is already signed in as a guest Identity, then lock the checkout email to
-	// that Identity's verified address. This keeps a signed-in guest from purchasing under (and being
-	// redirected toward) a different email. Anonymous buyers pass an empty value and enter their own
-	// email at Stripe.
-	customerEmail := ""
+	// RULE: The return address comes from the request, and Stripe sends the buyer there when they
+	// cancel.  Reduce it to a path on this website first, so a crafted link cannot use the checkout
+	// page to send anyone to another website.
+	returnURL := factory.Host() + calcNextURL(ctx.QueryParam("return"))
 
-	if authorization := getAuthorization(ctx); !authorization.IdentityID.IsZero() {
-		identity := model.NewIdentity()
-		if err := factory.Identity().LoadByID(session, authorization.IdentityID, &identity); err == nil {
-			customerEmail = identity.EmailAddress
-		}
-	}
+	// RULE: If the buyer is already signed in, then lock the checkout email to the address their
+	// session already holds.  This keeps a signed-in buyer from purchasing under (and being redirected
+	// toward) a different email.  Anonymous buyers pass an empty value and enter their own at Stripe.
+	customerEmail := checkoutEmailAddress(factory, session, getAuthorization(ctx))
 
 	// Create a "checkout" session, and generate a URL where the user will checkout
-	returnURL := ctx.QueryParam("return")
 	merchantAccountService := factory.MerchantAccount()
 	checkoutURL, err := merchantAccountService.GetCheckoutURL(merchantAccount, product, returnURL, customerEmail)
 
@@ -56,23 +52,102 @@ func GetCheckoutResponse(ctx *steranko.Context, factory *service.Factory, sessio
 		return derp.Wrap(err, location, "Retrieving checkout URL")
 	}
 
+	// The page the buyer came from, now unlocked, or their guest profile when there is none
+	next := checkoutNextURL(ctx.QueryParam("return"))
+	authorization := getAuthorization(ctx)
+
 	// RULE: If the buyer is already signed in as this Identity, then they have already proven that
-	// they own its email. Send them to their profile to see the newly purchased Privilege.
-	if authorization := getAuthorization(ctx); authorization.IdentityID == privilege.IdentityID {
-		return ctx.Redirect(http.StatusSeeOther, "/@guest")
+	// they own its email. Send them back to the page they bought access to.
+	if !privilege.IdentityID.IsZero() && (authorization.IdentityID == privilege.IdentityID) {
+		return ctx.Redirect(http.StatusSeeOther, next)
+	}
+
+	// RULE: A signed-in User with no Identity yet gets the Identity of their own email address, the
+	// same one their session would have been given at sign-in (Identity.LoadForUser) had it
+	// existed then.  This trusts the User's email exactly as far as signing in already does, and no
+	// further, so their access works now instead of at the session's next revalidation.
+	if userOwnsPrivilege(factory, session, authorization, &privilege) {
+
+		authorization.IdentityID = privilege.IdentityID
+
+		if err := factory.Steranko(session).SetCookie(ctx, authorization); err != nil {
+			return derp.Wrap(err, location, "Setting authorization cookie")
+		}
+
+		return ctx.Redirect(http.StatusSeeOther, next)
 	}
 
 	// RULE: Otherwise, the buyer has NOT proven that they own the email that Stripe reported. Stripe
 	// does not verify customer emails, so authenticating the buyer as a pre-existing Identity from
 	// that email would be an account takeover. Require the standard guest-code (OTP) flow instead:
 	// send a one-time signin link to the email on the Privilege, which the buyer must click to claim
-	// the purchase and sign in. Do NOT set a session cookie here.
+	// the purchase and sign in. Do NOT set a session cookie here.  The link returns them to the page
+	// they bought access to.
 	identityService := factory.Identity()
 
-	if err := identityService.SendGuestCode(session, nil, privilege.IdentifierType, privilege.IdentifierValue); err != nil {
+	if err := identityService.SendGuestCode(session, nil, privilege.IdentifierType, privilege.IdentifierValue, next); err != nil {
 		return derp.Wrap(err, location, "Sending guest code to claim purchase")
 	}
 
 	// Tell the buyer to check their inbox to claim the purchase.
 	return executeDomainTemplate(ctx, factory, session, "checkout-claim")
+}
+
+// checkoutNextURL returns where a buyer goes after a purchase: the same-origin page they came from,
+// or their guest profile, which lists their purchases, when there is none.
+func checkoutNextURL(returnURL string) string {
+
+	if returnURL == "" {
+		return "/@guest"
+	}
+
+	return calcNextURL(returnURL)
+}
+
+// checkoutEmailAddress returns the email address that a signed-in buyer must check out with: their
+// Identity's, or else their User's.  It returns "" for an anonymous buyer, or when neither is known.
+func checkoutEmailAddress(factory *service.Factory, session data.Session, authorization model.Authorization) string {
+
+	if !authorization.IdentityID.IsZero() {
+		identity := model.NewIdentity()
+		if err := factory.Identity().LoadByID(session, authorization.IdentityID, &identity); err == nil {
+			return identity.EmailAddress
+		}
+		return ""
+	}
+
+	if authorization.IsAuthenticated() {
+		user := model.NewUser()
+		if err := factory.User().LoadByID(session, authorization.UserID, &user); err == nil {
+			return user.EmailAddress
+		}
+	}
+
+	return ""
+}
+
+// userOwnsPrivilege returns TRUE when a signed-in User whose session holds no Identity bought this
+// Privilege under their own email address: the Identity that sign-in would give their session
+// (Identity.LoadForUser) is the Identity that holds the Privilege.
+func userOwnsPrivilege(factory *service.Factory, session data.Session, authorization model.Authorization, privilege *model.Privilege) bool {
+
+	if !authorization.IsAuthenticated() || !authorization.IdentityID.IsZero() {
+		return false
+	}
+
+	if privilege.IdentityID.IsZero() || (privilege.IdentifierType != model.IdentifierTypeEmail) {
+		return false
+	}
+
+	user := model.NewUser()
+	if err := factory.User().LoadByID(session, authorization.UserID, &user); err != nil {
+		return false
+	}
+
+	identity := model.NewIdentity()
+	if err := factory.Identity().LoadForUser(session, &user, &identity); err != nil {
+		return false
+	}
+
+	return identity.IdentityID == privilege.IdentityID
 }

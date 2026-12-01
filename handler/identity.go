@@ -133,7 +133,7 @@ func PostIdentitySignin(ctx *steranko.Context, factory *service.Factory, session
 	}
 
 	// Create and send a guest signin code
-	if err := identityService.SendGuestCode(session, nil, identifierType, identifier); err != nil {
+	if err := identityService.SendGuestCode(session, nil, identifierType, identifier, ""); err != nil {
 
 		// Report the error for debugging...
 		derp.Report(derp.Wrap(err, location, "Sending Guest Code"))
@@ -201,8 +201,10 @@ func GetIdentitySigninWithJWT(ctx *steranko.Context, factory *service.Factory, s
 			return derp.Internal(location, "Unable to load/creating new Identity", identifier)
 		}
 
-		// Update the Authorization with the (new?) IdentityID
+		// Update the Authorization with the (new?) IdentityID.  The guest code proved it, so a
+		// signed-in User keeps it across revalidation even when it is not their own email's.
 		authorization.IdentityID = identity.IdentityID
+		authorization.IdentityProven = true
 
 		// Create a new JWT token and return it as a cookie
 		if err := factory.Steranko(session).SetCookie(ctx, authorization); err != nil {
@@ -226,7 +228,20 @@ func GetIdentitySigninWithJWT(ctx *steranko.Context, factory *service.Factory, s
 		}
 	}
 
-	return ctx.Redirect(http.StatusSeeOther, "/@guest")
+	return ctx.Redirect(http.StatusSeeOther, guestCodeNextURL(claims))
+}
+
+// guestCodeNextURL returns where a guest goes after signing in with a guest code: the same-origin
+// path the code carries (such as the article they bought access to), or their guest profile.
+func guestCodeNextURL(claims jwt.MapClaims) string {
+
+	next := convert.String(claims["N"])
+
+	if next == "" {
+		return "/@guest"
+	}
+
+	return calcNextURL(next)
 }
 
 // PostIdentityIdentifier allows guests to edit the identifiers for their Identity.
@@ -242,7 +257,7 @@ func PostIdentityIdentifier(ctx *steranko.Context, factory *service.Factory, ses
 	// If we're setting a new identifier, then send a guest code to the user
 	if identifierValue != "" {
 
-		if err := identityService.SendGuestCode(session, identity, identifierType, identifierValue); err != nil {
+		if err := identityService.SendGuestCode(session, identity, identifierType, identifierValue, ""); err != nil {
 			derp.Report(derp.Wrap(err, location, "Setting identifier on Identity"))
 			return inlineError(ctx, "Unable to send signin code.")
 		}
