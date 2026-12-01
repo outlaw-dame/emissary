@@ -339,10 +339,11 @@ func (service *Import) doAuthorize(record *model.Import) error {
 		return nil
 	}
 
-	// RULE: Require that the remote actor is a "Person"
-	if actor.Type() != vocab.ActorTypePerson {
+	// RULE: Require that the remote actor is a person or an organization.  An Organization is how an
+	// organization account federates (model.ActorTypeOfAccountType), so a publication can move servers too.
+	if (actor.Type() != vocab.ActorTypePerson) && (actor.Type() != vocab.ActorTypeOrganization) {
 		record.StateID = model.ImportStateAuthorizationError
-		record.Message = "The account you provided is not valid because it is a '" + actor.Type() + "' type record. You can only import from 'Person' accounts."
+		record.Message = "The account you provided is not valid because it is a '" + actor.Type() + "' type record. You can only import from 'Person' and 'Organization' accounts."
 		return nil
 	}
 

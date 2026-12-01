@@ -21,10 +21,10 @@ func TestFollowing_PublicationIDs(t *testing.T) {
 	session := newStreamTokenSession(t, database)
 	ctx := context.Background()
 
-	service := &Following{userService: &User{}, privilegeService: &Privilege{}}
+	service := &Following{userService: &User{}, privilegeService: &Privilege{}, circleService: &Circle{}}
 
 	reader := model.NewUser()
-	reader.EmailAddress = "reader@example.test"
+	reader.EmailAddress = "Reader@Example.test" // checkout kept the address in another case
 	reader.ProfileURL = "https://example.test/@reader"
 
 	// A creator on this server who declares nothing, and whom the reader pays by email
@@ -37,10 +37,46 @@ func TestFollowing_PublicationIDs(t *testing.T) {
 	privilege := model.NewPrivilege()
 	privilege.UserID = creator.UserID
 	privilege.IdentifierType = model.IdentifierTypeEmail
-	privilege.IdentifierValue = reader.EmailAddress
+	privilege.IdentifierValue = "READER@example.TEST" // and the buyer typed it in yet another
+	privilege.RemotePurchaseID = "purchase_1"
 	privilege.CreateDate = 1
 	_, err = database.Collection("Privilege").InsertOne(ctx, privilege)
 	require.NoError(t, err)
+
+	// Two more creators here: one whose free tier (a featured Circle) the reader joined, and one who put
+	// the reader in a private Circle of their own
+	newCreator := func(username string) model.User {
+		user := model.NewUser()
+		user.ProfileURL = "https://example.test/@" + username
+		user.CreateDate = 1
+		_, insertErr := database.Collection("User").InsertOne(ctx, user)
+		require.NoError(t, insertErr)
+		return user
+	}
+
+	inCircle := func(owner model.User, featured bool) {
+		circle := model.NewCircle()
+		circle.UserID = owner.UserID
+		circle.Name = "Tier"
+		circle.IsFeatured = featured
+		circle.CreateDate = 1
+		_, insertErr := database.Collection("Circle").InsertOne(ctx, circle)
+		require.NoError(t, insertErr)
+
+		membership := model.NewPrivilege()
+		membership.UserID = owner.UserID
+		membership.CircleID = circle.CircleID
+		membership.IdentifierType = model.IdentifierTypeActivityPub
+		membership.IdentifierValue = reader.ProfileURL
+		membership.CreateDate = 1
+		_, insertErr = database.Collection("Privilege").InsertOne(ctx, membership)
+		require.NoError(t, insertErr)
+	}
+
+	freeTier := newCreator("freetier")
+	friend := newCreator("friend")
+	inCircle(freeTier, true)
+	inCircle(friend, false)
 
 	insert := func(change func(*model.Following)) primitive.ObjectID {
 		following := model.NewFollowing()
@@ -59,6 +95,8 @@ func TestFollowing_PublicationIDs(t *testing.T) {
 	articles := insert(func(f *model.Following) { f.HasArticles = true })
 	bot := insert(func(f *model.Following) { f.AccountType = model.AccountTypeCreator; f.IsBot = true })
 	paid := insert(func(f *model.Following) { f.ProfileURL = creator.ProfileURL })
+	free := insert(func(f *model.Following) { f.ProfileURL = freeTier.ProfileURL })
+	private := insert(func(f *model.Following) { f.ProfileURL = friend.ProfileURL })
 
 	// Another reader's follow of the same writer is not this reader's
 	insert(func(f *model.Following) { f.UserID = primitive.NewObjectID(); f.AccountType = model.AccountTypeWriter })
@@ -66,8 +104,9 @@ func TestFollowing_PublicationIDs(t *testing.T) {
 	result, err := service.PublicationIDs(session, &reader)
 	require.NoError(t, err)
 
-	require.Equal(t, map[primitive.ObjectID]bool{writer: true, subscribed: true, articles: true, paid: true}, result)
+	require.Equal(t, map[primitive.ObjectID]bool{writer: true, subscribed: true, articles: true, paid: true, free: true}, result)
 	require.False(t, result[plain])
+	require.False(t, result[private], "a private Circle the creator chose is not the reader's subscription")
 	require.False(t, result[bot])
 
 	// The subscription ends: the creator's posts go back to For You

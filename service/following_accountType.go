@@ -108,15 +108,26 @@ func (service *Following) PublicationIDs(session data.Session, user *model.User)
 }
 
 // subscribedActorURLs returns the ActivityPub actor URLs of the local Users this User subscribes to,
-// matched by the email address or actor URL each Privilege is bound to.  Every Privilege counts: a
-// paid purchase, and a free tier's Circle membership, which is a Subscribe as much as a payment is.
+// matched by the email address or actor URL each Privilege is bound to.  A purchase counts, and so does
+// membership in a Circle the creator features on their profile, which is a free tier's Subscribe.  A
+// Circle the creator keeps unfeatured (a private Friends list) is their choice, not the reader's, so it
+// does not count.  The email matches without regard to case, because a Privilege keeps the address as the
+// buyer typed it at checkout.
 func (service *Following) subscribedActorURLs(session data.Session, user *model.User) (map[string]bool, error) {
 
 	const location = "service.Following.subscribedActorURLs"
 
 	result := make(map[string]bool)
 
-	privileges, err := service.privilegeService.RangeByIdentifiers(session, user.EmailAddress, "", user.ActivityPubURL())
+	clauses := []exp.Expression{
+		exp.Equal("identifierType", model.IdentifierTypeActivityPub).AndEqual("identifierValue", user.ActivityPubURL()),
+	}
+
+	if emailAddress := model.NormalizeEmailAddress(user.EmailAddress); emailAddress != "" {
+		clauses = append(clauses, exp.Equal("identifierType", model.IdentifierTypeEmail).AndEqual("identifierValue", emailAddress))
+	}
+
+	privileges, err := service.privilegeService.Range(session, exp.Or(clauses...), option.CaseSensitive(false))
 
 	if err != nil {
 		return nil, derp.Wrap(err, location, "Loading Privileges")
@@ -125,7 +136,35 @@ func (service *Following) subscribedActorURLs(session data.Session, user *model.
 	creatorIDs := make(map[primitive.ObjectID]bool)
 
 	for privilege := range privileges {
-		creatorIDs[privilege.UserID] = true
+
+		if creatorIDs[privilege.UserID] {
+			continue
+		}
+
+		if privilege.IsPurchase() {
+			creatorIDs[privilege.UserID] = true
+			continue
+		}
+
+		if !privilege.IsCircle() {
+			continue
+		}
+
+		circle := model.NewCircle()
+
+		if err := service.circleService.LoadByID(session, privilege.UserID, privilege.CircleID, &circle); err != nil {
+
+			// A Circle deleted since is no longer anyone's tier
+			if derp.IsNotFound(err) {
+				continue
+			}
+
+			return nil, derp.Wrap(err, location, "Loading Circle", privilege.CircleID)
+		}
+
+		if circle.IsFeatured {
+			creatorIDs[privilege.UserID] = true
+		}
 	}
 
 	for creatorID := range creatorIDs {
