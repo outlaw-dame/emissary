@@ -1,0 +1,17 @@
+<!-- The save-for-later button for one post (?url=).  It posts the opposite of its state to the bookmark action,
+     which answers with this same button, redrawn. -->
+{{- $url := .QueryParam "url" -}}
+{{- $saved := .IsBookmarked $url -}}
+
+<button
+	type="button"
+	class="turboclick{{if $saved}} selected{{end}}"
+	hx-post="/@me/newsfeed/bookmark?url={{$url | urlquery}}&value={{if $saved}}false{{else}}true{{end}}"
+	hx-target="this"
+	hx-swap="outerHTML"
+	hx-push-url="false"
+	aria-pressed="{{if $saved}}true{{else}}false{{end}}"
+	aria-label="{{if $saved}}Saved for later{{else}}Save for later{{end}}"
+	data-bookmark-url="{{$url}}">
+	{{- if $saved -}}{{iconFilled "clock"}} Saved{{- else -}}{{icon "clock"}} Save{{- end -}}
+</button>
