@@ -10,6 +10,7 @@ import (
 	"github.com/benpate/data/option"
 	"github.com/benpate/derp"
 	"github.com/benpate/exp"
+	"github.com/benpate/hannibal/vocab"
 	"github.com/benpate/rosetta/mapof"
 	"github.com/benpate/rosetta/schema"
 	"github.com/benpate/turbine/queue"
@@ -128,7 +129,7 @@ func (service *Bookmark) Set(session data.Session, userID primitive.ObjectID, ur
 
 	const location = "service.Bookmark.Set"
 
-	inserted, err := queries.UpsertBookmark(session.Context(), service.collection(session), userID, url, time.Now().UnixMilli())
+	inserted, err := queries.UpsertBookmark(session.Context(), service.collection(session), userID, url, service.KindFromNewsFeed(session, userID, url), time.Now().UnixMilli())
 
 	if err != nil {
 		return derp.Wrap(err, location, "Saving Bookmark", url)
@@ -155,10 +156,13 @@ func (service *Bookmark) SaveSnapshot(session data.Session, userID primitive.Obj
 	return nil
 }
 
-// SetStatus records that a saved post can no longer be shown, keeping whatever snapshot it has
+// SetStatus records that a saved post can no longer be shown, keeping whatever snapshot it has, and fills in its
+// kind from the User's feed when the bookmark has none, so it still lists under the right segment
 func (service *Bookmark) SetStatus(session data.Session, userID primitive.ObjectID, url string, status string) error {
 
-	if err := queries.SetBookmarkStatus(session.Context(), service.collection(session), userID, url, status); err != nil {
+	kind := service.KindFromNewsFeed(session, userID, url)
+
+	if err := queries.SetBookmarkStatus(session.Context(), service.collection(session), userID, url, status, kind, time.Now().UnixMilli()); err != nil {
 		return derp.Wrap(err, "service.Bookmark.SetStatus", "Saving status", url)
 	}
 
@@ -209,4 +213,23 @@ func (service *Bookmark) FilterBookmarked(session data.Session, userID primitive
 	}
 
 	return result, nil
+}
+
+// KindFromNewsFeed returns the kind of a saved post as the User's own feed knows it: an article when its
+// NewsItem's socialRole is Article, a note for any other NewsItem, and "" when the post is not in their feed.
+func (service *Bookmark) KindFromNewsFeed(session data.Session, userID primitive.ObjectID, url string) string {
+
+	item := model.NewNewsItem()
+
+	criteria := exp.Equal("userId", userID).AndEqual("url", url).AndEqual("deleteDate", 0)
+
+	if err := session.Collection("NewsItem").Load(criteria, &item, option.Fields("socialRole")); err != nil {
+		return ""
+	}
+
+	if item.SocialRole == vocab.ObjectTypeArticle {
+		return model.BookmarkKindArticle
+	}
+
+	return model.BookmarkKindNote
 }

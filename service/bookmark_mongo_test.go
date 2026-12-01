@@ -35,7 +35,7 @@ func TestBookmark_Set_IsOneAtomicWrite(t *testing.T) {
 		wait.Go(func() {
 			// Each writer gets its own session, as a second server would
 			writer := newStreamTokenSession(t, database)
-			ok, err := queries.UpsertBookmark(writer.Context(), writer.Collection("Bookmark"), userID, url, 1)
+			ok, err := queries.UpsertBookmark(writer.Context(), writer.Collection("Bookmark"), userID, url, "", 1)
 			require.NoError(t, err)
 			inserted <- ok
 		})
@@ -74,7 +74,7 @@ func TestBookmark_SnapshotAndStatus(t *testing.T) {
 	userID := primitive.NewObjectID()
 	url := "https://remote.example/articles/1"
 
-	_, err := queries.UpsertBookmark(ctx, session.Collection("Bookmark"), userID, url, 1)
+	_, err := queries.UpsertBookmark(ctx, session.Collection("Bookmark"), userID, url, "", 1)
 	require.NoError(t, err)
 
 	snapshot := model.BookmarkSnapshot{Title: "Field Notes", TakenDate: 5}
@@ -105,4 +105,47 @@ func TestBookmark_SnapshotAndStatus(t *testing.T) {
 	count, err := database.Collection("Bookmark").CountDocuments(ctx, bson.M{"userId": userID})
 	require.NoError(t, err)
 	require.Zero(t, count)
+}
+
+// TestBookmark_KindFromTheFeed gives a bookmark its kind at save time from the User's own feed, and keeps one
+// that is gone before its first snapshot in the Saved list
+func TestBookmark_KindFromTheFeed(t *testing.T) {
+
+	database := newDomainTestDatabase(t)
+	session := newStreamTokenSession(t, database)
+	service := &Bookmark{}
+	ctx := context.Background()
+	userID := primitive.NewObjectID()
+
+	article := model.NewNewsItem()
+	article.UserID = userID
+	article.URL = "https://remote.example/articles/1"
+	article.SocialRole = "Article"
+	article.CreateDate = 1
+	_, err := database.Collection("NewsItem").InsertOne(ctx, article)
+	require.NoError(t, err)
+
+	note := model.NewNewsItem()
+	note.UserID = userID
+	note.URL = "https://remote.example/notes/1"
+	note.SocialRole = "Note"
+	note.CreateDate = 1
+	_, err = database.Collection("NewsItem").InsertOne(ctx, note)
+	require.NoError(t, err)
+
+	require.NoError(t, service.Set(session, userID, article.URL))
+	require.NoError(t, service.Set(session, userID, note.URL))
+	require.NoError(t, service.Set(session, userID, "https://elsewhere.example/unknown"))
+
+	articles, err := service.QueryByUserAndKind(session, userID, model.BookmarkKindArticle, nil)
+	require.NoError(t, err)
+	require.Len(t, articles, 1, "the article lists before any snapshot")
+	require.Equal(t, article.URL, articles[0].URL)
+
+	// A post unknown to the feed and gone before its snapshot keeps no kind; one known to the feed does
+	require.NoError(t, service.SetStatus(session, userID, article.URL, model.BookmarkStatusGone))
+	articles, err = service.QueryByUserAndKind(session, userID, model.BookmarkKindArticle, nil)
+	require.NoError(t, err)
+	require.Len(t, articles, 1)
+	require.True(t, articles[0].IsUnavailable())
 }

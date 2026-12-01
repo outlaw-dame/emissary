@@ -30,9 +30,17 @@ const (
 	AccountTypeOrganization = "organization"
 )
 
-// AccountTypeProperty is the actor property that carries an account type to other servers.  Only
+// AccountTypeProperty is the actor property that carries an account type to other servers.  It is a plain
+// term, declared in the actor's @context (ContextAccountType), never "emissary:accountType": every remote load
+// passes through assanitizer, which strips the reserved "emissary:" namespace at the trust boundary, so a
+// prefixed property would never reach the server reading it.  Only
 // servers that understand it read it; everyone else sees the actor's ordinary `type`.
-const AccountTypeProperty = "emissary:accountType"
+const AccountTypeProperty = "accountType"
+
+// ContextAccountType declares the accountType term for JSON-LD readers, under Emissary's own namespace
+var ContextAccountType = map[string]any{
+	AccountTypeProperty: "https://emissary.dev/ns#accountType",
+}
 
 // AccountTypes returns every account type, in the order a form lists them.
 func AccountTypes() []string {
@@ -70,7 +78,7 @@ func IsPublicationAccountType(accountType string) bool {
 }
 
 // AccountTypeOfActor reads the account type and automation flag from a remote actor document.
-// A declared `emissary:accountType` wins; otherwise an ActivityStreams Organization is an
+// A declared `accountType` wins; otherwise an ActivityStreams Organization is an
 // organization and everyone else is standard.  An Application or Service actor is automated,
 // whatever its account type, as Mastodon reads `bot`.
 func AccountTypeOfActor(actor streams.Document) (accountType string, isBot bool) {

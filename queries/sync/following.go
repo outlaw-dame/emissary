@@ -64,6 +64,23 @@ func Following(ctx context.Context, database *mongo.Database) error {
 			}),
 		},
 
+		// The three signals Following.PublicationIDs matches, one index per branch of its $or, so finding a
+		// User's publications reads the publications and not every Following they have
+		"idx_Following_User_AccountType": mongo.IndexModel{
+			Keys:    bson.D{{Key: "userId", Value: 1}, {Key: "accountType", Value: 1}},
+			Options: options.Index().SetPartialFilterExpression(bson.M{"deleteDate": 0}),
+		},
+
+		"idx_Following_User_Relation": mongo.IndexModel{
+			Keys:    bson.D{{Key: "userId", Value: 1}, {Key: "relation", Value: 1}},
+			Options: options.Index().SetPartialFilterExpression(bson.M{"deleteDate": 0}),
+		},
+
+		"idx_Following_User_HasArticles": mongo.IndexModel{
+			Keys:    bson.D{{Key: "userId", Value: 1}, {Key: "hasArticles", Value: 1}},
+			Options: options.Index().SetPartialFilterExpression(bson.M{"deleteDate": 0}),
+		},
+
 		"idx_Following_NextPoll": mongo.IndexModel{
 			Keys: bson.D{
 				{Key: "nextPoll", Value: 1},
