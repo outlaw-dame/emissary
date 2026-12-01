@@ -45,6 +45,10 @@ func PreProcessor(task *queue.Task) error {
 	case "SendWebPushNotification":
 		task.Priority = 16
 
+	// A post the User just saved: one fetch, usually from the cache, so the Saved list can show it
+	case "SnapshotBookmark":
+		task.Priority = 16
+
 	// Every StreamSource sync runs here, whether Sync Now or a webhook asked for it.  The priority
 	// alone does not make one immediate: turbine will not run a SIGNED task from memory, so a
 	// webhook's deduplicated task still waits for the storage poller.

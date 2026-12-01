@@ -31,5 +31,17 @@ func Bookmark(ctx context.Context, database *mongo.Database) error {
 				SetUnique(true).
 				SetPartialFilterExpression(bson.M{"deleteDate": 0}),
 		},
+
+		// idx_Bookmark_UserCreate serves a User's whole list, newest saved first, paged by createDate
+		"idx_Bookmark_UserCreate": mongo.IndexModel{
+			Keys:    bson.D{{Key: "userId", Value: 1}, {Key: "createDate", Value: -1}},
+			Options: options.Index().SetPartialFilterExpression(bson.M{"deleteDate": 0}),
+		},
+
+		// idx_Bookmark_UserKind serves one kind of the list (the Newsfeed's Saved articles)
+		"idx_Bookmark_UserKind": mongo.IndexModel{
+			Keys:    bson.D{{Key: "userId", Value: 1}, {Key: "kind", Value: 1}, {Key: "createDate", Value: -1}},
+			Options: options.Index().SetPartialFilterExpression(bson.M{"deleteDate": 0}),
+		},
 	})
 }

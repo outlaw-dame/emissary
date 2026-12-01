@@ -340,3 +340,12 @@ Qwerty's Newsfeed puts writers, journalists, creators, and organizations in Subs
 - **A subscription held on this server.** Any Privilege, paid or a free tier's Circle, bound to the User's email or actor URL, makes its creator's Following a publication. It lives in Privilege records, so it is read at query time and never copied onto the Following, and it lapses when the Privilege is deleted.
 
 An automated account (`isBot`: an Application or Service actor) is never a publication, whatever it declares, as the design keeps bots out of Subscriptions. Following a publication shows only its free, public posts; that is the paywall's job (`PublishedContentHTML`, circles), not this classification's.
+
+## A bookmark keeps a plain-text copy of the post, and never vanishes on its own
+
+Mastodon and Bluesky store only a pointer: Mastodon's list drops a deleted post without a word, and Bluesky's app hides a post the reader has blocked. Emissary's cached documents also expire after seven days. So `Bookmark.Set` is one atomic upsert (`queries.UpsertBookmark`, which reads a duplicate-key error as "another server saved it first"), and a new bookmark queues `SnapshotBookmark` post-commit. The task loads the post through the User's own client and stores `kind` (article or note), a `BookmarkSnapshot` of plain text and http(s) URLs only (`NewBookmarkSnapshot` strips HTML and refuses other schemes), or a `status` of `gone` (404/410) or `hidden` (any other 4xx, including the User's own rules). A late snapshot writes only those fields and matches only a live row, so it cannot bring back a bookmark the User removed.
+
+- **The list shows every bookmark, and says when the original is unavailable.** Never filter one out for being gone or hidden; show the snapshot and the reason.
+- **Nothing about a bookmark is public.** No count, no notification to the author, nothing federates. Bluesky's public `bookmarkCount` is the mistake not to copy.
+- **The Saved segment lists articles** (`QueryByUserAndKind`, `Inbox.SavedArticles`), as the Qwerty design separates saved articles from bookmarked notes. A bookmark joins it once its snapshot names its kind, moments after the save.
+- **Removing keeps the row until the page reloads.** The button swaps alone and offers Save again, which is the undo (Bluesky shows an Undo toast; Mastodon has none).

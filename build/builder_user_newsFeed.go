@@ -401,6 +401,60 @@ func (w Inbox) Annotations() (QueryBuilder[model.Annotation], error) {
 	return result, nil
 }
 
+// Bookmarks returns a page of the signed-in User's bookmarks ("saved for later"), newest first, at most
+// 30 of them.  ?createDate=LT:n pages through the list.
+func (w Inbox) Bookmarks() (sliceof.Object[model.Bookmark], error) {
+
+	const location = "build.NewsFeed.Bookmarks"
+
+	if w.AuthenticatedID().IsZero() {
+		return nil, derp.Unauthorized(location, "Must be signed in to view bookmarks")
+	}
+
+	criteria := builder.NewBuilder().Int("createDate").Evaluate(w._request.URL.Query())
+
+	result, err := w._factory.Bookmark().QueryByUser(w._session, w.AuthenticatedID(), criteria, option.MaxRows(30))
+
+	if err != nil {
+		return nil, derp.Wrap(err, location, "Loading bookmarks")
+	}
+
+	return result, nil
+}
+
+// SavedArticles returns a page of the long-form articles the signed-in User saved, newest saved first, at
+// most 30.  It is the Newsfeed's Saved segment.  A post appears once its snapshot is taken, which
+// SnapshotBookmark does moments after the save; until then its kind is unknown.  ?createDate=LT:n pages.
+func (w Inbox) SavedArticles() (sliceof.Object[model.Bookmark], error) {
+
+	const location = "build.NewsFeed.SavedArticles"
+
+	if w.AuthenticatedID().IsZero() {
+		return nil, derp.Unauthorized(location, "Must be signed in to view saved articles")
+	}
+
+	criteria := builder.NewBuilder().Int("createDate").Evaluate(w._request.URL.Query())
+
+	result, err := w._factory.Bookmark().QueryByUserAndKind(w._session, w.AuthenticatedID(), model.BookmarkKindArticle, criteria, option.MaxRows(30))
+
+	if err != nil {
+		return nil, derp.Wrap(err, location, "Loading saved articles")
+	}
+
+	return result, nil
+}
+
+// IsBookmarked returns TRUE when the signed-in User has saved the post at this URL for later
+func (w Inbox) IsBookmarked(url string) bool {
+
+	if w.AuthenticatedID().IsZero() || (url == "") {
+		return false
+	}
+
+	bookmark := model.NewBookmark()
+	return w._factory.Bookmark().LoadByUserAndURL(w._session, w.AuthenticatedID(), url, &bookmark) == nil
+}
+
 // IsInboxEmpty returns TRUE if the inbox has no results and there are no filters applied
 // This corresponds to there being NOTHING in the inbox, instead of just being filtered out.
 func (w Inbox) IsInboxEmpty(inbox []model.NewsItem) bool {
