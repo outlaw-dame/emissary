@@ -87,6 +87,9 @@ func (consumer Consumer) Run(task queue.Task) queue.Result {
 	case "RefreshRemoteProfile":
 		return WithFactory(consumer.serverFactory, args, RefreshRemoteProfile)
 
+	case "SnapshotBookmark":
+		return WithUser(consumer.serverFactory, args, SnapshotBookmark)
+
 	case "ProcessInboxReaction":
 		return WithUser(consumer.serverFactory, args, ProcessInboxReaction)
 

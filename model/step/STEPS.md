@@ -831,6 +831,27 @@ Marks every unread item in the folder named by the `folderId` query parameter as
 
 ---
 
+## set-bookmark
+
+Saves or removes the signed-in User's private bookmark ("save for later") on a post, on `POST`. A bookmark is keyed by the post's URL, belongs to one User, and never federates. Requires an authenticated user. The URL must be an absolute `http` or `https` address of at most 2048 characters, and the value must be `true` (save) or `false` (remove); anything else is refused before the database is touched. Saving an already-saved post, or removing one that is not saved, changes nothing. A `GET` changes nothing.
+
+**Attributes**
+
+| Name | Type | Description |
+| ---- | ---- | ----------- |
+| `url` | template | The post to bookmark. Defaults to the `url` query parameter. |
+| `value` | template | `true` saves the bookmark and `false` removes it. Defaults to the `value` query parameter. |
+
+<br>
+
+**Example**
+
+```hjson
+{do: "set-bookmark"}
+```
+
+---
+
 ## mark-notifications-read
 
 Marks all of the current User's notifications as read.
