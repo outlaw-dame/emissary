@@ -733,6 +733,8 @@ func makeApplicationRoutes(factory *server.Factory, e *echo.Echo) {
 	e.HEAD("/@:userId/pub/collections/:collectionId", handler.WithActorAndUser(factory, ap_user.GetCollection))
 	e.GET("/@:userId/pub/featured", handler.WithUser(factory, ap_user.GetFeaturedCollection))
 	e.HEAD("/@:userId/pub/featured", handler.WithUser(factory, ap_user.GetFeaturedCollection))
+	e.GET("/@:userId/pub/featuredTags", handler.WithUser(factory, ap_user.GetFeaturedTagsCollection))
+	e.HEAD("/@:userId/pub/featuredTags", handler.WithUser(factory, ap_user.GetFeaturedTagsCollection))
 	e.GET("/@:userId/pub/followers", handler.WithUser(factory, ap_user.GetFollowersCollection))
 	e.HEAD("/@:userId/pub/followers", handler.WithUser(factory, ap_user.GetFollowersCollection))
 	e.GET("/@:userId/pub/following", handler.WithUser(factory, ap_user.GetFollowingCollection))
