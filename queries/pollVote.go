@@ -46,8 +46,11 @@ func PollVoteInsert(ctx context.Context, collection data.Collection, vote *model
 // on an anyOf poll arrives a choice at a time.  It returns FALSE when the ballot already held the
 // choice (a redelivery), so nothing changed.
 //
-// Two upserts for the same new ballot can race; the loser's insert is refused by the unique index,
-// and it retries once as a plain update of the ballot that won.
+// It tries a plain update first, so a ballot that already exists never meets the unique index: inside
+// a transaction (every inbox POST runs in one) a duplicate-key error aborts the whole transaction.
+// Only a first choice upserts.  Two upserts for the same new ballot can race: outside a transaction
+// the loser retries once as a plain update; inside one, its transaction is aborted and the sender's
+// retry finds the ballot and takes the update path.
 func PollVoteAddChoice(ctx context.Context, collection data.Collection, vote *model.PollVote, choice int) (bool, error) {
 
 	const location = "queries.PollVoteAddChoice"
@@ -56,6 +59,17 @@ func PollVoteAddChoice(ctx context.Context, collection data.Collection, vote *mo
 
 	if m == nil {
 		return false, derp.Internal(location, "Invalid collection")
+	}
+
+	// A ballot that exists takes the choice with a plain update
+	existing, err := m.UpdateOne(ctx, bson.M{"pollId": vote.PollID, "voterUrl": vote.VoterURL}, bson.M{"$addToSet": bson.M{"choices": choice}})
+
+	if err != nil {
+		return false, derp.Wrap(err, location, "Adding choice to ballot", vote.PollID, vote.VoterURL)
+	}
+
+	if existing.MatchedCount > 0 {
+		return existing.ModifiedCount > 0, nil
 	}
 
 	filter := bson.M{

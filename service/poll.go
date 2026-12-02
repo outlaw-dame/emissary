@@ -136,6 +136,25 @@ func (service *Poll) View(session data.Session, stream *model.Stream, userID pri
 	return model.NewPollView(stream, service.Tally(session, stream), userID, ballot.Choices, time.Now())
 }
 
+// hasBallot returns TRUE if the voter already has a ballot on the poll.  The unique index is what
+// refuses a second ballot; this read only keeps the common case (a second vote, a redelivery) from
+// meeting it, because inside a transaction a duplicate-key error aborts the whole transaction.
+func (service *Poll) hasBallot(session data.Session, pollID string, voterURL string) (bool, error) {
+
+	ballot := model.NewPollVote()
+
+	if err := queries.PollVoteLoad(session.Context(), service.collection(session), pollID, voterURL, &ballot); err != nil {
+
+		if derp.IsNotFound(err) {
+			return false, nil
+		}
+
+		return false, derp.Wrap(err, "service.Poll.hasBallot", "Loading ballot", pollID)
+	}
+
+	return true, nil
+}
+
 /******************************************
  * Voting on local polls
  ******************************************/
@@ -161,6 +180,12 @@ func (service *Poll) Vote(session data.Session, user *model.User, stream *model.
 
 	if err := stream.Poll.ValidateChoices(choices); err != nil {
 		return derp.Wrap(err, location, "Invalid choices", derp.WithCode(http.StatusUnprocessableEntity))
+	}
+
+	if voted, err := service.hasBallot(session, stream.StreamID.Hex(), user.ActivityPubURL()); err != nil {
+		return derp.Wrap(err, location, "Checking ballot", stream.StreamID)
+	} else if voted {
+		return errAlreadyVoted(location)
 	}
 
 	vote := model.NewPollVote()
@@ -244,7 +269,9 @@ func (service *Poll) ReceiveVote(session data.Session, user *model.User, activit
 
 	if stream.Poll.Multiple {
 		changed, err = queries.PollVoteAddChoice(session.Context(), service.collection(session), &vote, choice)
-	} else {
+	} else if voted, loadErr := service.hasBallot(session, vote.PollID, vote.VoterURL); loadErr != nil {
+		err = loadErr
+	} else if !voted {
 		changed, err = queries.PollVoteInsert(session.Context(), service.collection(session), &vote)
 	}
 
@@ -352,6 +379,12 @@ func (service *Poll) VoteRemote(session data.Session, user *model.User, question
 
 	if err := rules.ValidateChoices(choices); err != nil {
 		return derp.Wrap(err, location, "Invalid choices", derp.WithCode(http.StatusUnprocessableEntity))
+	}
+
+	if voted, err := service.hasBallot(session, poll.URL, user.ActivityPubURL()); err != nil {
+		return derp.Wrap(err, location, "Checking ballot", poll.URL)
+	} else if voted {
+		return errAlreadyVoted(location)
 	}
 
 	vote := model.NewPollVote()

@@ -95,15 +95,17 @@ func PostPollVotesHandler(serverFactory *server.Factory) echo.HandlerFunc {
 			return derp.Wrap(err, location, "Reading choices")
 		}
 
-		factory, session, cancel, err := statusSession(serverFactory, ctx.Request().Host, location)
+		factory, err := serverFactory.ByHostname(ctx.Request().Host)
 
 		if err != nil {
-			return err
+			return derp.Wrap(err, location, "Unrecognized Domain")
 		}
 
-		defer cancel()
-
-		result, err := votePoll(factory, session, auth, ctx.Param("id"), choices, location)
+		// RULE: The ballot, the vote's delivery, and the queued Update commit together or not at all,
+		// and the tasks are published only after the commit (postcommit)
+		result, err := factory.WithTransaction(ctx.Request().Context(), func(session data.Session) (any, error) {
+			return votePoll(factory, session, auth, ctx.Param("id"), choices, location)
+		})
 
 		if err != nil {
 			return err
