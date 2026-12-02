@@ -264,6 +264,25 @@ func (service *Notification) LoadByActivityID(session data.Session, userID primi
 	return service.Load(session, criteria, notification)
 }
 
+// wasDeleted returns TRUE when the User held a Notification for this activity that has since been deleted (and
+// not yet purged).  An empty activityID matches nothing.
+func (service *Notification) wasDeleted(session data.Session, userID primitive.ObjectID, activityID string) (bool, error) {
+
+	if activityID == "" {
+		return false, nil
+	}
+
+	count, err := service.collection(session).Count(
+		exp.Equal("userId", userID).AndEqual("activityId", activityID).AndGreaterThan("deleteDate", 0),
+	)
+
+	if err != nil {
+		return false, derp.Wrap(err, "service.Notification.wasDeleted", "Counting deleted Notifications", userID, activityID)
+	}
+
+	return count > 0, nil
+}
+
 // LoadOrCreate loads an existing Notification for (userID, activityID) or returns a new,
 // unsaved Notification if none exists.  Used to dedup Update-vs-Create re-notification.
 func (service *Notification) LoadOrCreate(session data.Session, userID primitive.ObjectID, activityID string) (model.Notification, error) {

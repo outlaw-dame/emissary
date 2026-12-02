@@ -6704,7 +6704,8 @@
 						"notificationChannels[1]": "removed",
 						"notificationChannels[2]": "removed",
 						"notificationChannels[3]": "removed",
-						"notificationChannels[4]": "removed"
+						"notificationChannels[4]": "removed",
+						"notificationChannels[5]": "removed"
 					},
 					"types": {
 						"notificationChannels": "*sliceof.String"
@@ -6716,7 +6717,8 @@
 						"notificationChannels[1]": "removed",
 						"notificationChannels[2]": "removed",
 						"notificationChannels[3]": "removed",
-						"notificationChannels[4]": "removed"
+						"notificationChannels[4]": "removed",
+						"notificationChannels[5]": "removed"
 					},
 					"types": {
 						"notificationChannels": "*sliceof.String"
@@ -6732,7 +6734,8 @@
 						"notificationChannels[1]": "string DIRECT_MESSAGE",
 						"notificationChannels[2]": "removed",
 						"notificationChannels[3]": "removed",
-						"notificationChannels[4]": "removed"
+						"notificationChannels[4]": "removed",
+						"notificationChannels[5]": "removed"
 					},
 					"types": {
 						"notificationChannels": "*sliceof.String"
@@ -6926,6 +6929,7 @@
 		},
 		"template:user-settings/visibility-form/0:edit": {
 			"fields": [
+				"allowRecommend (toggle, schema.Boolean)",
 				"isBridgeBluesky (toggle, schema.Boolean)",
 				"isDiscoverable (toggle, schema.Boolean)",
 				"isIndexable (toggle, schema.Boolean)",
@@ -6934,6 +6938,7 @@
 			"scenarios": {
 				"absent": {
 					"types": {
+						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
@@ -6942,6 +6947,7 @@
 				},
 				"empty": {
 					"types": {
+						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
@@ -6950,6 +6956,7 @@
 				},
 				"hostile": {
 					"types": {
+						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
@@ -6963,6 +6970,7 @@
 						"isPublic": "bool true"
 					},
 					"types": {
+						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",

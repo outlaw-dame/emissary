@@ -319,8 +319,9 @@ func makeApplicationRoutes(factory *server.Factory, e *echo.Echo) {
 	// Not in toot: Ice Cubes' Explore tab reads these. Trending tags are the admins' featured tags
 	e.GET("/api/v1/trends/tags", handler.MastodonTrendsTags(factory))
 	e.HEAD("/api/v1/trends/tags", handler.MastodonTrendsTags(factory))
-	e.GET("/api/v1/suggestions", handler.GetEmptyList)
-	e.HEAD("/api/v1/suggestions", handler.GetEmptyList)
+	// Not in toot: the deprecated v1 follow suggestions, the same accounts as v2 below
+	e.GET("/api/v1/suggestions", handler.MastodonSuggestionsV1(factory))
+	e.HEAD("/api/v1/suggestions", handler.MastodonSuggestionsV1(factory))
 	// Not in toot: Mastodon's streaming API, over a websocket
 	e.GET("/api/v1/streaming", handler.MastodonStreaming(factory))
 	e.HEAD("/api/v1/streaming", handler.MastodonStreaming(factory))
@@ -739,6 +740,12 @@ func makeApplicationRoutes(factory *server.Factory, e *echo.Echo) {
 	e.HEAD("/@:userId/pub/featured", handler.WithUser(factory, ap_user.GetFeaturedCollection))
 	e.GET("/@:userId/pub/featuredTags", handler.WithUser(factory, ap_user.GetFeaturedTagsCollection))
 	e.HEAD("/@:userId/pub/featuredTags", handler.WithUser(factory, ap_user.GetFeaturedTagsCollection))
+	e.GET("/@:userId/pub/featuredCollections", handler.WithUser(factory, ap_user.GetFeaturedCollections))
+	e.HEAD("/@:userId/pub/featuredCollections", handler.WithUser(factory, ap_user.GetFeaturedCollections))
+	e.GET("/@:userId/pub/featuredCollections/recommends", handler.WithUser(factory, ap_user.GetRecommendsCollection))
+	e.HEAD("/@:userId/pub/featuredCollections/recommends", handler.WithUser(factory, ap_user.GetRecommendsCollection))
+	e.GET("/@:userId/pub/featureAuthorizations/:authorizationId", handler.WithUser(factory, ap_user.GetFeatureAuthorization))
+	e.HEAD("/@:userId/pub/featureAuthorizations/:authorizationId", handler.WithUser(factory, ap_user.GetFeatureAuthorization))
 	e.GET("/@:userId/pub/followers", handler.WithUser(factory, ap_user.GetFollowersCollection))
 	e.HEAD("/@:userId/pub/followers", handler.WithUser(factory, ap_user.GetFollowersCollection))
 	e.GET("/@:userId/pub/following", handler.WithUser(factory, ap_user.GetFollowingCollection))
@@ -829,6 +836,14 @@ func makeApplicationRoutes(factory *server.Factory, e *echo.Echo) {
 		e.GET("/api/v1/polls/:id", mastodon.GetPollHandler(factory), tootecho.WithHost)
 		e.POST("/api/v1/polls/:id/votes", mastodon.PostPollVotesHandler(factory), tootecho.WithHost)
 	})
+
+	// Not in toot: follow suggestions with Mastodon 4.3's `sources`, which toot's Suggestion lacks, and their
+	// dismissal, which toot scopes as `read` where Mastodon requires `write` or `write:accounts`.  The toot API
+	// leaves both nil, so toot-echo registers neither route; these come AFTER toot-echo anyway, because Echo
+	// keeps the last handler registered for a method and path (server_routes_suggestions_test.go)
+	e.GET("/api/v2/suggestions", handler.MastodonSuggestionsV2(factory))
+	e.HEAD("/api/v2/suggestions", handler.MastodonSuggestionsV2(factory))
+	e.DELETE("/api/v1/suggestions/:account_id", handler.MastodonDeleteSuggestion(factory))
 }
 
 // refuseHead answers 405 Method Not Allowed, naming GET as the method this route serves.

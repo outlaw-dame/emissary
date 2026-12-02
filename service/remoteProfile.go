@@ -74,6 +74,66 @@ func (service *RemoteProfile) Queue(session data.Session, actorID string, source
 	}, queue.WithSignature("RefreshRemoteProfile:"+service.hostname+":"+actorID+":"+source.Name))
 }
 
+// remoteProfileRequeueAfter is how long an actor queued for a read is left alone before it may be queued
+// again.  An actor that cannot be read (gone, refusing, or failing) is never stored, so without this a caller
+// that queues "the first unread accounts" would queue the same dead ones on every request, forever, and never
+// reach the rest.
+const remoteProfileRequeueAfter = 24 * time.Hour
+
+// remoteProfileQueued returns the RemoteProfileQueued collection, one row per actor queued for a read
+func (service *RemoteProfile) remoteProfileQueued(session data.Session) data.Collection {
+	return session.Collection("RemoteProfileQueued")
+}
+
+// QueueUnread queues a read of at most maxQueued of the provided actors, in their order, skipping every actor
+// that any server queued within remoteProfileRequeueAfter.  Each queued actor is claimed first with one atomic
+// write (queries.ClaimRemoteProfileQueue), so two servers serving the same list at once queue each actor once,
+// and the next request moves on to the actors after them.  It returns how many it queued.
+func (service *RemoteProfile) QueueUnread(session data.Session, actorIDs []string, source model.RemoteProfileSource, maxQueued int, now time.Time) (int, error) {
+
+	const location = "service.RemoteProfile.QueueUnread"
+
+	if (len(actorIDs) == 0) || (maxQueued <= 0) {
+		return 0, nil
+	}
+
+	cutoff := now.Add(-remoteProfileRequeueAfter).Unix()
+	collection := service.remoteProfileQueued(session)
+
+	recent, err := queries.RemoteProfileQueuedRecently(session.Context(), collection, actorIDs, cutoff)
+
+	if err != nil {
+		return 0, derp.Wrap(err, location, "Reading queued actors")
+	}
+
+	queued := 0
+
+	// RULE: Claims are bounded too, so a list that loses every race costs a fixed number of writes
+	for attempts := 0; (attempts < maxQueued*2) && (queued < maxQueued) && (len(actorIDs) > 0); {
+
+		actorID := actorIDs[0]
+		actorIDs = actorIDs[1:]
+
+		if (actorID == "") || recent[actorID] {
+			continue
+		}
+
+		attempts++
+		claimed, err := queries.ClaimRemoteProfileQueue(session.Context(), collection, actorID, now.Unix(), cutoff)
+
+		if err != nil {
+			return queued, derp.Wrap(err, location, "Claiming actor", actorID)
+		}
+
+		if claimed {
+			service.Queue(session, actorID, source)
+			queued++
+		}
+	}
+
+	return queued, nil
+}
+
 // RefreshFromActor reads an actor, its featured hashtags, and its pinned posts, and saves what they say.  The
 // actor's own document is the only authority on consent: a directory that lists an account is never read for
 // discoverable or indexable.  Every read goes through the client that loaded the actor, and its SSRF policy.
@@ -373,6 +433,34 @@ func loadSameHost(actor streams.Document, value streams.Document) (streams.Docum
 	return loaded, true
 }
 
+// LoadByActorID loads the stored profile of one remote actor.  It returns a NotFound error when the actor has
+// never been read.
+func (service *RemoteProfile) LoadByActorID(session data.Session, actorID string, profile *model.RemoteProfile) error {
+
+	if err := service.collection(session).Load(notDeleted(exp.Equal("actorId", actorID)), profile); err != nil {
+		return derp.Wrap(err, "service.RemoteProfile.LoadByActorID", "Loading RemoteProfile", actorID)
+	}
+
+	return nil
+}
+
+// QueryByActorIDs returns the stored profiles of the provided remote actors.  Actors never read are missing
+// from the result.
+func (service *RemoteProfile) QueryByActorIDs(session data.Session, actorIDs []string) ([]model.RemoteProfile, error) {
+
+	result := make([]model.RemoteProfile, 0, len(actorIDs))
+
+	if len(actorIDs) == 0 {
+		return result, nil
+	}
+
+	if err := service.collection(session).Query(&result, notDeleted(exp.In("actorId", actorIDs))); err != nil {
+		return nil, derp.Wrap(err, "service.RemoteProfile.QueryByActorIDs", "Querying RemoteProfiles")
+	}
+
+	return result, nil
+}
+
 // QueryRecommendableByTags returns recommendable accounts that feature any of the provided hashtags
 func (service *RemoteProfile) QueryRecommendableByTags(session data.Session, tags []string, maxRows int) ([]model.RemoteProfile, error) {
 
@@ -385,6 +473,45 @@ func (service *RemoteProfile) QueryRecommendableByTags(session data.Session, tag
 	}
 
 	return result, nil
+}
+
+// remoteProfilePopularMaxAge is how long FediDB's listing of an account as popular counts.  Discovery reads
+// FediDB once a day (consumer.ScheduleDaily), and each read that lists an account again moves its entry's
+// date forward, so three days survives two failed runs, while an account FediDB stopped listing drops out of
+// most_followed within three days rather than staying in it for good.
+const remoteProfilePopularMaxAge = 3 * 24 * time.Hour
+
+// QueryPopular returns the accounts that FediDB lists among its popular accounts and that are recommendable on
+// the provided day, at most maxRows of them.  It reads only the FediDB source's own entry, which records that
+// FediDB listed the account as popular (DiscoveryReasonPopular) within remoteProfilePopularMaxAge; its rank
+// is FediDB's own ordering.  idx_RemoteProfile_FediDBPopular serves the filter and the sort.
+func (service *RemoteProfile) QueryPopular(session data.Session, now time.Time, maxRows int) ([]model.RemoteProfile, error) {
+
+	result := make([]model.RemoteProfile, 0)
+	sourceField := "sources." + model.RemoteProfileSourceKey(model.DiscoverySourceFediDB)
+
+	criteria := exp.Equal(sourceField+".reason", DiscoveryReasonPopular).
+		AndGreaterOrEqual(sourceField+".date", now.Add(-remoteProfilePopularMaxAge).Unix()).
+		And(recommendableCriteria(now))
+
+	if err := service.collection(session).Query(&result, notDeleted(criteria), option.SortAsc(sourceField+".rank"), option.MaxRows(int64(maxRows))); err != nil {
+		return nil, derp.Wrap(err, "service.RemoteProfile.QueryPopular", "Querying RemoteProfiles")
+	}
+
+	return result, nil
+}
+
+// remoteProfilePopularRank returns the account's rank among FediDB's popular accounts (1 is first), or 0 when FediDB
+// did not list it as popular or gave no rank
+func remoteProfilePopularRank(profile model.RemoteProfile) int {
+
+	source, exists := profile.Sources[model.RemoteProfileSourceKey(model.DiscoverySourceFediDB)]
+
+	if !exists || (source.Reason != DiscoveryReasonPopular) {
+		return 0
+	}
+
+	return max(source.Rank, 0)
 }
 
 // recommendableCriteria is model.RemoteProfile.IsRecommendableAt(now) as a database filter.  Change both together.

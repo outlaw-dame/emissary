@@ -64,8 +64,8 @@ func TestUserSchema(t *testing.T) {
 // TestUser_NotificationDefaults pins the locked design for a new User's channels
 func TestUser_NotificationDefaults(t *testing.T) {
 
-	// Conversational channels (direct messages, mentions, replies) start enabled;
-	// ambient ones (followers, reactions) start off.
+	// Conversational channels (direct messages, mentions, replies) and recommendations start
+	// enabled; ambient ones (followers, reactions) start off.
 	user := NewUser()
 
 	require.Equal(t, sliceof.String{
@@ -73,6 +73,7 @@ func TestUser_NotificationDefaults(t *testing.T) {
 		NotificationChannelMentionFollowing,
 		NotificationChannelMentionNotFollowing,
 		NotificationChannelReply,
+		NotificationChannelRecommend,
 		NotificationChannelPoll,
 	}, user.NotificationChannels)
 }
@@ -170,6 +171,10 @@ func TestUser_CalcProfileFingerprint(t *testing.T) {
 	})
 	changes("isIndexable", func(u *User) { u.IsIndexable = true })
 
+	// isDiscoverable changes the fingerprint twice over: toot:discoverable, and the
+	// interactionPolicy.canFeature published from it
+	changes("isDiscoverable", func(u *User) { u.IsDiscoverable = true })
+
 	// Fields peers can NOT see -> fingerprint unchanged -> no Update on login-adjacent
 	// saves. location and isPublic are deliberate: neither appears in GetJSONLD today,
 	// and isPublic affects only the Update's ADDRESSING.
@@ -183,6 +188,24 @@ func TestUser_CalcProfileFingerprint(t *testing.T) {
 	same("location", func(u *User) { u.Location = "Underground Bunker" })
 	same("isPublic", func(u *User) { u.IsPublic = true })
 	same("profileFingerprint", func(u *User) { u.ProfileFingerprint = "feedface" })
+
+	// The Recommends list and the opt-out from it are Qwerty's own, and never federate
+	same("noRecommend", func(u *User) { u.NoRecommend = true })
+	same("recommendsName", func(u *User) { u.RecommendsName = "Who we read" })
+
+	// featuredCollections (FEP-7aa9) is published only by a publication with a federated item, so the flag
+	// changes nothing for anyone else: every other actor stays byte-for-byte what it was
+	same("hasFeaturedCollection on a standard account", func(u *User) { u.HasFeaturedCollection = true })
+
+	publication := newTestUser()
+	publication.AccountType = AccountTypeWriter
+	without, err := publication.CalcProfileFingerprint()
+	require.Nil(t, err)
+	publication.HasFeaturedCollection = true
+	with, err := publication.CalcProfileFingerprint()
+	require.Nil(t, err)
+	require.NotEqual(t, without, with, "a publication gaining featuredCollections sends one Update")
+	same("recommendsSummary", func(u *User) { u.RecommendsSummary = "Writers we like" })
 }
 
 // TestUser_HashedPasswordAccessors pins the steranko.User contract: dumb accessors

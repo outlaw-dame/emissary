@@ -55,6 +55,9 @@ type User struct {
 	steranko              func(data.Session) *steranko.Steranko
 	streamService         *Stream
 	tagFollowService      *TagFollow
+	recommendationService *Recommendation
+	featureAuthService    *FeatureAuthorization
+	suggestionService     *Suggestion
 	userConnectionService *UserConnection
 	templateService       *Template
 	webhookService        *Webhook
@@ -95,6 +98,9 @@ func (service *User) Refresh(factory *Factory) {
 	service.streamService = factory.Stream()
 	service.userConnectionService = factory.UserConnection()
 	service.tagFollowService = factory.TagFollow()
+	service.recommendationService = factory.Recommendation()
+	service.featureAuthService = factory.FeatureAuthorization()
+	service.suggestionService = factory.Suggestion()
 	service.templateService = factory.Template()
 	service.webhookService = factory.Webhook()
 	service.sseUpdateChannel = factory.SSEUpdateChannel()
@@ -262,6 +268,13 @@ func (service *User) Save(session data.Session, user *model.User, note string) e
 		user.PasswordReset.AuthCode = ""
 	}
 
+	// RULE: A publication's actor names its FeaturedCollections only while its Recommends list has an item it
+	// may federate.  That is read from the Recommendation rows, never stored, so it is computed before the
+	// fingerprint (see AGENTS.md).
+	if err := service.populateFeaturedCollections(session, user); err != nil {
+		return derp.Wrap(err, location, "Reading featured collections", user.UserID)
+	}
+
 	// Fingerprint the public actor document to detect profile changes worth federating.
 	// An empty stored fingerprint (pre-feature record) counts as changed: better one chatty
 	// Update per user during the transition than a missed one (PROFILE-UPDATE-FEDERATION.md D-6).
@@ -303,6 +316,13 @@ func (service *User) Save(session data.Session, user *model.User, note string) e
 		// RULE: Create the Streams that this user's outbox Template starts every profile with
 		if err := service.streamService.CreateDefaultChildrenForUser(session, user); err != nil {
 			return derp.Wrap(err, location, "Creating default children for User", user.UserID)
+		}
+	}
+
+	// RULE: A User who no longer consents to being featured revokes every stamp they granted (FEP-7aa9)
+	if !isNew {
+		if err := service.revokeFeatureConsent(session, user); err != nil {
+			return derp.Wrap(err, location, "Revoking feature authorizations", user.UserID)
 		}
 	}
 
@@ -404,6 +424,21 @@ func (service *User) Delete(session data.Session, user *model.User, note string)
 	// Delete the hashtags the User follows, so no relay subscription is kept for them
 	if err := service.tagFollowService.DeleteByUserID(session, user.UserID); err != nil {
 		return derp.Wrap(err, location, "Deleting User's followed hashtags", user.UserID, note)
+	}
+
+	// Delete the User's Recommends list, and every row on anyone's list that recommends them
+	if err := service.recommendationService.DeleteByUserID(session, user); err != nil {
+		return derp.Wrap(err, location, "Deleting User's recommendations", user.UserID, note)
+	}
+
+	// Delete the stamps the User granted to other people's Collections (FEP-7aa9)
+	if err := service.featureAuthService.DeleteByUserID(session, user.UserID); err != nil {
+		return derp.Wrap(err, location, "Deleting User's feature authorizations", user.UserID, note)
+	}
+
+	// Delete the follow suggestions the User dismissed
+	if err := service.suggestionService.DeleteByUserID(session, user.UserID); err != nil {
+		return derp.Wrap(err, location, "Deleting User's dismissed suggestions", user.UserID, note)
 	}
 
 	// Delete related connections to external services.  This removes what Emissary installed

@@ -9,9 +9,9 @@ import (
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
-// TestVersion39_AddsPollChannel runs the migration twice: a User with channels gains POLL once, a
-// User who turned everything off keeps an empty list, and a User with no list is untouched
-func TestVersion39_AddsPollChannel(t *testing.T) {
+// TestVersion39_AddsRecommendChannel runs the migration twice: a User with channels gains RECOMMEND
+// once, a User who turned everything off keeps an empty list, and a User with no list is untouched
+func TestVersion39_AddsRecommendChannel(t *testing.T) {
 
 	database := newUpgradeTestDatabase(t)
 	ctx := context.Background()
@@ -36,7 +36,7 @@ func TestVersion39_AddsPollChannel(t *testing.T) {
 		return result
 	}
 
-	require.Equal(t, bson.A{"REPLY", "FOLLOW", "POLL"}, read(chose)["notificationChannels"])
+	require.Equal(t, bson.A{"REPLY", "FOLLOW", "RECOMMEND"}, read(chose)["notificationChannels"])
 	require.Equal(t, bson.A{}, read(off)["notificationChannels"])
 	require.NotContains(t, read(none), "notificationChannels")
 }

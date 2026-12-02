@@ -45,6 +45,10 @@ func notificationTitle(notification *model.Notification) string {
 		return actor + " boosted your post"
 	case model.NotificationTypeFollow:
 		return actor + " followed you"
+	case model.NotificationTypeRecommend:
+		return actor + " recommended you"
+	case model.NotificationTypeFeature:
+		return actor + " added you to a Collection"
 	case model.NotificationTypePoll:
 		return "A poll has ended"
 	default:

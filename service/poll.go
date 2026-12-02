@@ -2,7 +2,6 @@ package service
 
 import (
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"time"
@@ -444,24 +443,6 @@ func validateVote(target voteTarget, user *model.User, activity streams.Document
 	}
 
 	return choice, ""
-}
-
-// sameOrigin returns TRUE if two URLs share a scheme and host
-func sameOrigin(a string, b string) bool {
-
-	first, err := url.Parse(a)
-
-	if err != nil || first.Host == "" {
-		return false
-	}
-
-	second, err := url.Parse(b)
-
-	if err != nil || second.Host == "" {
-		return false
-	}
-
-	return (first.Scheme == second.Scheme) && (first.Host == second.Host)
 }
 
 /******************************************

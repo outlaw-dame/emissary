@@ -162,6 +162,10 @@ func SyncDomainIndexes(ctx context.Context, session *mongo.Database) { // NOSONA
 		derp.Report(err)
 	}
 
+	if err := sync.RemoteProfileQueued(ctx, session); err != nil {
+		derp.Report(err)
+	}
+
 	if err := sync.PushSubscription(ctx, session); err != nil {
 		derp.Report(err)
 	}
@@ -202,6 +206,14 @@ func SyncDomainIndexes(ctx context.Context, session *mongo.Database) { // NOSONA
 		derp.Report(err)
 	}
 
+	if err := sync.Recommendation(ctx, session); err != nil {
+		derp.Report(err)
+	}
+
+	if err := sync.FeatureAuthorization(ctx, session); err != nil {
+		derp.Report(err)
+	}
+
 	if err := sync.SearchResult(ctx, session); err != nil {
 		derp.Report(err)
 	}
@@ -219,6 +231,10 @@ func SyncDomainIndexes(ctx context.Context, session *mongo.Database) { // NOSONA
 	}
 
 	if err := sync.StreamSource(ctx, session); err != nil {
+		derp.Report(err)
+	}
+
+	if err := sync.SuggestionDismissal(ctx, session); err != nil {
 		derp.Report(err)
 	}
 

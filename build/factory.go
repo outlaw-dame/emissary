@@ -62,6 +62,8 @@ type Factory interface {
 	StreamSource() *service.StreamSource
 	Poll() *service.Poll
 	TagFollow() *service.TagFollow
+	Recommendation() *service.Recommendation
+	FeatureAuthorization() *service.FeatureAuthorization
 	Privilege() *service.Privilege
 	Template() *service.Template
 	Theme() *service.Theme

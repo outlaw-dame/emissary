@@ -235,6 +235,15 @@ func notificationMatchKeys(activity streams.Document) []string {
 // stamps the actor's follow-state subtype, applies the recipient's channel settings, saves the
 // record, and (if the notification surfaces) publishes an SSE nudge and enqueues a Web Push task.
 func (service *Notification) notify(session data.Session, user *model.User, activity streams.Document, notification *model.Notification) error {
+	return service.notifyWith(session, user, activity, notification, false)
+}
+
+// notifyWith is notify, with one choice: when firstTimeOnly is TRUE, the notification surfaces (SSE nudge,
+// notification log, Web Push, unread dot) only the first time this activity reaches the recipient.  A
+// refresh of a live notification is saved silently, and a notification whose earlier copy was deleted is
+// saved born read.  Use it for an activity whose sender can repeat it at will, so repeating it cannot be
+// turned into a stream of pushes.
+func (service *Notification) notifyWith(session data.Session, user *model.User, activity streams.Document, notification *model.Notification, firstTimeOnly bool) error {
 
 	const location = "service.Notification.notify"
 
@@ -283,6 +292,23 @@ func (service *Notification) notify(session data.Session, user *model.User, acti
 	// SETTINGS: the recipient's enabled channels decide whether this notification surfaces
 	// (SSE nudge, Web Push, unread dot).  Policy lives in model.Notification.Channels().
 	surfaced := user.NotificationEnabled(notification.Channels())
+
+	// RULE: A first-time-only notification surfaces once.  A refresh never does, and neither does a new
+	// copy of one the recipient (or a retraction) already deleted.
+	if surfaced && firstTimeOnly {
+
+		if !isNew {
+			surfaced = false
+		} else {
+			seen, err := service.wasDeleted(session, user.UserID, notification.ActivityID)
+
+			if err != nil {
+				return derp.Wrap(err, location, "Checking for an earlier notification", user.UserID, notification.ActivityID)
+			}
+
+			surfaced = !seen
+		}
+	}
 
 	// Suppressed notifications are born read: they never light the dot, and they age out
 	// through the normal retention purge.  They remain in the list as passive history.

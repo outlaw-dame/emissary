@@ -105,6 +105,15 @@ func ExecutableStep(stepInfo step.Step) Step {
 	case step.FollowTags:
 		return StepFollowTags(s)
 
+	case step.EditRecommendation:
+		return StepEditRecommendation(s)
+
+	case step.RemoveRecommendationSelf:
+		return StepRemoveRecommendationSelf(s)
+
+	case step.RemoveFeatureSelf:
+		return StepRemoveFeatureSelf(s)
+
 	case step.EditPoll:
 		return StepEditPoll(s)
 

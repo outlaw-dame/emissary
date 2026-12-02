@@ -506,6 +506,33 @@ Admin modal that picks the domain's new-user signup method. Requires the `Domain
 
 ---
 
+## edit-recommendation
+
+Changes the signed-in User's own Recommends list, on `POST` (see `service.Recommendation`). It always acts on the signed-in User's list, never on the object being built, so no request can change anyone else's, and it reads its values from the request body only, never the query string, so a crafted link cannot add an account. A `GET` changes nothing. Requires an authenticated User.
+
+- `add` recommends the posted `actorId`, with an optional `note`. `actorId` may be a profile URL on this server, a remote actor URL, or a handle such as `@writer@example.com`; anything but a URL on this server is loaded through the application's ActivityStream client (WebFinger, the SSRF policy), must be an actor, and is stored by its own `id`. It halts with a 403 when the signed-in User is not a publication (writer, journalist, creator, or organization), when the account is a local User who turned off "Let publications recommend me", is private, or is not a publication, when it is a remote account whose stored profile refuses (an explicit FALSE `discoverable`, `indexable`, or `canFeature`, an opt-out marker, or a bot), or when it once removed itself from this list. A new row past 100 halts with a 422. Adding an account already on the list changes nothing. A local account is notified (`RECOMMEND`).
+- `update` sets the `note` on the posted `recommendationId`.
+- `delete` takes the posted `recommendationId` off the list. A row whose account removed itself is kept out of sight, so the account still cannot be added again.
+- `sort` puts the list in the order of the posted `recommendationId` values (repeated). Rows not named follow in their current order.
+
+A note is plain text: tags are stripped and it is cut to 500 characters.
+
+**Attributes**
+
+| Attribute | Description |
+| --- | --- |
+| action | `add` (the default), `update`, `delete`, or `sort`. An unrecognized value fails at Template load. |
+
+<br>
+
+**Example**
+
+```hjson
+{do: "edit-recommendation", action: "sort"}
+```
+
+---
+
 ## edit-table
 
 Renders an editable table for an array inside the object's schema. Form fields are relative to `path`, not to the schema root.
@@ -1090,6 +1117,42 @@ Forces a full browser reload with `HX-Refresh: true` on `POST`. Heavier than [`r
 
 ```hjson
 {do: "reload-page"}
+```
+
+---
+
+## remove-recommendation-self
+
+Takes the signed-in User off another publication's Recommends list, on `POST`. The list is named by the posted `ownerId` (the publication's UserID), read from the request body only. The row is kept with its removal date: the publication still sees it, marked, and can delete it, but can never add the User again, and nobody else sees it. Removing oneself twice changes nothing; a list that does not include the User halts with a 404. A `GET` changes nothing. Requires an authenticated User. To refuse every list at once, the User turns off "Let publications recommend me" (`allowRecommend`) in their settings.
+
+**Attributes**
+
+*No attributes.*
+
+<br>
+
+**Example**
+
+```hjson
+{do: "remove-recommendation-self"}
+```
+
+---
+
+## remove-feature-self
+
+Revokes one FEP-7aa9 FeatureAuthorization (a "stamp") that the signed-in User granted, taking them out of that Collection, on `POST`. The stamp is named by the posted `featureAuthorizationId` (the Outbox builder's `.FeaturedIn` lists them, each with its `FeatureAuthorizationID`), read from the request body only, and only the signed-in User's own stamps can be named. The stamp is soft-deleted, so its URL answers 404 from then on. A Collection on another server is sent a `Delete` of the stamp, addressed to the Collection's owner alone, after the commit; a Recommends list on this server takes the User off, exactly as `remove-recommendation-self` does. A stamp already revoked halts with a 404. A `GET` changes nothing. Requires an authenticated User. To revoke every stamp at once, the User turns off `isDiscoverable` in their settings.
+
+**Attributes**
+
+*No attributes.*
+
+<br>
+
+**Example**
+
+```hjson
+{do: "remove-feature-self"}
 ```
 
 ---

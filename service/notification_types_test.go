@@ -29,6 +29,8 @@ func TestNotification_SaveAcceptsEveryType(t *testing.T) {
 		model.NotificationTypeDislike,
 		model.NotificationTypeAnnounce,
 		model.NotificationTypeFollow,
+		model.NotificationTypeRecommend,
+		model.NotificationTypeFeature,
 		model.NotificationTypePoll,
 	}
 
