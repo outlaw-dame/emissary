@@ -399,6 +399,18 @@ func TestParseRecommendsCollectionURL(t *testing.T) {
 	require.False(t, ok)
 }
 
+// TestFeatureAuthorization_IsLocalRecommends leaves this server's Recommends lists out of FeaturedIn, and keeps
+// every other Collection in it
+func TestFeatureAuthorization_IsLocalRecommends(t *testing.T) {
+
+	ownerID := primitive.NewObjectID()
+	service := FeatureAuthorization{host: "https://local.example"}
+
+	require.True(t, service.IsLocalRecommends("https://local.example/@"+ownerID.Hex()+"/pub/featuredCollections/recommends"))
+	require.False(t, service.IsLocalRecommends("https://remote.example/users/alice/featured/23"))
+	require.False(t, service.IsLocalRecommends("https://local.example/@"+ownerID.Hex()+"/pub/featuredCollections/other"))
+}
+
 // TestIsFeatureRequestID recognizes the owner's own FeatureRequests by id alone, without loading them
 func TestIsFeatureRequestID(t *testing.T) {
 

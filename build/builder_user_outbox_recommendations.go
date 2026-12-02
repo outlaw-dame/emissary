@@ -169,7 +169,7 @@ func (view FeaturedInView) CollectionName() string {
 }
 
 // FeaturedIn returns the Collections this User is featured in, newest first: every live FeatureAuthorization the
-// User granted, on this server or another.  Only the User may see them, so anyone else receives an empty list.
+// User granted, except those for Recommends lists on this server, which RecommendingMe already lists.  Only the User may see them, so anyone else receives an empty list.
 // Each Collection is loaded through the User's own ActivityStream client, from the cache when it can be; one that
 // cannot be loaded is reported and drawn from an empty document, and never fails the page.  Each row's
 // FeatureAuthorizationID is what remove-feature-self takes.
@@ -189,7 +189,15 @@ func (w Outbox) FeaturedIn() (sliceof.Object[FeaturedInView], error) {
 		return nil, derp.Wrap(err, location, "Querying FeatureAuthorizations", w._user.UserID)
 	}
 
+	featureService := w._factory.FeatureAuthorization()
+
 	for _, authorization := range authorizations {
+
+		// A local Recommends list is already drawn under "Recommending you", where Remove me also revokes its stamp
+		if featureService.IsLocalRecommends(authorization.CollectionID) {
+			continue
+		}
+
 		result = append(result, FeaturedInView{
 			FeatureAuthorization: authorization,
 			Collection:           w.ActivityStream(authorization.CollectionID),

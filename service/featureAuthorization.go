@@ -290,6 +290,13 @@ func (service *FeatureAuthorization) revoke(session data.Session, user *model.Us
 	return nil
 }
 
+// IsLocalRecommends returns TRUE when a collection id names a Recommends list on this server.  The User sees those
+// lists under "Recommending you", so pages listing the other Collections that feature them leave these out.
+func (service *FeatureAuthorization) IsLocalRecommends(collectionID string) bool {
+	_, isLocal := service.localRecommendsOwner(collectionID)
+	return isLocal
+}
+
 // localRecommendsOwner returns the owner of a Recommends list on this server, when a collection id names one
 func (service *FeatureAuthorization) localRecommendsOwner(collectionID string) (primitive.ObjectID, bool) {
 	return parseRecommendsCollectionURL(service.host, collectionID)
