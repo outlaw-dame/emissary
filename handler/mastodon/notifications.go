@@ -42,8 +42,10 @@ func GetNotifications(serverFactory *server.Factory) func(model.Authorization, t
 		defer cancel()
 
 		// Query this user's notifications with Mastodon paging.  DISLIKE and RECOMMEND have no Mastodon
-		// equivalent, so they are excluded from this API.
-		criteria := queryExpressionWithCursors(t, "createDate", notificationCursor(factory, session, auth.UserID)).AndNotIn("type", []string{model.NotificationTypeDislike, model.NotificationTypeRecommend})
+		// equivalent, so they are excluded from this API.  FEATURE is Mastodon's added_to_collection in spirit,
+		// but that type carries a Collection entity this server cannot build from a remote FeaturedCollection, so
+		// it is excluded too rather than sent half-empty.
+		criteria := queryExpressionWithCursors(t, "createDate", notificationCursor(factory, session, auth.UserID)).AndNotIn("type", []string{model.NotificationTypeDislike, model.NotificationTypeRecommend, model.NotificationTypeFeature})
 		criteria = withNotificationTypeFilters(criteria, t.Types, t.ExcludeTypes)
 
 		notifications, err := factory.Notification().QueryByUserID(session, auth.UserID, criteria, option.MaxRows(pageLimit(t.Limit)))

@@ -3,6 +3,7 @@ package service
 import (
 	"slices"
 
+	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/tools/postcommit"
 	"github.com/benpate/data"
 	"github.com/benpate/hannibal/datetime"
@@ -133,4 +134,86 @@ func (service *Outbox) SendAnnounce(session data.Session, actorURL string, annou
 	}
 
 	postcommit.Publish(session, service.queue, sender.OutboxSendToAllRecipients, announce)
+}
+
+/******************************************
+ * FEP-7aa9 Featured Collections
+ ******************************************/
+
+// SendFeatureRequest queues a FeatureRequest from a local publication (actorURL) asking a remote actor to consent
+// to being featured in the publication's collection (collectionURL).  requestID is the request's own id, which
+// the remote server's Accept or Reject names as its object.
+func (service *Outbox) SendFeatureRequest(session data.Session, actorURL string, requestID string, remoteActorID string, collectionURL string) {
+
+	request := mapof.Any{
+		vocab.AtContext:          featureActivityContext(),
+		vocab.PropertyID:         requestID,
+		vocab.PropertyType:       model.ActivityTypeFeatureRequest,
+		vocab.PropertyActor:      actorURL,
+		vocab.PropertyObject:     remoteActorID,
+		vocab.PropertyInstrument: collectionURL,
+		vocab.PropertyPublished:  datetime.Now(),
+		vocab.PropertyTo:         []string{remoteActorID},
+	}
+
+	postcommit.Publish(session, service.queue, sender.OutboxSendToAllRecipients, request)
+}
+
+// SendFeatureAccept queues the Accept of a FeatureRequest, addressed to the requesting actor alone.  Its result
+// is the URL of the stamp that proves the consent.  Its id is derived from the stamp and the request, so a
+// repeated request is answered with a new Accept (a receiver that deduplicates by id would otherwise drop it)
+// that names the same stamp.
+func (service *Outbox) SendFeatureAccept(session data.Session, actorURL string, requestID string, authorizationURL string, requesterActorID string) {
+
+	accept := mapof.Any{
+		vocab.AtContext:      featureActivityContext(),
+		vocab.PropertyID:     authorizationURL + "#accept-" + shortHash(requestID),
+		vocab.PropertyType:   vocab.ActivityTypeAccept,
+		vocab.PropertyActor:  actorURL,
+		vocab.PropertyObject: requestID,
+		vocab.PropertyResult: authorizationURL,
+		vocab.PropertyTo:     []string{requesterActorID},
+	}
+
+	postcommit.Publish(session, service.queue, sender.OutboxSendToAllRecipients, accept)
+}
+
+// SendFeatureReject queues the Reject of a FeatureRequest, addressed to the requesting actor alone
+func (service *Outbox) SendFeatureReject(session data.Session, actorURL string, requestID string, requesterActorID string) {
+
+	reject := mapof.Any{
+		vocab.AtContext:      featureActivityContext(),
+		vocab.PropertyID:     actorURL + "#feature-reject-" + shortHash(requestID),
+		vocab.PropertyType:   vocab.ActivityTypeReject,
+		vocab.PropertyActor:  actorURL,
+		vocab.PropertyObject: requestID,
+		vocab.PropertyTo:     []string{requesterActorID},
+	}
+
+	postcommit.Publish(session, service.queue, sender.OutboxSendToAllRecipients, reject)
+}
+
+// SendFeatureAuthorizationDelete queues the Delete that revokes a stamp, with the stamp embedded as its object
+// (FEP-7aa9), addressed to the collection's owner alone
+func (service *Outbox) SendFeatureAuthorizationDelete(session data.Session, actorURL string, authorization mapof.Any, requesterActorID string) {
+
+	// The embedded stamp carries its own @context; the activity's context covers it
+	object := mapof.Any{}
+	for key, value := range authorization {
+		if key != vocab.AtContext {
+			object[key] = value
+		}
+	}
+
+	remove := mapof.Any{
+		vocab.AtContext:         featureActivityContext(),
+		vocab.PropertyID:        authorization.GetString(vocab.PropertyID) + "#delete",
+		vocab.PropertyType:      vocab.ActivityTypeDelete,
+		vocab.PropertyActor:     actorURL,
+		vocab.PropertyObject:    object,
+		vocab.PropertyPublished: datetime.Now(),
+		vocab.PropertyTo:        []string{requesterActorID},
+	}
+
+	postcommit.Publish(session, service.queue, sender.OutboxSendToAllRecipients, remove)
 }

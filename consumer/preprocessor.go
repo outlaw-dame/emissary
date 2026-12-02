@@ -96,6 +96,11 @@ func PreProcessor(task *queue.Task) error {
 	case "ReceiveActivityPub-Add":
 		task.Priority = 64
 
+	// One fetch of the FeatureAuthorization a remote account's Accept names (FEP-7aa9).  A few minutes late
+	// only delays when a Recommends row starts federating.
+	case service.TaskVerifyFeatureAuthorization:
+		task.Priority = 64
+
 	// A relay subscription following its demand: one signed GET and a queued Follow or Undo
 	case service.TaskRelaySubscriptionSync:
 		task.Priority = 64

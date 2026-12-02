@@ -94,6 +94,7 @@ type Factory struct {
 	bookmarkService          Bookmark
 	remoteProfileService     RemoteProfile
 	recommendationService    Recommendation
+	featureAuthService       FeatureAuthorization
 	responseService          Response
 	webPushService           WebPush
 	mobilePushService        MobilePush
@@ -189,6 +190,7 @@ func NewFactory(serverFactory ServerFactory, domain config.Domain, port string, 
 	factory.bookmarkService = NewBookmark()
 	factory.remoteProfileService = NewRemoteProfile()
 	factory.recommendationService = NewRecommendation()
+	factory.featureAuthService = NewFeatureAuthorization()
 	factory.webPushService = NewWebPush()
 	factory.mobilePushService = NewMobilePush()
 	factory.collectionItemService = NewCollectionItem()
@@ -277,6 +279,7 @@ func (factory *Factory) Refresh(newConfig config.Domain, attachmentOriginals afe
 	factory.bookmarkService.Refresh(factory)
 	factory.remoteProfileService.Refresh(factory)
 	factory.recommendationService.Refresh(factory)
+	factory.featureAuthService.Refresh(factory)
 	factory.webPushService.Refresh(factory)
 	factory.mobilePushService.Refresh(factory)
 	factory.collectionItemService.Refresh(factory)
@@ -976,6 +979,11 @@ func (factory *Factory) RemoteProfile() *RemoteProfile {
 // Recommendation returns a fully populated Recommendation service
 func (factory *Factory) Recommendation() *Recommendation {
 	return &factory.recommendationService
+}
+
+// FeatureAuthorization returns a fully populated FeatureAuthorization service
+func (factory *Factory) FeatureAuthorization() *FeatureAuthorization {
+	return &factory.featureAuthService
 }
 
 // Bookmark returns a fully populated Bookmark service

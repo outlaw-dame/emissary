@@ -120,6 +120,17 @@ func PostInbox(ctx *steranko.Context, factory *service.Factory, session data.Ses
 		return derp.Wrap(err, location, "Validating ActivityPub request", activity.Value())
 	}
 
+	// FEP-7aa9 consent activities are answered here, before anything is stored or routed, because each names its
+	// object by a URL that storing or routing would fetch (see inbox_feature.go)
+	if handled, err := inbox_FeatureConsent(context, activity, disposition); handled {
+
+		if err != nil {
+			return derp.Wrap(err, location, "Handling FEP-7aa9 consent activity", activity.ID())
+		}
+
+		return ctx.String(http.StatusOK, "")
+	}
+
 	// RULE: A muted actor's plain (non-MLS) direct message is accepted but never stored (4B):
 	// invisible to the sender, gone for the viewer, and idempotent on redelivery (no row, no dedup
 	// hit). Returning here also skips notifications and routing, which follow storage.

@@ -87,6 +87,9 @@ func (consumer Consumer) Run(task queue.Task) queue.Result {
 	case "RefreshRemoteProfile":
 		return WithFactory(consumer.serverFactory, args, RefreshRemoteProfile)
 
+	case service.TaskVerifyFeatureAuthorization:
+		return WithFactory(consumer.serverFactory, args, VerifyFeatureAuthorization)
+
 	case "DiscoverRemoteProfiles":
 		return WithFactory(consumer.serverFactory, args, DiscoverRemoteProfiles)
 

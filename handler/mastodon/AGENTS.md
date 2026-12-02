@@ -54,3 +54,7 @@ Template `view` audit (2026-07-04): the restriction machinery itself is sound. `
 ## Followed hashtags
 
 `POST /api/v1/tags/:name/follow` and `/unfollow` ([tags.go](tags.go)) and `GET /api/v1/followed_tags` ([followed_tags.go](followed_tags.go)) are caller-scoped (shape 1) over `service.TagFollow`: the User is always `auth.UserID`. Follow and unfollow are idempotent, accept a tag this server has never seen, and answer 404 for a name that is not a hashtag (Mastodon's answer), 403 for one the domain owner blocked, and 422 for a new tag past `service.TagFollowMaxPerUser` (100). Unfollow answers with the tag as Follow names it (its stored spelling), never the raw path segment. `followed_tags` defaults to 100 and caps at 200, as Mastodon does, newest first, paged by the follow's creation time. `GetTag` fills `following`. Mastodon has no call that follows several tags at once, so a client follows an onboarding list one tag at a time; the htmx `follow-tags` step takes a list.
+
+## FEATURE notifications stay out of the API
+
+`FEATURE` (an account on another server added the User to a FEP-7aa9 Collection) is excluded from `GET /api/v1/notifications` with `DISLIKE` and `RECOMMEND`. Mastodon's nearest type, `added_to_collection`, carries a Collection entity this handler cannot build from a remote FeaturedCollection without fetching it, and a half-filled entity would break clients that read it.

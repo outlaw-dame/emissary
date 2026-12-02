@@ -14,7 +14,9 @@ import (
 	"github.com/benpate/data/option"
 	"github.com/benpate/derp"
 	"github.com/benpate/exp"
+	"github.com/benpate/hannibal/streams"
 	"github.com/benpate/rosetta/schema"
+	"github.com/benpate/turbine/queue"
 	"github.com/benpate/uri"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
@@ -26,10 +28,15 @@ const RecommendationMaxPerOwner = 100
 // Recommendation manages each publication's Recommends list: the other accounts it recommends to its readers.
 // See AGENTS.md ("A publication's Recommends list ...") for the rules.
 type Recommendation struct {
-	userService          *User
-	remoteProfileService *RemoteProfile
-	notificationService  *Notification
-	host                 string
+	userService                 *User
+	remoteProfileService        *RemoteProfile
+	notificationService         *Notification
+	featureAuthorizationService *FeatureAuthorization
+	outboxService               *Outbox
+	actorLoader                 actorLoader                                                // Reads a recommended actor's canFeature policy when its RemoteProfile has none
+	loadDocument                func(primitive.ObjectID, string) (streams.Document, error) // Dereferences a FeatureAuthorization through the owner's client stack
+	queue                       *queue.Queue
+	host                        string
 }
 
 // NewRecommendation returns a fully initialized Recommendation service
@@ -46,7 +53,16 @@ func (service *Recommendation) Refresh(factory *Factory) {
 	service.userService = factory.User()
 	service.remoteProfileService = factory.RemoteProfile()
 	service.notificationService = factory.Notification()
+	service.featureAuthorizationService = factory.FeatureAuthorization()
+	service.outboxService = factory.Outbox()
+	service.queue = factory.Queue()
 	service.host = factory.Host()
+
+	activityService := factory.ActivityStream()
+	service.actorLoader = activityService
+	service.loadDocument = func(ownerID primitive.ObjectID, url string) (streams.Document, error) {
+		return activityService.UserClient(ownerID).Load(url)
+	}
 }
 
 // Close stops any background processes controlled by this service
@@ -240,10 +256,9 @@ func (service *Recommendation) optedOutActors(session data.Session, rows []model
 // itself from this list before; it refuses (422) a new row past RecommendationMaxPerOwner.  Adding an account
 // already on the list returns its row unchanged.  A local account is notified in the same transaction.
 //
-// TODO: Recommending a REMOTE account tells nobody.  The intended route is FEP-7aa9: publish the list as a
-// FeaturedCollection on the owner's actor (featuredCollections), and send the recommended actor a
-// FeatureRequest, which its server answers with an Accept (and a FeatureAuthorization) or a Reject.  Until that
-// exists, a remote account's consent is only what its own actor document publishes.
+// Adding an account also settles FEP-7aa9 consent (see "A Recommends list federates only what was authorized" in
+// AGENTS.md): a local account that consents gets a local stamp at once, and a remote account whose canFeature
+// policy lets the public feature it is sent a FeatureRequest after the commit.
 func (service *Recommendation) Add(session data.Session, owner *model.User, actorID string, note string) (model.Recommendation, error) {
 
 	const location = "service.Recommendation.Add"
@@ -300,12 +315,31 @@ func (service *Recommendation) Add(session data.Session, owner *model.User, acto
 	result.Note = model.NormalizeRecommendationText(note, model.RecommendationNoteMaxLength)
 	result.Rank = nextRecommendationRank(rows)
 
+	// Settle FEP-7aa9 consent before the insert, so the row is written whole
+	if target.LocalUser != nil {
+		if err := service.consentLocal(session, owner, target.LocalUser, &result); err != nil {
+			return result, derp.Wrap(err, location, "Recording the local account's consent", owner.UserID)
+		}
+	} else {
+		service.askRemote(owner, target, &result)
+	}
+
 	if err := service.save(session, &result, "Recommended"); err != nil {
 
 		// RULE: Two requests adding the same account at once both reach this insert, and the unique index
 		// refuses the second.  Inside a transaction the transaction is already aborted, so the conflict goes
 		// back to the caller rather than reloading the winner.
 		return result, derp.Wrap(err, location, "Saving Recommendation", owner.UserID)
+	}
+
+	// Ask a remote account for consent, after the commit, from the owner's actor
+	if result.FeatureState == model.FeatureStatePending {
+		service.outboxService.SendFeatureRequest(session, owner.ActivityPubURL(), result.FeatureRequestID, result.ActorID, owner.ActivityPubRecommendsCollectionURL())
+	}
+
+	// A new federated item may give the owner's actor its featuredCollections
+	if result.IsFeatureAuthorized() {
+		service.refreshOwner(session, owner.UserID)
 	}
 
 	// Tell a local account it was recommended.  A failed notification does not undo the recommendation.
@@ -394,7 +428,37 @@ func (service *Recommendation) Delete(session data.Session, ownerID primitive.Ob
 		return derp.Wrap(err, location, "Deleting Recommendation", recommendationID)
 	}
 
+	// A local account's stamp for this list is withdrawn with the row, so it no longer lists the list among the
+	// Collections that feature it.  A remote account's stamp is its own server's; the item simply stops being
+	// published (FEP-7aa9 makes a Remove optional).
+	if recommendation.IsFeatureAuthorized() {
+		service.withdrawLocalStamp(session, ownerID, &recommendation)
+		service.refreshOwner(session, ownerID)
+	}
+
 	return nil
+}
+
+// withdrawLocalStamp soft-deletes the stamp a LOCAL account gave an owner's list, telling nobody
+func (service *Recommendation) withdrawLocalStamp(session data.Session, ownerID primitive.ObjectID, recommendation *model.Recommendation) {
+
+	if !service.isLocal(recommendation.ActorID) || (service.featureAuthorizationService == nil) {
+		return
+	}
+
+	userID, err := ParseProfileURL_UserID(uri.Hostname(service.host), recommendation.ActorID)
+
+	if err != nil {
+		return
+	}
+
+	owner := model.NewUser()
+	owner.UserID = ownerID
+	owner.ProfileURL = service.host + "/@" + ownerID.Hex()
+
+	if err := service.featureAuthorizationService.Withdraw(session, userID, owner.ActivityPubRecommendsCollectionURL()); err != nil {
+		derp.Report(derp.Wrap(err, "service.Recommendation.withdrawLocalStamp", "Withdrawing local FeatureAuthorization", recommendation.RecommendationID))
+	}
 }
 
 // RemoveSelf takes a local User off one publication's list, at their own request.  The row is kept with its
@@ -418,6 +482,12 @@ func (service *Recommendation) RemoveSelf(session data.Session, user *model.User
 
 	if err := queries.RecommendationMarkRemoved(session.Context(), service.collection(session), ownerID, user.ActivityPubURL(), now.Unix(), now.UnixMilli()); err != nil {
 		return derp.Wrap(err, location, "Marking Recommendation removed", ownerID)
+	}
+
+	// The stamp this User gave the list goes with them, and the list stops federating them
+	if recommendation.IsFeatureAuthorized() {
+		service.withdrawLocalStamp(session, ownerID, &recommendation)
+		service.refreshOwner(session, ownerID)
 	}
 
 	return nil
