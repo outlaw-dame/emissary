@@ -197,17 +197,28 @@ func TestRecommendation_RefusingRemoteAccount(t *testing.T) {
 	_, err := service.Add(session, &owner, actorID, "")
 	require.NoError(t, err)
 
+	// RULE: Until its own actor is read, nobody but the owner sees it
+	visible, err := service.QueryVisible(session, owner.UserID, false)
+	require.NoError(t, err)
+	require.Empty(t, visible, "an account never read is not listed for others")
+
+	ownerView, err := service.QueryVisible(session, owner.UserID, true)
+	require.NoError(t, err)
+	require.Len(t, ownerView, 1)
+	require.True(t, ownerView[0].IsUnverified)
+	require.False(t, ownerView[0].IsHidden())
+
 	// Its profile is read, and refuses
 	_, err = database.Collection("RemoteProfile").InsertOne(ctx, bson.M{
 		"_id": primitive.NewObjectID(), "actorId": actorID, "discoverable": false, "deleteDate": 0,
 	})
 	require.NoError(t, err)
 
-	visible, err := service.QueryVisible(session, owner.UserID, false)
+	visible, err = service.QueryVisible(session, owner.UserID, false)
 	require.NoError(t, err)
 	require.Empty(t, visible)
 
-	ownerView, err := service.QueryVisible(session, owner.UserID, true)
+	ownerView, err = service.QueryVisible(session, owner.UserID, true)
 	require.NoError(t, err)
 	require.Len(t, ownerView, 1)
 	require.True(t, ownerView[0].IsOptedOut)
@@ -220,4 +231,65 @@ func TestRecommendation_RefusingRemoteAccount(t *testing.T) {
 
 	_, err = service.Add(session, &owner, "https://remote.example/users/marked", "")
 	require.True(t, derp.IsForbidden(err))
+}
+
+// TestNotifyRecommend_SurfacesOnce pins that a publication cannot turn its list into a stream of pushes: the
+// first RECOMMEND surfaces (SSE, log, push), a refresh is silent, a retraction deletes only that pair's
+// notification, and adding the same account again saves a notification born read that surfaces nothing
+func TestNotifyRecommend_SurfacesOnce(t *testing.T) {
+
+	database := newDomainTestDatabase(t)
+	require.NoError(t, indexsync.Notification(context.Background(), database))
+
+	tasks := postcommit.NewTasks()
+	session := spoolingSession{Session: newStreamTokenSession(t, database), tasks: tasks}
+
+	ruleService := NewRule()
+	service := &Notification{ruleService: &ruleService, followingService: &Following{}, host: "https://local.example"}
+
+	owner := newRecommendTestUser("paper", model.AccountTypeWriter)
+	owner.UserID = primitive.NewObjectID()
+	recipient := newRecommendTestUser("writer", model.AccountTypeJournalist)
+	recipient.UserID = primitive.NewObjectID()
+	other := newRecommendTestUser("other", model.AccountTypeJournalist)
+	other.UserID = primitive.NewObjectID()
+
+	activityID := recommendActivityID(service.host, owner.UserID, recipient.UserID)
+
+	// First time: saved unread, and surfaced
+	require.NoError(t, service.NotifyRecommend(session, &recipient, &owner))
+	require.Len(t, tasks.Drain(), 3, "SSE nudge, notification log, and Web Push")
+
+	notification := model.NewNotification()
+	require.NoError(t, service.LoadByActivityID(session, recipient.UserID, activityID, &notification))
+	require.Equal(t, model.NotificationTypeRecommend, notification.Type)
+	require.False(t, notification.IsRead())
+
+	// A refresh keeps the one record and surfaces nothing
+	require.NoError(t, service.NotifyRecommend(session, &recipient, &owner))
+	require.Empty(t, tasks.Drain(), "a refresh never surfaces")
+
+	count, err := database.Collection("Notification").CountDocuments(context.Background(), bson.M{"userId": recipient.UserID, "deleteDate": 0})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), count)
+
+	// Another recipient on the same list is its own notification
+	require.NoError(t, service.NotifyRecommend(session, &other, &owner))
+	require.Len(t, tasks.Drain(), 3)
+
+	// The owner deletes the row: only that pair's notification goes
+	require.NoError(t, service.RetractRecommend(session, owner.UserID, recipient.UserID))
+	require.True(t, derp.IsNotFound(service.LoadByActivityID(session, recipient.UserID, activityID, &notification)))
+	require.NoError(t, service.LoadByActivityID(session, other.UserID, recommendActivityID(service.host, owner.UserID, other.UserID), &notification))
+
+	// Retracting twice changes nothing
+	require.NoError(t, service.RetractRecommend(session, owner.UserID, recipient.UserID))
+
+	// Adding the same account again saves a notification born read, and surfaces nothing
+	require.NoError(t, service.NotifyRecommend(session, &recipient, &owner))
+	require.Empty(t, tasks.Drain(), "a notification already deleted once is not pushed again")
+
+	again := model.NewNotification()
+	require.NoError(t, service.LoadByActivityID(session, recipient.UserID, activityID, &again))
+	require.True(t, again.IsRead())
 }

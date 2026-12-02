@@ -2,6 +2,8 @@ package handler
 
 import (
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/service"
@@ -18,7 +20,7 @@ func GetCheckout(ctx *steranko.Context, factory *service.Factory, session data.S
 	// RULE: The return address comes from the request, and Stripe sends the buyer there when they
 	// cancel.  Reduce it to a path on this website first, so a crafted link cannot use the checkout
 	// page to send anyone to another website.
-	returnURL := factory.Host() + calcNextURL(ctx.QueryParam("return"))
+	returnURL := checkoutReturnURL(factory.Host(), ctx.QueryParam("return"))
 
 	// RULE: If the buyer is already signed in, then lock the checkout email to the address their
 	// session already holds.  This keeps a signed-in buyer from purchasing under (and being redirected
@@ -52,8 +54,10 @@ func GetCheckoutResponse(ctx *steranko.Context, factory *service.Factory, sessio
 		return derp.Wrap(err, location, "Retrieving checkout URL")
 	}
 
-	// The page the buyer came from, now unlocked, or their guest profile when there is none
-	next := checkoutNextURL(ctx.QueryParam("return"))
+	// The page the buyer came from, now unlocked, or their guest profile when there is none, marked so its
+	// template may welcome them.  Only this success path carries the mark: GetCheckout's return address is
+	// also Stripe's cancel_url, so a cancelled checkout never does.
+	next := checkoutCompleteURL(checkoutNextURL(ctx.QueryParam("return")))
 	authorization := getAuthorization(ctx)
 
 	// RULE: If the buyer is already signed in as this Identity, then they have already proven that
@@ -102,6 +106,32 @@ func checkoutNextURL(returnURL string) string {
 	}
 
 	return calcNextURL(returnURL)
+}
+
+// checkoutReturnURL returns the address GetCheckout gives Stripe as its return and cancel_url: the page the
+// buyer came from, as a path on this website.  It never carries checkout=complete, because a buyer who
+// cancels arrives there too.
+func checkoutReturnURL(host string, returnURL string) string {
+	return host + calcNextURL(returnURL)
+}
+
+// checkoutCompleteURL adds checkout=complete to the query of a same-origin path, keeping the rest of its query
+// and its fragment, so the page a buyer lands on after paying may show a welcome.  It is a display hint
+// only: anyone can type it, so nothing may ever be granted or unlocked because it is present.  A value that
+// does not parse as a same-origin path is returned unchanged.
+func checkoutCompleteURL(next string) string {
+
+	parsed, err := url.Parse(next)
+
+	if (err != nil) || (parsed.Scheme != "") || (parsed.Host != "") || !strings.HasPrefix(parsed.Path, "/") || strings.HasPrefix(parsed.Path, "//") {
+		return next
+	}
+
+	query := parsed.Query()
+	query.Set("checkout", "complete")
+	parsed.RawQuery = query.Encode()
+
+	return parsed.String()
 }
 
 // checkoutEmailAddress returns the email address that a signed-in buyer must check out with: their
