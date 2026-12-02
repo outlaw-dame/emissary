@@ -1,5 +1,6 @@
 <!--
-followers-list.html renders the "Followers" notification list (FOLLOW).  The followers-list
+followers-list.html renders the "Followers" notification list (FOLLOW, and RECOMMEND when a
+publication adds the User to its Recommends list).  The followers-list
 action bakes ?type=FOLLOW into the request, so the .Notifications query is already filtered
 to that type; ?createDate= drives the infinite scroll.  The row markup is inlined here
 (rather than a shared row partial) so this page can format its own content.
@@ -51,7 +52,7 @@ to that type; ?createDate= drives the infinite scroll.  The row markup is inline
 					<span class="bold">
 						{{- if ne "" $actor.Name -}}{{$actor.Name}}{{- else -}}{{$actor.UsernameOrID}}{{- end}}
 					</span>
-					<span>followed you</span>
+					<span>{{if eq $notification.Type "RECOMMEND"}}recommended you{{else}}followed you{{end}}</span>
 					{{- template "label-chips" $notification.Labels.Annotations -}}
 				</div>
 			</div>

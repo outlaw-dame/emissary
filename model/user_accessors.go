@@ -44,6 +44,10 @@ func UserSchema() schema.Element {
 			"isIndexable":          schema.Boolean{},
 			"accountType":          schema.String{Enum: AccountTypes()},
 			"isDiscoverable":       schema.Boolean{},
+			"noRecommend":          schema.Boolean{},
+			"allowRecommend":       schema.Boolean{}, // Virtual: the inverse of noRecommend, for a toggle that reads "Let publications recommend me"
+			"recommendsName":       schema.String{Format: "no-html", MaxLength: RecommendsNameMaxLength},
+			"recommendsSummary":    schema.String{Format: "text", MaxLength: RecommendsSummaryMaxLength},
 		},
 	}
 }
@@ -128,6 +132,15 @@ func (user *User) GetPointer(name string) (any, bool) {
 
 	case "isDiscoverable":
 		return &user.IsDiscoverable, true
+
+	case "noRecommend":
+		return &user.NoRecommend, true
+
+	case "recommendsName":
+		return &user.RecommendsName, true
+
+	case "recommendsSummary":
+		return &user.RecommendsSummary, true
 
 	case "followerCount":
 		return &user.FollowerCount, true
@@ -220,6 +233,9 @@ func (user *User) GetBoolOK(name string) (bool, bool) {
 	case "isBridgeBluesky":
 		return user.IsBridgeBluesky.Value(), true
 
+	case "allowRecommend":
+		return !user.NoRecommend, true
+
 	default:
 		return false, false
 	}
@@ -278,6 +294,10 @@ func (user *User) SetBool(name string, value bool) bool {
 
 	case "isBridgeBluesky":
 		user.IsBridgeBluesky.Set(value)
+		return true
+
+	case "allowRecommend":
+		user.NoRecommend = !value
 		return true
 	}
 

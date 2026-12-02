@@ -143,6 +143,18 @@ func (profile RemoteProfile) HasConsent() bool {
 		!profile.IsUnavailable
 }
 
+// RefusesRecommendation returns TRUE for an account that has said no to being recommended: it published
+// FALSE for discoverable, indexable, or canFeature, or it carries an opt-out marker, or it is automated.  It is
+// the rule a publication's Recommends list applies, which is narrower than HasConsent: a list names accounts
+// its owner chose by hand, so an account that publishes no flag, or that is quiet, may still be listed.
+func (profile RemoteProfile) RefusesRecommendation() bool {
+	return isRefused(profile.Discoverable) ||
+		isRefused(profile.Indexable) ||
+		isRefused(profile.CanFeature) ||
+		profile.IsOptedOut || (len(profile.OptOutMarkers) > 0) ||
+		profile.IsBot
+}
+
 // isRefused returns TRUE for a consent flag that was published as FALSE
 func isRefused(flag *bool) bool {
 	return (flag != nil) && !*flag

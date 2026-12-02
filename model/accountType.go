@@ -106,3 +106,9 @@ func ActorTypeOfAccountType(accountType string) string {
 
 	return vocab.ActorTypePerson
 }
+
+// IsPublication returns TRUE when this User's account type is a publication's (writer, journalist,
+// creator, or organization).  Only a publication keeps a Recommends list, or may appear on one.
+func (user User) IsPublication() bool {
+	return IsPublicationAccountType(NormalizeAccountType(user.AccountType))
+}
