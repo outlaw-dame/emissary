@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -97,6 +98,30 @@ func requireNothingStored(t *testing.T, session data.Session) {
 	require.True(t, derp.IsNotFound(err), "expected no Domain record, got %v", err)
 }
 
+// domainTestUnavailable says why the local replica set cannot be used, or "" when it can.
+// It remembers the answer, so only the first test in the package waits for the probe.
+var domainTestUnavailable = sync.OnceValue(func() string {
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	client, err := mongo.Connect(ctx, options.Client().ApplyURI(domainTestConnection))
+
+	if err != nil {
+		return "Skipping: no MongoDB at " + domainTestConnection
+	}
+
+	defer func() { _ = client.Disconnect(context.Background()) }() // Nothing to report: this was only a probe
+
+	// RULE: Change streams need a replica set, and a standalone server names none
+	hello := bson.M{}
+	if err := client.Database("admin").RunCommand(ctx, bson.D{{Key: "hello", Value: 1}}).Decode(&hello); err != nil || hello["setName"] == nil {
+		return "Skipping: no MongoDB replica set at " + domainTestConnection
+	}
+
+	return ""
+})
+
 // newDomainTestDatabase returns a throwaway database on the local MongoDB replica set, dropped when
 // the test ends.  The test is skipped in -short mode, or when no replica set is reachable.
 func newDomainTestDatabase(t *testing.T) *mongo.Database {
@@ -107,6 +132,12 @@ func newDomainTestDatabase(t *testing.T) *mongo.Database {
 		t.Skip("Skipping MongoDB integration test in -short mode")
 	}
 
+	// RULE: Probe once per package. Each failed probe waits out its 5s timeout, and enough
+	// skipped tests in one package pushed it past go test's 10-minute limit in CI.
+	if reason := domainTestUnavailable(); reason != "" {
+		t.Skip(reason)
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -114,13 +145,6 @@ func newDomainTestDatabase(t *testing.T) *mongo.Database {
 
 	if err != nil {
 		t.Skip("Skipping: no MongoDB at " + domainTestConnection)
-	}
-
-	// RULE: Change streams need a replica set, and a standalone server names none
-	hello := bson.M{}
-	if err := client.Database("admin").RunCommand(ctx, bson.D{{Key: "hello", Value: 1}}).Decode(&hello); err != nil || hello["setName"] == nil {
-		_ = client.Disconnect(ctx) // Nothing to report: the test is skipped either way
-		t.Skip("Skipping: no MongoDB replica set at " + domainTestConnection)
 	}
 
 	database := client.Database("emissary_domaintest_" + primitive.NewObjectID().Hex())
