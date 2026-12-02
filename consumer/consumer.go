@@ -81,6 +81,12 @@ func (consumer Consumer) Run(task queue.Task) queue.Result {
 	case "Outbox-Publish":
 		return WithSession(consumer.serverFactory, args, OutboxPublish)
 
+	case service.TaskPollUpdate:
+		return WithSession(consumer.serverFactory, args, PollUpdate)
+
+	case service.TaskPollClose:
+		return WithSession(consumer.serverFactory, args, PollClose)
+
 	case "PollFollowing-Index":
 		return WithSession(consumer.serverFactory, args, PollFollowing_Index)
 

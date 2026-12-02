@@ -45,6 +45,8 @@ func notificationTitle(notification *model.Notification) string {
 		return actor + " boosted your post"
 	case model.NotificationTypeFollow:
 		return actor + " followed you"
+	case model.NotificationTypePoll:
+		return "A poll has ended"
 	default:
 		return actor
 	}

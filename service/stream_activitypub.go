@@ -1,6 +1,8 @@
 package service
 
 import (
+	"time"
+
 	"crypto"
 	"iter"
 
@@ -196,6 +198,20 @@ func (service *Stream) JSONLD(session data.Session, stream *model.Stream) mapof.
 			if err := template.SocialRules.Execute(template.Schema, stream, template.SocialTargetSchema(), &result); err != nil {
 				derp.Report(derp.Wrap(err, location, "Applying social rules to stream", stream.StreamID, template.SocialRules))
 			}
+		}
+	}
+
+	// A Stream with a poll is a Question, whatever its Template's social role (the same as Mastodon,
+	// whose polls are Questions that otherwise look like Notes).  Applied last, so no social rule
+	// can turn it back into a Note that other servers cannot vote on.
+	if stream.Poll.NotEmpty() {
+
+		for key, value := range model.PollJSONLD(stream.Poll, service.pollService.Tally(session, stream), time.Now()) {
+			result[key] = value
+		}
+
+		if context, ok := result[vocab.AtContext].(sliceof.Any); ok {
+			result[vocab.AtContext] = append(context, model.ContextPollTerms)
 		}
 	}
 
