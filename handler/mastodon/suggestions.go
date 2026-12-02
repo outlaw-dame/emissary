@@ -363,7 +363,8 @@ func describeSuggestions(pending []model.SuggestionCandidate, limit int, describ
 		limit = 0
 	}
 
-	result := make([]suggestionEntity, 0, limit)
+	// The capacity is the constant page maximum, never a number from the request
+	result := make([]suggestionEntity, 0, suggestionsMax)
 
 	for round := 0; (round < suggestionsDescribeRounds) && (len(result) < limit) && (len(pending) > 0); round++ {
 
