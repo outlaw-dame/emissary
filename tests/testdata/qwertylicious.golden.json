@@ -5740,6 +5740,7 @@
 		},
 		"template:qwerty-outbox/publish/0:as-modal.SubSteps/0:edit": {
 			"fields": [
+				"allowRecommend (toggle, schema.Boolean)",
 				"isDiscoverable (toggle, schema.Boolean)",
 				"isIndexable (toggle, schema.Boolean)",
 				"isPublic (toggle, schema.Boolean)"
@@ -5747,6 +5748,7 @@
 			"scenarios": {
 				"absent": {
 					"types": {
+						"allowRecommend": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
 						"isPublic": "bool"
@@ -5754,6 +5756,7 @@
 				},
 				"empty": {
 					"types": {
+						"allowRecommend": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
 						"isPublic": "bool"
@@ -5761,6 +5764,7 @@
 				},
 				"hostile": {
 					"types": {
+						"allowRecommend": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
 						"isPublic": "bool"
@@ -5773,6 +5777,7 @@
 						"isPublic": "bool true"
 					},
 					"types": {
+						"allowRecommend": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
 						"isPublic": "bool"
@@ -6509,6 +6514,46 @@
 				},
 				"typical": {
 					"error": "build.StepTableEditor.Post: Failed to convert edit index"
+				}
+			}
+		},
+		"template:qwerty-outbox/settings-recommends-form/0:edit": {
+			"fields": [
+				"recommendsName (text, schema.String)",
+				"recommendsSummary (textarea, schema.String)"
+			],
+			"scenarios": {
+				"absent": {
+					"types": {
+						"recommendsName": "string",
+						"recommendsSummary": "string"
+					}
+				},
+				"empty": {
+					"types": {
+						"recommendsName": "string",
+						"recommendsSummary": "string"
+					}
+				},
+				"hostile": {
+					"changes": {
+						"recommendsName": "string alert(1)‮ xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+						"recommendsSummary": "string \"alert(1)\\u202e\\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (462 bytes, sha256 90cca3d93610)"
+					},
+					"types": {
+						"recommendsName": "string",
+						"recommendsSummary": "string"
+					}
+				},
+				"typical": {
+					"changes": {
+						"recommendsName": "string Sample recommendsName",
+						"recommendsSummary": "string Sample recommendsSummary"
+					},
+					"types": {
+						"recommendsName": "string",
+						"recommendsSummary": "string"
+					}
 				}
 			}
 		},
@@ -9436,7 +9481,8 @@
 						"notificationChannels[0]": "removed",
 						"notificationChannels[1]": "removed",
 						"notificationChannels[2]": "removed",
-						"notificationChannels[3]": "removed"
+						"notificationChannels[3]": "removed",
+						"notificationChannels[4]": "removed"
 					},
 					"types": {
 						"notificationChannels": "*sliceof.String"
@@ -9447,7 +9493,8 @@
 						"notificationChannels[0]": "string ",
 						"notificationChannels[1]": "removed",
 						"notificationChannels[2]": "removed",
-						"notificationChannels[3]": "removed"
+						"notificationChannels[3]": "removed",
+						"notificationChannels[4]": "removed"
 					},
 					"types": {
 						"notificationChannels": "*sliceof.String"
@@ -9462,7 +9509,8 @@
 					"changes": {
 						"notificationChannels[1]": "string DIRECT_MESSAGE",
 						"notificationChannels[2]": "removed",
-						"notificationChannels[3]": "removed"
+						"notificationChannels[3]": "removed",
+						"notificationChannels[4]": "removed"
 					},
 					"types": {
 						"notificationChannels": "*sliceof.String"
@@ -9656,6 +9704,7 @@
 		},
 		"template:user-settings/visibility-form/0:edit": {
 			"fields": [
+				"allowRecommend (toggle, schema.Boolean)",
 				"isBridgeBluesky (toggle, schema.Boolean)",
 				"isDiscoverable (toggle, schema.Boolean)",
 				"isIndexable (toggle, schema.Boolean)",
@@ -9664,6 +9713,7 @@
 			"scenarios": {
 				"absent": {
 					"types": {
+						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
@@ -9672,6 +9722,7 @@
 				},
 				"empty": {
 					"types": {
+						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
@@ -9680,6 +9731,7 @@
 				},
 				"hostile": {
 					"types": {
+						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
@@ -9693,6 +9745,7 @@
 						"isPublic": "bool true"
 					},
 					"types": {
+						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
@@ -10160,7 +10213,14 @@
 		"template:qwerty-outbox/delete-icon/0:delete-attachments": "not pinned: deletes stored attachments; writes only an empty string",
 		"template:qwerty-outbox/delete-image/0:delete-attachments": "not pinned: deletes stored attachments; writes only an empty string",
 		"template:qwerty-outbox/edit-banner/0:as-modal.SubSteps/1:upload-attachments": "not pinned: writes the ID, URL, or filename of an uploaded file",
+		"template:qwerty-outbox/featured-in-remove/0:remove-feature-self": "not pinned: revokes a FeatureAuthorization through service.FeatureAuthorization",
 		"template:qwerty-outbox/like-button/0:set-response": "not pinned: writes a Response record through service.Response",
+		"template:qwerty-outbox/recommends-add/0:edit-recommendation": "not pinned: changes the signed-in User's Recommends list through service.Recommendation",
+		"template:qwerty-outbox/recommends-back/0:edit-recommendation": "not pinned: changes the signed-in User's Recommends list through service.Recommendation",
+		"template:qwerty-outbox/recommends-delete/0:edit-recommendation": "not pinned: changes the signed-in User's Recommends list through service.Recommendation",
+		"template:qwerty-outbox/recommends-remove-me/0:remove-recommendation-self": "not pinned: marks a Recommendation removed through service.Recommendation",
+		"template:qwerty-outbox/recommends-sort/0:edit-recommendation": "not pinned: changes the signed-in User's Recommends list through service.Recommendation",
+		"template:qwerty-outbox/recommends-update/0:edit-recommendation": "not pinned: changes the signed-in User's Recommends list through service.Recommendation",
 		"template:qwerty-outbox/settings-collections-form/0:sort": "not pinned: POST keys are database record IDs",
 		"template:qwerty-outbox/settings-icon-delete/0:delete-attachments": "not pinned: deletes stored attachments; writes only an empty string",
 		"template:qwerty-outbox/settings-image-delete/0:delete-attachments": "not pinned: deletes stored attachments; writes only an empty string",
