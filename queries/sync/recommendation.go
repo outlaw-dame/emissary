@@ -39,5 +39,24 @@ func Recommendation(ctx context.Context, database *mongo.Database) error {
 				{Key: "userId", Value: 1},
 			},
 		},
+
+		// An inbound Accept or Reject names the FeatureRequest it answers (FEP-7aa9).  Only rows that sent
+		// one are indexed.
+		"idx_Recommendation_FeatureRequest": mongo.IndexModel{
+			Keys: bson.D{
+				{Key: "featureRequestId", Value: 1},
+			},
+			Options: options.Index().
+				SetPartialFilterExpression(bson.M{"featureRequestId": bson.M{"$gt": ""}}),
+		},
+
+		// An inbound Delete names the FeatureAuthorization it revokes.  Only rows that hold one are indexed.
+		"idx_Recommendation_FeatureAuthorization": mongo.IndexModel{
+			Keys: bson.D{
+				{Key: "featureAuthorization", Value: 1},
+			},
+			Options: options.Index().
+				SetPartialFilterExpression(bson.M{"featureAuthorization": bson.M{"$gt": ""}}),
+		},
 	})
 }

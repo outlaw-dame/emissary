@@ -42,7 +42,9 @@ func GetNotifications(serverFactory *server.Factory) func(model.Authorization, t
 		defer cancel()
 
 		// Query this user's notifications with Mastodon paging.  Only the types that have a Mastodon
-		// equivalent are listed (DISLIKE and RECOMMEND have none), and the unread count reads the same list.
+		// equivalent are listed (DISLIKE, RECOMMEND, and FEATURE have none), and the unread count reads the same list.
+		// FEATURE is Mastodon's added_to_collection in spirit, but that type carries a Collection entity this server
+		// cannot build from a remote FeaturedCollection, so it is left out rather than sent half-empty.
 		criteria := queryExpressionWithCursors(t, "createDate", notificationCursor(factory, session, auth.UserID)).AndIn("type", mastodonVisibleNotificationTypes())
 		criteria = withNotificationTypeFilters(criteria, t.Types, t.ExcludeTypes)
 
@@ -357,7 +359,7 @@ func withNotificationTypeFilters(criteria exp.Expression, types []string, exclud
 }
 
 // mastodonVisibleNotificationTypes returns the internal Notification types the Mastodon API lists.  Every
-// other type (DISLIKE, RECOMMEND, and any added later) has no Mastodon equivalent and is neither listed nor
+// other type (DISLIKE, RECOMMEND, FEATURE, and any added later) has no Mastodon equivalent and is neither listed nor
 // counted, so a client never shows an unread badge for a notification it cannot fetch.
 func mastodonVisibleNotificationTypes() []string {
 	return []string{

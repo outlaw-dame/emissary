@@ -61,6 +61,7 @@ func TestNotification_Channels(t *testing.T) {
 		{"announce folds into reaction", NotificationTypeAnnounce, "", []string{NotificationChannelReaction}},
 		{"follow", NotificationTypeFollow, NotificationSubtypeNotFollowing, []string{NotificationChannelFollow}},
 		{"recommend has its own channel", NotificationTypeRecommend, "", []string{NotificationChannelRecommend}},
+		{"feature shares the recommend channel", NotificationTypeFeature, "", []string{NotificationChannelRecommend}},
 		{"unknown type maps to nothing", "BOGUS", "", []string{}},
 	}
 
@@ -244,6 +245,7 @@ func TestNotificationSchema_EveryTypeValidates(t *testing.T) {
 	types := []string{
 		NotificationTypeDirect, NotificationTypeMention, NotificationTypeReply, NotificationTypeLike,
 		NotificationTypeDislike, NotificationTypeAnnounce, NotificationTypeFollow, NotificationTypeRecommend,
+		NotificationTypeFeature,
 	}
 
 	for _, notificationType := range types {

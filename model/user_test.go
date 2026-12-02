@@ -191,6 +191,19 @@ func TestUser_CalcProfileFingerprint(t *testing.T) {
 	// The Recommends list and the opt-out from it are Qwerty's own, and never federate
 	same("noRecommend", func(u *User) { u.NoRecommend = true })
 	same("recommendsName", func(u *User) { u.RecommendsName = "Who we read" })
+
+	// featuredCollections (FEP-7aa9) is published only by a publication with a federated item, so the flag
+	// changes nothing for anyone else: every other actor stays byte-for-byte what it was
+	same("hasFeaturedCollection on a standard account", func(u *User) { u.HasFeaturedCollection = true })
+
+	publication := newTestUser()
+	publication.AccountType = AccountTypeWriter
+	without, err := publication.CalcProfileFingerprint()
+	require.Nil(t, err)
+	publication.HasFeaturedCollection = true
+	with, err := publication.CalcProfileFingerprint()
+	require.Nil(t, err)
+	require.NotEqual(t, without, with, "a publication gaining featuredCollections sends one Update")
 	same("recommendsSummary", func(u *User) { u.RecommendsSummary = "Writers we like" })
 }
 

@@ -151,6 +151,11 @@ func (service *User) ActivityPubProfile(session data.Session, user *model.User) 
 		return nil, derp.Wrap(err, location, "Loading encryption key", user.UserID)
 	}
 
+	// The actor names its FeaturedCollections only while there is one to publish (see AGENTS.md)
+	if err := service.populateFeaturedCollections(session, user); err != nil {
+		return nil, derp.Wrap(err, location, "Reading featured collections", user.UserID)
+	}
+
 	// Shape the profile with the outbox Template's social rules
 	result := user.GetJSONLD()
 	service.applySocialRules(user, &result)

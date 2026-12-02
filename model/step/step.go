@@ -148,6 +148,9 @@ func New(stepInfo mapof.Any, funcMap template.FuncMap) (Step, error) {
 	case "remove-recommendation-self":
 		return NewRemoveRecommendationSelf(stepInfo)
 
+	case "remove-feature-self":
+		return NewRemoveFeatureSelf(stepInfo)
+
 	case "mark-folder-read":
 		return NewMarkFolderRead(stepInfo)
 

@@ -62,8 +62,14 @@ type User struct {
 	IsDiscoverable       bool                       `json:"isDiscoverable"       bson:"isDiscoverable"`              // If TRUE, this user agreed to be featured in directories, recommendations, and other people's Collections (Mastodon's `discoverable`). FALSE until they opt in.
 	AccountType          string                     `json:"accountType"          bson:"accountType,omitempty"`       // Kind of account (see AccountType* constants). Empty reads as AccountTypeStandard.
 	NoRecommend          bool                       `json:"noRecommend"          bson:"noRecommend,omitempty"`       // If TRUE, this user refused to be added to any publication's Recommends list (forms edit it as the inverted, virtual "allowRecommend").
-	RecommendsName       string                     `json:"recommendsName"       bson:"recommendsName,omitempty"`    // Name of this publication's Recommends list (plain text). Never federated.
-	RecommendsSummary    string                     `json:"recommendsSummary"    bson:"recommendsSummary,omitempty"` // Description of this publication's Recommends list (plain text). Never federated.
+	RecommendsName       string                     `json:"recommendsName"       bson:"recommendsName,omitempty"`    // Name of this publication's Recommends list (plain text). Federated only as the name of its FeaturedCollection.
+	RecommendsSummary    string                     `json:"recommendsSummary"    bson:"recommendsSummary,omitempty"` // Description of this publication's Recommends list (plain text). Federated only as the summary of its FeaturedCollection.
+
+	// HasFeaturedCollection is TRUE when this publication's Recommends list holds at least one item it may
+	// federate (FEP-7aa9).  It is never stored: the User service computes it from the Recommendation rows before
+	// it fingerprints or serves the actor (service.User.populateFeaturedCollections), so a whole-document save of
+	// a stale copy can never write back an old value.
+	HasFeaturedCollection bool `json:"-" bson:"-"`
 
 	journal.Journal `json:"-" bson:",inline"`
 }
@@ -399,6 +405,13 @@ func (user User) GetJSONLD() mapof.Any {
 	if accountType := NormalizeAccountType(user.AccountType); accountType != AccountTypeStandard {
 		result[AccountTypeProperty] = accountType
 		result[vocab.AtContext] = append(contextList, ContextAccountType)
+	}
+
+	// featuredCollections (FEP-7aa9) is published only by a publication whose Recommends list has an item it may
+	// federate, so every other User's actor document (and its fingerprint) is byte-for-byte what it was before
+	if user.IsPublication() && user.HasFeaturedCollection {
+		result[PropertyFeaturedCollections] = user.ActivityPubFeaturedCollectionsURL()
+		result[vocab.AtContext] = append(result[vocab.AtContext].(sliceof.Any), ContextFeaturedCollectionsTerm)
 	}
 
 	if imageURL := user.ActivityPubImageURL(); imageURL != "" {

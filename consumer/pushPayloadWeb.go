@@ -47,6 +47,8 @@ func notificationTitle(notification *model.Notification) string {
 		return actor + " followed you"
 	case model.NotificationTypeRecommend:
 		return actor + " recommended you"
+	case model.NotificationTypeFeature:
+		return actor + " added you to a Collection"
 	default:
 		return actor
 	}

@@ -24,6 +24,11 @@ const NotificationTypeFollow = "FOLLOW"
 // recipient to its Recommends list.  It has its own channel, RECOMMEND, and no Mastodon API equivalent.
 const NotificationTypeRecommend = "RECOMMEND"
 
+// NotificationTypeFeature identifies a Notification created because an account on another server added the
+// recipient to a FeaturedCollection (FEP-7aa9), after the recipient's consent was given.  It shares the
+// RECOMMEND channel, and is kept out of the Mastodon API (see handler/mastodon/AGENTS.md).
+const NotificationTypeFeature = "FEATURE"
+
 // NotificationTypeDirect identifies a Notification created because someone sent the
 // recipient a PRIVATE message, and outranks REPLY and MENTION in the classification ladder
 const NotificationTypeDirect = "DIRECT"
@@ -66,7 +71,7 @@ const NotificationChannelFollow = "FOLLOW"
 const NotificationChannelReaction = "REACTION"
 
 // NotificationChannelRecommend enables notifications for a publication adding the recipient to its
-// Recommends list.  It is on by default, unlike FOLLOW: a recommendation is rare, and it asks the
+// Recommends list, and for someone adding the recipient to a Collection (FEP-7aa9).  It is on by default, unlike FOLLOW: a recommendation is rare, and it asks the
 // recipient to decide something (recommend back, or remove themselves).
 const NotificationChannelRecommend = "RECOMMEND"
 

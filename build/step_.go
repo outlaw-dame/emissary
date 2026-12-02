@@ -111,6 +111,9 @@ func ExecutableStep(stepInfo step.Step) Step {
 	case step.RemoveRecommendationSelf:
 		return StepRemoveRecommendationSelf(s)
 
+	case step.RemoveFeatureSelf:
+		return StepRemoveFeatureSelf(s)
+
 	case step.MarkFolderRead:
 		return StepMarkFolderRead(s)
 

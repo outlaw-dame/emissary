@@ -2,6 +2,7 @@ package build
 
 import (
 	"github.com/EmissarySocial/emissary/model"
+	"github.com/EmissarySocial/emissary/service"
 	"github.com/benpate/data/option"
 	"github.com/benpate/derp"
 	"github.com/benpate/exp"
@@ -201,6 +202,79 @@ func (w Outbox) RecommendingMe() (sliceof.Object[RecommendingMeView], error) {
 		}
 
 		result = append(result, RecommendingMeView{Recommendation: row, Owner: recommendingOwnerLink(&owner)})
+	}
+
+	return result, nil
+}
+
+/******************************************
+ * Collections that feature this User (FEP-7aa9)
+ ******************************************/
+
+// FeaturedInView is one Collection the User consented to be featured in, as a template draws it
+type FeaturedInView struct {
+	model.FeatureAuthorization
+	Collection streams.Document // The FeaturedCollection as this server's cache holds it, or a document holding only its id
+}
+
+// FeatureAuthorizationID returns the stamp's ID, as a string, for the remove-feature-self step's "featureAuthorizationId"
+func (view FeaturedInView) FeatureAuthorizationID() string {
+	return view.FeatureAuthorization.FeatureAuthorizationID.Hex()
+}
+
+// CollectionName returns the Collection's name, or its address when its name cannot be read
+func (view FeaturedInView) CollectionName() string {
+
+	if name := view.Collection.Name(); name != "" {
+		return name
+	}
+
+	return view.CollectionID
+}
+
+// FeaturedIn returns the Collections this User is featured in, newest first, at most service.FeaturedInMaxItems:
+// the live FeatureAuthorizations the User granted, except those for Recommends lists on this server, which
+// RecommendingMe already lists.  Only the User may see them, so anyone else receives an empty list.  Each row's
+// FeatureAuthorizationID is what remove-feature-self takes.
+//
+// RULE: Nothing is fetched while the page renders.  Every collection id was chosen by whoever sent the request,
+// so each Collection is read from this server's cache alone, in one query, and one that is not cached is drawn
+// by its address.
+func (w Outbox) FeaturedIn() (sliceof.Object[FeaturedInView], error) {
+
+	const location = "build.Outbox.FeaturedIn"
+
+	result := make(sliceof.Object[FeaturedInView], 0)
+
+	if !w.IsMyself() {
+		return result, nil
+	}
+
+	authorizations, _, err := w._factory.FeatureAuthorization().QueryFeaturedIn(w._session, w._user.UserID, service.FeaturedInMaxItems)
+
+	if err != nil {
+		return nil, derp.Wrap(err, location, "Querying FeatureAuthorizations", w._user.UserID)
+	}
+
+	collectionIDs := make([]string, 0, len(authorizations))
+	for _, authorization := range authorizations {
+		collectionIDs = append(collectionIDs, authorization.CollectionID)
+	}
+
+	cached := w._factory.ActivityStream().LoadCachedByURLs(w._session.Context(), collectionIDs)
+
+	for _, authorization := range authorizations {
+
+		collection, exists := cached[authorization.CollectionID]
+
+		if !exists {
+			collection = streams.NewDocument(map[string]any{vocab.PropertyID: authorization.CollectionID})
+		}
+
+		result = append(result, FeaturedInView{
+			FeatureAuthorization: authorization,
+			Collection:           collection,
+		})
 	}
 
 	return result, nil

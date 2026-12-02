@@ -1121,6 +1121,24 @@ Takes the signed-in User off another publication's Recommends list, on `POST`. T
 
 ---
 
+## remove-feature-self
+
+Revokes one FEP-7aa9 FeatureAuthorization (a "stamp") that the signed-in User granted, taking them out of that Collection, on `POST`. The stamp is named by the posted `featureAuthorizationId` (the Outbox builder's `.FeaturedIn` lists them, each with its `FeatureAuthorizationID`), read from the request body only, and only the signed-in User's own stamps can be named. The stamp is soft-deleted, so its URL answers 404 from then on. A Collection on another server is sent a `Delete` of the stamp, addressed to the Collection's owner alone, after the commit; a Recommends list on this server takes the User off, exactly as `remove-recommendation-self` does. A stamp already revoked halts with a 404. A `GET` changes nothing. Requires an authenticated User. To revoke every stamp at once, the User turns off `isDiscoverable` in their settings.
+
+**Attributes**
+
+*No attributes.*
+
+<br>
+
+**Example**
+
+```hjson
+{do: "remove-feature-self"}
+```
+
+---
+
 ## remove-event
 
 Strips an HX-Trigger event that an earlier step added. Runs in both phases.
