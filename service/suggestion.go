@@ -387,13 +387,13 @@ func (service *Suggestion) addRecommendedBy(session data.Session, publications [
 		return derp.Wrap(err, location, "Querying Recommendations")
 	}
 
-	optedOut, err := service.recommendationService.optedOutActors(session, rows)
+	actors, err := service.recommendationService.recommendedActors(session, rows)
 
 	if err != nil {
 		return derp.Wrap(err, location, "Checking recommended accounts")
 	}
 
-	visible := visibleRecommendations(rows, optedOut, false)
+	visible := visibleRecommendations(rows, actors, false)
 
 	// Each publication's list, in the order the publications are named, and in each owner's own order
 	byOwner := make(map[primitive.ObjectID][]model.Recommendation)
