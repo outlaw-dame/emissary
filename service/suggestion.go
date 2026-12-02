@@ -688,9 +688,10 @@ func (merger *suggestionMerger) list() []model.SuggestionCandidate {
 
 	for _, actorID := range merger.order {
 
-		candidate := merger.byActor[actorID]
+		// Every ID in order was added to byActor in get(); the check keeps that invariant explicit
+		candidate, exists := merger.byActor[actorID]
 
-		if (actorID == "") || ((len(candidate.Sources) == 0) && (len(candidate.RecommendedBy) == 0)) {
+		if !exists || (candidate == nil) || (actorID == "") || ((len(candidate.Sources) == 0) && (len(candidate.RecommendedBy) == 0)) {
 			continue
 		}
 
