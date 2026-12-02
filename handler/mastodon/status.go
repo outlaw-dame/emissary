@@ -737,8 +737,23 @@ func PutStatus(serverFactory *server.Factory) func(model.Authorization, txn.PutS
 			}
 		}
 
-		// Save the stream to the database
-		if err := streamService.Save(session, &stream, "Edited via Mastodon API"); err != nil {
+		// RULE: An edit of a published post reaches everyone who received it, as an Update of the
+		// object, with the same addressing the post was published with (Stream.JSONLD derives it from
+		// the post's own sharing).  Publish saves the Stream, then publish_outbox sends the Update,
+		// and the deliveries go out post-commit.  An unpublished post is only saved.
+		if stream.IsPublished() {
+
+			author := model.NewUser()
+
+			if err := factory.User().LoadByID(session, stream.AttributedTo.UserID, &author); err != nil {
+				return object.Status{}, derp.Wrap(err, location, "Loading author")
+			}
+
+			if err := streamService.Publish(session, &author, &stream, stream.StateID, true, true); err != nil {
+				return object.Status{}, derp.Wrap(err, location, "Publishing edited stream")
+			}
+
+		} else if err := streamService.Save(session, &stream, "Edited via Mastodon API"); err != nil {
 			return object.Status{}, derp.Wrap(err, location, "Saving stream")
 		}
 
