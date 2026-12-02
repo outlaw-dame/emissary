@@ -258,6 +258,12 @@ func loadRemotePoll(factory *service.Factory, session data.Session, auth model.A
 		return object.Poll{}, errNoSuch(location, "Poll")
 	}
 
+	// RULE: A poll in a direct message is shown only to its author and the people it was sent to.  A
+	// cached copy can reach any client, so this is checked here, not left to the fetch.
+	if !model.QuestionRecipientsInclude(question, pollViewerURL(factory, auth)) {
+		return object.Poll{}, errNoSuch(location, "Poll")
+	}
+
 	remote, ok := model.ParseRemotePoll(question)
 
 	if !ok {
@@ -408,4 +414,14 @@ func pollBallotID(pollID string) string {
 	}
 
 	return pollID
+}
+
+// pollViewerURL returns the caller's actor URL, or "" for a caller who is not signed in
+func pollViewerURL(factory *service.Factory, auth model.Authorization) string {
+
+	if auth.UserID.IsZero() {
+		return ""
+	}
+
+	return factory.Locator().UserURL(auth.UserID)
 }

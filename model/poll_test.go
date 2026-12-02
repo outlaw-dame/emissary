@@ -256,3 +256,24 @@ func TestPollView_HiddenTotals(t *testing.T) {
 	require.True(t, closed.ShowTotals)
 	require.Equal(t, 3, closed.Options[0].Votes)
 }
+
+// TestQuestionRecipientsInclude: a public poll is everyone's; a direct message's is its author's and
+// its participants' only
+func TestQuestionRecipientsInclude(t *testing.T) {
+
+	public := streams.NewDocument(mapof.Any{"type": "Question", "to": []any{vocab.NamespaceASPublic}})
+	require.True(t, QuestionRecipientsInclude(public, ""))
+
+	direct := streams.NewDocument(mapof.Any{
+		"type":         "Question",
+		"attributedTo": "https://a.example/users/author",
+		"to":           []any{"https://b.example/users/alice"},
+		"cc":           []any{"https://c.example/users/bob"},
+	})
+
+	require.True(t, QuestionRecipientsInclude(direct, "https://a.example/users/author"))
+	require.True(t, QuestionRecipientsInclude(direct, "https://b.example/users/alice"))
+	require.True(t, QuestionRecipientsInclude(direct, "https://c.example/users/bob"))
+	require.False(t, QuestionRecipientsInclude(direct, "https://d.example/users/mallory"))
+	require.False(t, QuestionRecipientsInclude(direct, ""))
+}

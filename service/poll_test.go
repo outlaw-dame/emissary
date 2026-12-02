@@ -13,18 +13,20 @@ import (
 )
 
 // pollTestFixture is a local User's open poll, and a vote on it from a remote actor
-func pollTestFixture() (model.Stream, model.User, time.Time) {
+func pollTestFixture() (voteTarget, model.User, time.Time) {
 
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
 	user := model.NewUser()
 	user.ProfileURL = "https://local.example/@author"
 
-	stream := model.NewStream()
-	stream.AttributedTo.UserID = user.UserID
-	stream.Poll = model.StreamPoll{Options: []string{"Tea", "Coffee"}, EndDate: now.Unix() + 3600}
+	target := voteTarget{
+		PollID:  "6ad8b0000000000000000001",
+		OwnerID: user.UserID,
+		Poll:    model.StreamPoll{Options: []string{"Tea", "Coffee"}, EndDate: now.Unix() + 3600},
+	}
 
-	return stream, user, now
+	return target, user, now
 }
 
 func voteActivity(actor string, attributedTo string, objectID string, name string) (streams.Document, streams.Document) {
@@ -44,47 +46,47 @@ func voteActivity(actor string, attributedTo string, objectID string, name strin
 	return activity, activity.Object()
 }
 
-// TestValidateRemoteVote covers every reason an inbound vote is refused, and the one it is accepted
-func TestValidateRemoteVote(t *testing.T) {
+// TestValidateVote covers every reason an inbound vote is refused, and the one it is accepted
+func TestValidateVote(t *testing.T) {
 
-	stream, user, now := pollTestFixture()
+	target, user, now := pollTestFixture()
 	voter := "https://remote.example/users/alice"
 
 	activity, object := voteActivity(voter, voter, voter+"#votes/1", "Coffee")
-	choice, reason := validateRemoteVote(&stream, &user, activity, object, now)
+	choice, reason := validateVote(target, &user, activity, object, now)
 	require.Empty(t, reason)
 	require.Equal(t, 1, choice)
 
 	// Attributed to someone other than the signer
 	activity, object = voteActivity(voter, "https://remote.example/users/bob", voter+"#votes/1", "Coffee")
-	_, reason = validateRemoteVote(&stream, &user, activity, object, now)
+	_, reason = validateVote(target, &user, activity, object, now)
 	require.NotEmpty(t, reason)
 
 	// An ID on another server than the voter's
 	activity, object = voteActivity(voter, voter, "https://other.example/votes/1", "Coffee")
-	_, reason = validateRemoteVote(&stream, &user, activity, object, now)
+	_, reason = validateVote(target, &user, activity, object, now)
 	require.NotEmpty(t, reason)
 
 	// An option the poll does not have
 	activity, object = voteActivity(voter, voter, voter+"#votes/1", "Juice")
-	_, reason = validateRemoteVote(&stream, &user, activity, object, now)
+	_, reason = validateVote(target, &user, activity, object, now)
 	require.NotEmpty(t, reason)
 
 	// A closed poll
 	activity, object = voteActivity(voter, voter, voter+"#votes/1", "Coffee")
-	_, reason = validateRemoteVote(&stream, &user, activity, object, now.Add(2*time.Hour))
+	_, reason = validateVote(target, &user, activity, object, now.Add(2*time.Hour))
 	require.NotEmpty(t, reason)
 
 	// The author voting on their own poll
 	author := user.ActivityPubURL()
 	activity, object = voteActivity(author, author, author+"/votes/1", "Coffee")
-	_, reason = validateRemoteVote(&stream, &user, activity, object, now)
+	_, reason = validateVote(target, &user, activity, object, now)
 	require.NotEmpty(t, reason)
 
 	// A poll that belongs to someone else's inbox
 	stranger := model.NewUser()
 	activity, object = voteActivity(voter, voter, voter+"#votes/1", "Coffee")
-	_, reason = validateRemoteVote(&stream, &stranger, activity, object, now)
+	_, reason = validateVote(target, &stranger, activity, object, now)
 	require.NotEmpty(t, reason)
 }
 
@@ -113,4 +115,97 @@ func TestSameOrigin(t *testing.T) {
 	require.False(t, sameOrigin("https://a.example/1", "https://b.example/users/x"))
 	require.False(t, sameOrigin("http://a.example/1", "https://a.example/users/x"))
 	require.False(t, sameOrigin("urn:uuid:1", "https://a.example/users/x"))
+}
+
+// TestValidateVote_DirectMessagePoll: a poll in a direct message takes votes from its participants only
+func TestValidateVote_DirectMessagePoll(t *testing.T) {
+
+	target, user, now := pollTestFixture()
+	alice := "https://remote.example/users/alice"
+	mallory := "https://elsewhere.example/users/mallory"
+	target.Participants = []string{alice, "https://other.example/users/bob"}
+
+	activity, object := voteActivity(alice, alice, alice+"#votes/1", "Tea")
+	choice, reason := validateVote(target, &user, activity, object, now)
+	require.Empty(t, reason)
+	require.Equal(t, 0, choice)
+
+	activity, object = voteActivity(mallory, mallory, mallory+"#votes/1", "Tea")
+	_, reason = validateVote(target, &user, activity, object, now)
+	require.Equal(t, "voter is not in the conversation", reason)
+
+	// An empty conversation takes no votes at all
+	target.Participants = []string{}
+	activity, object = voteActivity(alice, alice, alice+"#votes/1", "Tea")
+	_, reason = validateVote(target, &user, activity, object, now)
+	require.NotEmpty(t, reason)
+}
+
+// TestDirectQuestion keeps a direct message's addressing on its poll and on every Update of it
+func TestDirectQuestion(t *testing.T) {
+
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	participants := []any{"https://remote.example/users/alice", "https://local.example/@bob"}
+
+	note := mapof.Any{
+		"id":           "https://local.example/@author/pub/objects/1",
+		"type":         "Note",
+		"attributedTo": "https://local.example/@author",
+		"content":      "<p>Lunch?</p>",
+		"to":           participants,
+	}
+
+	poll := model.StreamPoll{Options: []string{"Tacos", "Pho"}, HideTotals: true, EndDate: now.Unix() + 3600}
+	question := DirectQuestion(note, poll, now)
+
+	require.Equal(t, "Question", question["type"])
+	require.Equal(t, true, question[model.PropertyPollHideTotals])
+	require.Equal(t, participants, question["to"])
+	require.False(t, streams.NewDocument(question).IsPublic())
+
+	// It reads back as the same poll
+	remote, ok := model.ParseRemotePoll(streams.NewDocument(question))
+	require.True(t, ok)
+	require.Equal(t, poll.EndDate, remote.StreamPoll(true, now).EndDate)
+
+	// Counts are written in, still hidden while open
+	updated := DirectQuestionWithTally(question, poll, model.PollTally{Counts: []int{2, 1}, Voters: 3}, now)
+	require.Equal(t, 3, updated[model.PropertyVotersCount])
+	require.Equal(t, 0, updated["oneOf"].([]mapof.Any)[0]["replies"].(mapof.Any)["totalItems"])
+
+	// The Update goes to the participants, from the author, and never to Public
+	update := DirectQuestionUpdate(updated)
+	require.Equal(t, "Update", update.Type())
+	require.Equal(t, "https://local.example/@author", update.ActorID())
+	require.False(t, update.IsPublic())
+	require.ElementsMatch(t, []string{"https://remote.example/users/alice", "https://local.example/@bob"}, update.Recipients())
+	require.NotContains(t, update.Map(), "cc")
+
+	// Once closed, the counts show and `closed` is written
+	closed := DirectQuestionWithTally(updated, poll, model.PollTally{Counts: []int{2, 1}, Voters: 3}, now.Add(2*time.Hour))
+	require.Equal(t, 2, closed["oneOf"].([]mapof.Any)[0]["replies"].(mapof.Any)["totalItems"])
+	require.Contains(t, closed, "closed")
+}
+
+// TestNotify_PollUpdateIsQuiet: an Update of a poll in a direct message names its participants, and
+// would otherwise notify each of them as a direct message on every vote
+func TestNotify_PollUpdateIsQuiet(t *testing.T) {
+
+	user := model.NewUser()
+	user.ProfileURL = "https://local.example/@bob"
+
+	activity := streams.NewDocument(mapof.Any{
+		"type":  "Update",
+		"actor": "https://remote.example/users/alice",
+		"to":    []any{user.ProfileURL},
+		"object": mapof.Any{
+			"type":  "Question",
+			"to":    []any{user.ProfileURL},
+			"oneOf": []any{mapof.Any{"type": "Note", "name": "Tea"}, mapof.Any{"type": "Note", "name": "Coffee"}},
+		},
+	})
+
+	// A zero service would panic on any database call, so returning nil proves nothing was written
+	notificationService := NewNotification()
+	require.NoError(t, notificationService.notifyFromCreateOrUpdate(nil, &user, activity))
 }

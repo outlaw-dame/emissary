@@ -214,3 +214,59 @@ func IsPollVote(document streams.Document) bool {
 
 	return strings.TrimSpace(document.Content()) == ""
 }
+
+// PropertyPollHideTotals marks a poll that hides its counts until it closes.  ActivityPub has no term
+// for it, so it is kept only on Questions this server stores itself (a poll in a direct message is
+// one of its author's Objects), under the emissary: prefix that other servers ignore.
+const PropertyPollHideTotals = "emissary:hideTotals"
+
+// StreamPoll returns the poll a Question describes, in the shape local polls use, so the same rules
+// (open, valid choices, hidden totals) apply to a Question stored as an Object.  A closed Question's
+// ClosedDate is its end, or now when it has none.
+func (poll RemotePoll) StreamPoll(hideTotals bool, now time.Time) StreamPoll {
+
+	result := StreamPoll{
+		Options:    poll.Options,
+		Multiple:   poll.Multiple,
+		HideTotals: hideTotals,
+	}
+
+	if !poll.EndTime.IsZero() {
+		result.EndDate = poll.EndTime.Unix()
+	}
+
+	if poll.Closed {
+		result.ClosedDate = result.EndDate
+
+		if result.ClosedDate <= 0 {
+			result.ClosedDate = now.Unix()
+		}
+	}
+
+	return result
+}
+
+// QuestionRecipientsInclude returns TRUE if an actor may see a Question: anyone for a public one, and
+// only its author and the actors it is addressed to otherwise (a poll in a direct message).
+func QuestionRecipientsInclude(question streams.Document, actorURL string) bool {
+
+	if question.IsPublic() {
+		return true
+	}
+
+	if actorURL == "" {
+		return false
+	}
+
+	if question.AttributedTo().ID() == actorURL {
+		return true
+	}
+
+	for _, recipient := range question.Recipients() {
+		if recipient == actorURL {
+			return true
+		}
+	}
+
+	return false
+}

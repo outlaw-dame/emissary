@@ -3,6 +3,7 @@ package service
 import (
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 
@@ -42,7 +43,9 @@ const pollVotesCollection = "PollVote"
 // part of its Stream (model.StreamPoll); its ballots are in the PollVote collection.  See AGENTS.md.
 type Poll struct {
 	activityService     *ActivityStream
+	locatorService      *Locator
 	notificationService *Notification
+	objectService       *Object
 	outbox2Service      *Outbox2
 	streamService       *Stream
 	userService         *User
@@ -58,7 +61,9 @@ func NewPoll() Poll {
 // Refresh updates any stateful data that is cached inside this service.
 func (service *Poll) Refresh(factory *Factory) {
 	service.activityService = factory.ActivityStream()
+	service.locatorService = factory.Locator()
 	service.notificationService = factory.Notification()
+	service.objectService = factory.Object()
 	service.outbox2Service = factory.Outbox2()
 	service.streamService = factory.Stream()
 	service.userService = factory.User()
@@ -215,9 +220,12 @@ func (service *Poll) Vote(session data.Session, user *model.User, stream *model.
 // is addressed only to the author, so the inbox would otherwise file it as a direct message and
 // notify the author of a "reply" from every voter.
 //
+// The poll is a public Stream's, or one sent in a direct message (a Question stored as one of the
+// author's Objects), whose voters must be among the people it was sent to.
+//
 // A vote that fails a check is consumed and dropped without an error, as Mastodon drops it, so the
-// sender does not retry: one from someone other than its signer, on a closed poll, by the author,
-// naming no option, or a second ballot on a single-choice poll.
+// sender does not retry: one from someone other than its signer, from someone the poll was not sent
+// to, on a closed poll, by the author, naming no option, or a second ballot on a single-choice poll.
 func (service *Poll) ReceiveVote(session data.Session, user *model.User, activity streams.Document) (bool, error) {
 
 	const location = "service.Poll.ReceiveVote"
@@ -235,39 +243,33 @@ func (service *Poll) ReceiveVote(session data.Session, user *model.User, activit
 	}
 
 	// Only a vote on one of our own polls is ours to handle
-	stream := model.NewStream()
+	target, found, err := service.loadVoteTarget(session, object.InReplyTo().ID())
 
-	if err := service.streamService.LoadByURL(session, object.InReplyTo().ID(), &stream); err != nil {
-
-		if derp.IsNotFound(err) {
-			return false, nil
-		}
-
+	if err != nil {
 		return false, derp.Wrap(err, location, "Loading poll", object.InReplyTo().ID())
 	}
 
-	if stream.Poll.IsEmpty() {
+	if !found {
 		return false, nil
 	}
 
-	choice, reason := validateRemoteVote(&stream, user, activity, object, time.Now())
+	choice, reason := validateVote(target, user, activity, object, time.Now())
 
 	if reason != "" {
-		log.Debug().Str("location", location).Str("poll", stream.StreamID.Hex()).Str("actor", activity.ActorID()).Msg("Dropping vote: " + reason)
+		log.Debug().Str("location", location).Str("poll", target.PollID).Str("actor", activity.ActorID()).Msg("Dropping vote: " + reason)
 		return true, nil
 	}
 
 	vote := model.NewPollVote()
-	vote.PollID = stream.StreamID.Hex()
-	vote.StreamID = stream.StreamID
+	vote.PollID = target.PollID
+	vote.StreamID = target.StreamID
 	vote.VoterURL = activity.ActorID()
 	vote.Choices = []int{choice}
 	vote.CreateDate = time.Now().Unix()
 
 	var changed bool
-	var err error
 
-	if stream.Poll.Multiple {
+	if target.Poll.Multiple {
 		changed, err = queries.PollVoteAddChoice(session.Context(), service.collection(session), &vote, choice)
 	} else if voted, loadErr := service.hasBallot(session, vote.PollID, vote.VoterURL); loadErr != nil {
 		err = loadErr
@@ -276,25 +278,74 @@ func (service *Poll) ReceiveVote(session data.Session, user *model.User, activit
 	}
 
 	if err != nil {
-		return true, derp.Wrap(err, location, "Saving remote ballot", stream.StreamID)
+		return true, derp.Wrap(err, location, "Saving remote ballot", target.PollID)
 	}
 
 	if changed {
-		service.scheduleUpdate(session, stream.StreamID)
+		if target.StreamID.IsZero() {
+			service.scheduleObjectUpdate(session, target.PollID)
+		} else {
+			service.scheduleUpdate(session, target.StreamID)
+		}
 	}
 
 	return true, nil
 }
 
-// validateRemoteVote checks an inbound vote on a local poll, and returns the chosen option, or the
-// reason the vote is refused.  The activity's signature was verified by the inbox before this runs,
-// so activity.ActorID() is who actually sent it.
-func validateRemoteVote(stream *model.Stream, user *model.User, activity streams.Document, object streams.Document, now time.Time) (int, string) {
+// voteTarget is a local poll that a vote names: a Stream's, or one in a direct message
+type voteTarget struct {
+	PollID       string             // What its ballots are stored under: the Stream's hex ID, or the Object's URL
+	StreamID     primitive.ObjectID // The Stream that holds it, or zero for a poll in a direct message
+	OwnerID      primitive.ObjectID // The local User who wrote it
+	Poll         model.StreamPoll   // Its choices and dates
+	Participants []string           // Who may vote on a poll in a direct message.  Nil for a public Stream's poll.
+}
+
+// loadVoteTarget finds the local poll a URL names, and reports FALSE when it names none
+func (service *Poll) loadVoteTarget(session data.Session, pollURL string) (voteTarget, bool, error) {
+
+	stream := model.NewStream()
+
+	if err := service.streamService.LoadByURL(session, pollURL, &stream); err == nil {
+
+		if stream.Poll.IsEmpty() {
+			return voteTarget{}, false, nil
+		}
+
+		return voteTarget{
+			PollID:   stream.StreamID.Hex(),
+			StreamID: stream.StreamID,
+			OwnerID:  stream.AttributedTo.UserID,
+			Poll:     stream.Poll,
+		}, true, nil
+
+	} else if !derp.IsNotFound(err) {
+		return voteTarget{}, false, err
+	}
+
+	object, poll, found, err := service.loadDirectPoll(session, pollURL)
+
+	if err != nil || !found {
+		return voteTarget{}, false, err
+	}
+
+	return voteTarget{
+		PollID:       pollURL,
+		OwnerID:      object.UserID,
+		Poll:         poll,
+		Participants: object.Permissions,
+	}, true, nil
+}
+
+// validateVote checks an inbound vote on a local poll, and returns the chosen option, or the reason
+// the vote is refused.  The activity's signature was verified by the inbox before this runs, so
+// activity.ActorID() is who actually sent it.
+func validateVote(target voteTarget, user *model.User, activity streams.Document, object streams.Document, now time.Time) (int, string) {
 
 	voterURL := activity.ActorID()
 
 	// RULE: A vote reaches the poll's author, so it must arrive in the author's own inbox
-	if !stream.IsAuthor(user.UserID) {
+	if target.OwnerID.IsZero() || (target.OwnerID != user.UserID) {
 		return -1, "poll belongs to another User"
 	}
 
@@ -312,11 +363,16 @@ func validateRemoteVote(stream *model.Stream, user *model.User, activity streams
 		return -1, "the author cannot vote on their own poll"
 	}
 
-	if stream.Poll.IsExpired(now) {
+	// RULE: A poll in a direct message takes votes only from the people it was sent to
+	if (target.Participants != nil) && !slices.Contains(target.Participants, voterURL) {
+		return -1, "voter is not in the conversation"
+	}
+
+	if target.Poll.IsExpired(now) {
 		return -1, "poll has ended"
 	}
 
-	choice, ok := stream.Poll.OptionIndex(object.Name())
+	choice, ok := target.Poll.OptionIndex(object.Name())
 
 	if !ok {
 		return -1, "vote names no option of this poll"
@@ -362,6 +418,11 @@ func (service *Poll) VoteRemote(session data.Session, user *model.User, question
 
 	if poll.IsExpired(time.Now()) {
 		return errPollClosed(location)
+	}
+
+	// RULE: A poll in a direct message takes votes only from the people it was sent to
+	if !model.QuestionRecipientsInclude(question, user.ActivityPubURL()) {
+		return derp.NotFound(location, "Poll not found", question.ID())
 	}
 
 	authorURL := question.AttributedTo().ID()

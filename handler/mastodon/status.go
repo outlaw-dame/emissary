@@ -69,13 +69,7 @@ func PostStatus(serverFactory *server.Factory) func(model.Authorization, txn.Pos
 			// Continue below with the public Stream
 
 		case "direct":
-
-			// RULE: A direct message is not a Stream, so it has nowhere to keep a poll's votes
-			if poll.NotEmpty() {
-				return object.Status{}, derp.BadRequest(location, "Polls cannot be sent in direct messages on this server", derp.WithCode(http.StatusUnprocessableEntity))
-			}
-
-			return postDirectStatus(factory, session, authorization, &user, transaction)
+			return postDirectStatus(factory, session, authorization, &user, transaction, poll)
 
 		default:
 			return object.Status{}, derp.BadRequest(location, "Emissary can only post public or direct statuses through this API", transaction.Visibility)

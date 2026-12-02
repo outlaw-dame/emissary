@@ -300,3 +300,30 @@ func PollClaimClose(ctx context.Context, collection data.Collection, streamID pr
 
 	return result.ModifiedCount == 1, nil
 }
+
+// PollClaimCloseObject marks a direct message's poll closed by writing its Question's `closed`, and
+// returns TRUE only for the one caller whose update found it still open
+func PollClaimCloseObject(ctx context.Context, collection data.Collection, objectID primitive.ObjectID, closed string) (bool, error) {
+
+	const location = "queries.PollClaimCloseObject"
+
+	m := mongoCollection(collection)
+
+	if m == nil {
+		return false, derp.Internal(location, "Invalid collection")
+	}
+
+	filter := bson.M{
+		"_id":          objectID,
+		"value.type":   "Question",
+		"value.closed": bson.M{"$exists": false},
+	}
+
+	result, err := m.UpdateOne(ctx, filter, bson.M{"$set": bson.M{"value.closed": closed}})
+
+	if err != nil {
+		return false, derp.Wrap(err, location, "Claiming poll close", objectID)
+	}
+
+	return result.ModifiedCount == 1, nil
+}

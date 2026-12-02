@@ -21,7 +21,7 @@ const propertySensitive = "sensitive"
 
 // postDirectStatus creates a direct message: a note addressed only to the people it mentions,
 // saved as an Object and delivered through the User's outbox instead of published as a Stream.
-func postDirectStatus(factory *service.Factory, session data.Session, authorization model.Authorization, user *model.User, transaction txn.PostStatus) (object.Status, error) {
+func postDirectStatus(factory *service.Factory, session data.Session, authorization model.Authorization, user *model.User, transaction txn.PostStatus, poll model.StreamPoll) (object.Status, error) {
 
 	const location = "handler.mastodon.postDirectStatus"
 
@@ -41,9 +41,21 @@ func postDirectStatus(factory *service.Factory, session data.Session, authorizat
 	content := factory.Content().New(model.ContentFormatText, transaction.Status)
 	activity := newDirectActivity(factory.Host(), user.ActivityPubURL(), content.HTML, transaction.SpoilerText, inReplyTo, mentions, recipients)
 
+	// A poll makes the message a Question, as Mastodon sends a poll in a direct message.  It keeps the
+	// message's addressing, so only the conversation's participants receive it, and only they can vote.
+	if poll.NotEmpty() {
+		activity.SetProperty(vocab.PropertyObject, service.DirectQuestion(activity.Object().Map(), poll, time.Now()))
+	}
+
 	// Save the note for its recipients only, and deliver it through the User's outbox
-	if _, _, err := factory.Object().CreateAddressed(session, user.UserID, activity); err != nil {
+	objectURL, _, err := factory.Object().CreateAddressed(session, user.UserID, activity)
+
+	if err != nil {
 		return object.Status{}, derp.Wrap(err, location, "Creating direct message")
+	}
+
+	if poll.NotEmpty() {
+		factory.Poll().ScheduleCloseDirect(session, objectURL, poll)
 	}
 
 	status := documentToStatus(activity.Object(), user.Toot(factory.Host()))
