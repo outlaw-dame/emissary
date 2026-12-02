@@ -55,6 +55,7 @@ type Stream struct {
 	notificationService *Notification
 	outboxService       *Outbox
 	permissionService   *Permission
+	pollService         *Poll
 	searchResultService *SearchResult
 	searchTagService    *SearchTag
 	streamSourceService *StreamSource
@@ -97,6 +98,7 @@ func (service *Stream) Refresh(factory *Factory) {
 	service.notificationService = factory.Notification()
 	service.outboxService = factory.Outbox()
 	service.permissionService = factory.Permission()
+	service.pollService = factory.Poll()
 	service.ruleService = factory.Rule()
 	service.searchResultService = factory.SearchResult()
 	service.searchTagService = factory.SearchTag()
@@ -591,6 +593,10 @@ func (service *Stream) Save(session data.Session, stream *model.Stream, note str
 		return derp.Wrap(err, location, "Saving Stream", "StreamID: "+stream.StreamID.Hex())
 	}
 
+	// RULE: A poll closes on its own, so its close task is queued whenever it is saved (the task's
+	// signature drops the repeats)
+	service.pollService.ScheduleClose(session, stream)
+
 	// Stamp the new sharing on every child, after the parent is saved so that each child reads it
 	if shareWithChildren {
 		if err := service.saveChildPermissions(session, stream.StreamID); err != nil {
@@ -688,6 +694,13 @@ func (service *Stream) Delete(session data.Session, stream *model.Stream, note s
 	// RULE: If this Stream is a reply, remove it from its parent's Replies collection (and refresh the count).
 	if err := service.RemoveReply(session, stream.InReplyTo, stream.ActivityPubURL()); err != nil {
 		derp.Report(derp.Wrap(err, location, "Removing reply from parent collection", stream, note))
+	}
+
+	// RULE: Delete the ballots on this Stream's poll
+	if stream.Poll.NotEmpty() {
+		if err := service.pollService.Reset(session, stream.StreamID); err != nil {
+			derp.Report(derp.Wrap(err, location, "Deleting poll votes", stream.StreamID))
+		}
 	}
 
 	// RULE: Delete Outbox Messages

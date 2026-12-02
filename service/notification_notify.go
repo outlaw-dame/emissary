@@ -66,6 +66,12 @@ func (service *Notification) notifyFromCreateOrUpdate(session data.Session, user
 
 	object := activity.Object()
 
+	// RULE: An Update of a poll carries its new counts, and is not news: Mastodon notifies no one of
+	// it, and a poll in a direct message would otherwise notify every participant of every vote
+	if (activity.Type() == vocab.ActivityTypeUpdate) && (object.Type() == vocab.ActivityTypeQuestion) {
+		return nil
+	}
+
 	// DIRECT: a private message, which outranks everything below it.  A DM that also replies to
 	// one of this user's posts is still a DM -- it lives in the Conversations app, and that is
 	// where its Notification must point.
@@ -171,6 +177,44 @@ func (service *Notification) NotifyFollow(session data.Session, user *model.User
 
 	notification := service.newNotification(user, model.NotificationTypeFollow, activity)
 	notification.ObjectURL = user.ActivityPubURL()
+
+	return service.notify(session, user, activity, &notification)
+}
+
+// NotifyPollClosed creates a POLL notification for the recipient User: a poll they wrote, or one
+// they voted on, has ended.  As in Mastodon, the notification's account is the poll's author.
+//
+// There is no inbound activity behind it, so it is built from a synthetic one whose id names the
+// poll's close.  That id is what notify() de-duplicates on, so a close task that runs twice leaves
+// one notification per recipient.
+func (service *Notification) NotifyPollClosed(session data.Session, user *model.User, author model.PersonLink, pollURL string, streamID primitive.ObjectID, summary string) error {
+
+	// The author is embedded, so building the notification never fetches anything
+	actor := mapof.Any{
+		vocab.PropertyID:   author.ProfileURL,
+		vocab.PropertyType: vocab.ActorTypePerson,
+		vocab.PropertyName: author.Name,
+	}
+
+	if author.Username != "" {
+		actor[vocab.PropertyPreferredUsername] = author.Username
+	}
+
+	if author.IconURL != "" {
+		actor[vocab.PropertyIcon] = author.IconURL
+	}
+
+	activity := streams.NewDocument(mapof.Any{
+		vocab.PropertyID:     pollURL + "#poll-closed",
+		vocab.PropertyType:   vocab.ActivityTypeUpdate,
+		vocab.PropertyActor:  actor,
+		vocab.PropertyObject: pollURL,
+	})
+
+	notification := service.newNotification(user, model.NotificationTypePoll, activity)
+	notification.ObjectURL = pollURL
+	notification.ObjectSummary = summary
+	notification.StreamID = streamID
 
 	return service.notify(session, user, activity, &notification)
 }

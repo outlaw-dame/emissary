@@ -86,6 +86,7 @@ func (service LookupProvider) Group(path string) form.LookupGroup {
 			form.LookupCode{Value: model.NotificationChannelFollow, Label: "New Followers", Description: "Someone starts following you.", Icon: "person-add"},
 			form.LookupCode{Value: model.NotificationChannelReaction, Label: "Boosts and Likes", Description: "Someone boosts or likes one of your posts.", Icon: "heart"},
 			form.LookupCode{Value: model.NotificationChannelRecommend, Label: "Recommendations and Collections", Description: "A publication recommends you, or someone adds you to a Collection", Icon: "thumbs-up"},
+			form.LookupCode{Value: model.NotificationChannelPoll, Label: "Poll results", Description: "A poll you wrote or voted on has ended.", Icon: "poll"},
 		)
 
 	case "outbox-templates":

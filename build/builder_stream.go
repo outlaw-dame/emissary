@@ -1275,3 +1275,19 @@ func (w Stream) setState(stateID string) error {
 func (w Stream) debug() {
 	log.Debug().Interface("object", w.object()).Msg("builder_Stream")
 }
+
+// Poll returns the Stream's poll as the signed-in viewer may see it: its options, the counts they
+// may see, their own choices, and whether they may vote.  It is empty when the Stream has no poll.
+func (w Stream) Poll() model.PollView {
+
+	if w._stream == nil || w._stream.Poll.IsEmpty() {
+		return model.PollView{}
+	}
+
+	return w.factory().Poll().View(w._session, w._stream, w.AuthenticatedID())
+}
+
+// HasPoll returns TRUE if the Stream carries a poll
+func (w Stream) HasPoll() bool {
+	return (w._stream != nil) && w._stream.Poll.NotEmpty()
+}

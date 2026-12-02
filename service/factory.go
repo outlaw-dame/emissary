@@ -106,6 +106,7 @@ type Factory struct {
 	searchTagService         SearchTag
 	relaySubscriptionService RelaySubscription
 	tagFollowService         TagFollow
+	pollService              Poll
 	searchResultService      SearchResult
 	streamService            Stream
 	streamArchiveService     StreamArchive
@@ -206,6 +207,7 @@ func NewFactory(serverFactory ServerFactory, domain config.Domain, port string, 
 	factory.searchTagService = NewSearchTag()
 	factory.relaySubscriptionService = NewRelaySubscription()
 	factory.tagFollowService = NewTagFollow()
+	factory.pollService = NewPoll()
 	factory.streamService = NewStream()
 	factory.streamArchiveService = NewStreamArchive()
 	factory.streamDraftService = NewStreamDraft()
@@ -296,6 +298,7 @@ func (factory *Factory) Refresh(newConfig config.Domain, attachmentOriginals afe
 	factory.searchTagService.Refresh(factory)
 	factory.relaySubscriptionService.Refresh(factory)
 	factory.tagFollowService.Refresh(factory)
+	factory.pollService.Refresh(factory)
 	factory.streamService.Refresh(factory)
 	factory.streamArchiveService.Refresh(factory)
 	factory.streamDraftService.Refresh(factory)
@@ -730,6 +733,11 @@ func (factory *Factory) SearchTag() *SearchTag {
 // RelaySubscription returns a fully populated RelaySubscription service
 func (factory *Factory) RelaySubscription() *RelaySubscription {
 	return &factory.relaySubscriptionService
+}
+
+// Poll returns a fully populated Poll service
+func (factory *Factory) Poll() *Poll {
+	return &factory.pollService
 }
 
 // TagFollow returns a fully populated TagFollow service

@@ -337,6 +337,9 @@ func mastodonNotificationTypesToInternal(mastodonTypes []string) []string {
 
 		case "follow":
 			result = append(result, model.NotificationTypeFollow)
+
+		case "poll":
+			result = append(result, model.NotificationTypePoll)
 		}
 	}
 
@@ -369,6 +372,7 @@ func mastodonVisibleNotificationTypes() []string {
 		model.NotificationTypeLike,
 		model.NotificationTypeAnnounce,
 		model.NotificationTypeFollow,
+		model.NotificationTypePoll,
 	}
 }
 

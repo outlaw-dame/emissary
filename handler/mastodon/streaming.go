@@ -2,7 +2,6 @@ package mastodon
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"strings"
 	"sync"
@@ -316,7 +315,7 @@ type streamingEvent struct {
 // newStreamingEvent encodes an entity into a streamingEvent for the named stream
 func newStreamingEvent(stream string, event string, entity any) (streamingEvent, error) {
 
-	payload, err := json.Marshal(entity)
+	payload, err := marshalJSON(entity)
 
 	if err != nil {
 		return streamingEvent{}, derp.Wrap(err, "handler.mastodon.newStreamingEvent", "Encoding payload", event)

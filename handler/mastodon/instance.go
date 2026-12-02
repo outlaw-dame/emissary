@@ -97,10 +97,10 @@ const (
 	instanceVideoSizeLimit         = 99 << 20
 	instanceVideoFrameRateLimit    = 120
 	instanceVideoMatrixLimit       = 8294400 // 3840 x 2160 pixels
-	instancePollMaxOptions         = 4
-	instancePollMaxOptionCharacter = 50
-	instancePollMinExpiration      = 5 * 60
-	instancePollMaxExpiration      = 2629746 // one month, in seconds
+	instancePollMaxOptions         = model.PollMaxOptions
+	instancePollMaxOptionCharacter = model.PollMaxOptionLength
+	instancePollMinExpiration      = model.PollMinExpiration
+	instancePollMaxExpiration      = model.PollMaxExpiration
 )
 
 // instanceMimeTypes lists the upload formats advertised to clients.
@@ -113,7 +113,7 @@ var instanceMimeTypes = []string{
 // instanceConfiguration returns the v2 configuration block that clients read their posting limits from.
 func instanceConfiguration() object.InstanceConfiguration {
 
-	// Polls are advertised but not implemented yet (GetPoll returns NotImplemented, PostStatus ignores t.Poll)
+	// The poll limits are model's, the same ones PostStatus and the web form enforce
 	return object.InstanceConfiguration{
 		Statuses: object.InstanceConfigurationStatus{
 			MaxCharacters:            instanceMaxCharacters,

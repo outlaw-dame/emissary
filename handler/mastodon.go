@@ -171,8 +171,9 @@ func Mastodon(serverFactory *server.Factory) toot.API[model.Authorization] {
 		GetOEmbed: mastodon.GetOEmbed(serverFactory),
 
 		// https://docs.joinmastodon.org/methods/polls/
-		GetPoll:        mastodon.GetPoll(serverFactory),
-		PostPoll_Votes: mastodon.PostPoll_Votes(serverFactory),
+		// GetPoll and PostPoll_Votes are left nil, so toot-echo registers neither: toot declares them
+		// as answering a list, and Mastodon answers one Poll.  server.go registers
+		// mastodon.GetPollHandler and mastodon.PostPollVotesHandler instead.
 
 		// https://docs.joinmastodon.org/methods/preferences/
 		GetPreferences: mastodon.GetPreferences(serverFactory),

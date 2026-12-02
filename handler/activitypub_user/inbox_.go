@@ -138,6 +138,15 @@ func PostInbox(ctx *steranko.Context, factory *service.Factory, session data.Ses
 		return ctx.String(http.StatusOK, "")
 	}
 
+	// RULE: A vote on one of this User's polls is counted and goes no further.  It is addressed to
+	// the author alone, so saving it would file it as a direct message, and notifying would report
+	// every voter as a reply.
+	if consumed, err := context.factory.Poll().ReceiveVote(context.session, context.user, activity); err != nil {
+		return derp.Wrap(err, location, "Receiving poll vote", activity.ID())
+	} else if consumed {
+		return ctx.String(http.StatusOK, "")
+	}
+
 	// Save the activity to the actor's Inbox, stamped with the sender's disposition
 	if err := inbox_SaveActivity(context, activity, disposition); err != nil {
 		return derp.Wrap(err, location, "Saving activity to inbox", activity.Value())

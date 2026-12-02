@@ -239,6 +239,8 @@ var unpinnedPostReaders = map[string]string{
 	"sort":                       "not pinned: POST keys are database record IDs",
 	"sort-widgets":               "not pinned: POST keys are widget IDs on a stored Stream",
 	"upload-attachments":         "not pinned: writes the ID, URL, or filename of an uploaded file",
+	"edit-poll":                  "not pinned: builds the poll with model.NewStreamPoll, not through form or schema",
+	"vote-poll":                  "not pinned: writes a ballot through the Poll service",
 }
 
 // newPostCase returns the postCase for a step that applies POST values, or FALSE

@@ -49,6 +49,8 @@ func notificationTitle(notification *model.Notification) string {
 		return actor + " recommended you"
 	case model.NotificationTypeFeature:
 		return actor + " added you to a Collection"
+	case model.NotificationTypePoll:
+		return "A poll has ended"
 	default:
 		return actor
 	}

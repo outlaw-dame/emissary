@@ -170,6 +170,8 @@ func (notification Notification) Channels() []string {
 
 	case NotificationTypeRecommend, NotificationTypeFeature:
 		return []string{NotificationChannelRecommend}
+	case NotificationTypePoll:
+		return []string{NotificationChannelPoll}
 	}
 
 	return []string{}
@@ -242,6 +244,8 @@ func (notification Notification) MastodonType() string {
 		return "reblog"
 	case NotificationTypeFollow:
 		return "follow"
+	case NotificationTypePoll:
+		return "poll"
 	default:
 		return ""
 	}

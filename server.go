@@ -25,6 +25,7 @@ import (
 	ap_search "github.com/EmissarySocial/emissary/handler/activitypub_search"
 	ap_stream "github.com/EmissarySocial/emissary/handler/activitypub_stream"
 	ap_user "github.com/EmissarySocial/emissary/handler/activitypub_user"
+	"github.com/EmissarySocial/emissary/handler/mastodon"
 	"github.com/EmissarySocial/emissary/handler/stripe"
 	"github.com/EmissarySocial/emissary/handler/unsplash"
 	mw "github.com/EmissarySocial/emissary/middleware"
@@ -96,6 +97,9 @@ func main() {
 
 	// Start and configure the Web server
 	e := echo.New()
+
+	// The Mastodon API writes a poll option's hidden count as null (see handler/mastodon/json.go)
+	e.JSONSerializer = mastodon.JSONSerializer{}
 	e.Logger.SetLevel(gommonlog.OFF)
 	e.HideBanner = true
 	e.HidePort = true
@@ -826,6 +830,11 @@ func makeApplicationRoutes(factory *server.Factory, e *echo.Echo) {
 	// Mastodon API, which toot-echo registers with GET routes alone
 	registerWithHEAD(e, func() {
 		tootecho.Register(e, handler.Mastodon(factory))
+
+		// Polls answer one Poll, which toot's declarations cannot (see handler/mastodon/polls.go).
+		// WithHost runs first, as toot-echo runs it on every route it registers.
+		e.GET("/api/v1/polls/:id", mastodon.GetPollHandler(factory), tootecho.WithHost)
+		e.POST("/api/v1/polls/:id/votes", mastodon.PostPollVotesHandler(factory), tootecho.WithHost)
 	})
 
 	// Not in toot: follow suggestions with Mastodon 4.3's `sources`, which toot's Suggestion lacks, and their

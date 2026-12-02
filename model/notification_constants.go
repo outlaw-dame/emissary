@@ -29,9 +29,30 @@ const NotificationTypeRecommend = "RECOMMEND"
 // RECOMMEND channel, and is kept out of the Mastodon API (see handler/mastodon/AGENTS.md).
 const NotificationTypeFeature = "FEATURE"
 
+// NotificationTypePoll identifies a Notification created because a poll ended: one the recipient wrote,
+// or one they voted on.  Mastodon's "poll" notification.
+const NotificationTypePoll = "POLL"
+
 // NotificationTypeDirect identifies a Notification created because someone sent the
 // recipient a PRIVATE message, and outranks REPLY and MENTION in the classification ladder
 const NotificationTypeDirect = "DIRECT"
+
+// AllNotificationTypes returns every Notification type.  It is the source of the Notification
+// schema's enum, so a type cannot be produced and then refused at save.
+func AllNotificationTypes() []string {
+	return []string{
+		NotificationTypeDirect,
+		NotificationTypeMention,
+		NotificationTypeReply,
+		NotificationTypeLike,
+		NotificationTypeDislike,
+		NotificationTypeAnnounce,
+		NotificationTypeFollow,
+		NotificationTypeRecommend,
+		NotificationTypeFeature,
+		NotificationTypePoll,
+	}
+}
 
 // Subtype is a per-Type discriminant.  Its VOCABULARY DEPENDS ON Type: DIRECT carries the message's
 // codec (MLS / PLAINTEXT); every other type carries the recipient's follow-state for the actor at
@@ -75,6 +96,11 @@ const NotificationChannelReaction = "REACTION"
 // recipient to decide something (recommend back, or remove themselves).
 const NotificationChannelRecommend = "RECOMMEND"
 
+// NotificationChannelPoll enables notifications for poll results: a poll the recipient wrote, or one
+// they voted on, has ended.  It is on by default, as Mastodon's poll notification is: the recipient
+// asked for this result by posting or voting.
+const NotificationChannelPoll = "POLL"
+
 // AllNotificationChannels returns every notification channel a User may enable,
 // in display order
 func AllNotificationChannels() sliceof.String {
@@ -89,13 +115,14 @@ func AllNotificationChannels() sliceof.String {
 		NotificationChannelFollow,
 		NotificationChannelReaction,
 		NotificationChannelRecommend,
+		NotificationChannelPoll,
 	}
 }
 
 // DefaultNotificationChannels returns the channels enabled for new Users
 func DefaultNotificationChannels() sliceof.String {
 
-	// Conversational events (direct messages, mentions, replies) and recommendations notify by
+	// Conversational events (direct messages, mentions, replies), recommendations, and poll results notify by
 	// default; ambient events (followers, reactions) are opt-in. An EMPTY slice is a valid,
 	// deliberate state meaning "everything off".
 	return sliceof.String{
@@ -104,5 +131,6 @@ func DefaultNotificationChannels() sliceof.String {
 		NotificationChannelMentionNotFollowing,
 		NotificationChannelReply,
 		NotificationChannelRecommend,
+		NotificationChannelPoll,
 	}
 }

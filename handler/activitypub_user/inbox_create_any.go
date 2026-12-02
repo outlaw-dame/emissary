@@ -62,6 +62,10 @@ func inbox_CreateOrUpdate(context Context, activity streams.Document) error {
 		return nil
 	}
 
+	// An Update of a poll carries its new counts, so the cached copy is dropped and the next read
+	// fetches the author's current one
+	context.factory.Poll().ForgetRemoteQuestion(activity, document)
+
 	// Place the post into the User's newsfeed IF it came from a source they Follow. A post from a
 	// non-followed actor is legitimate — most replies to this User's posts arrive from actors the
 	// User does not follow — so a missing Following record is NOT an error: we skip the newsfeed

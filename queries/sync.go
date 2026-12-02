@@ -170,6 +170,10 @@ func SyncDomainIndexes(ctx context.Context, session *mongo.Database) { // NOSONA
 		derp.Report(err)
 	}
 
+	if err := sync.PollVote(ctx, session); err != nil {
+		derp.Report(err)
+	}
+
 	if err := sync.Privilege(ctx, session); err != nil {
 		derp.Report(err)
 	}

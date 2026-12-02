@@ -1,0 +1,79 @@
+{{- /* A note's poll: a ballot for a signed-in User who may vote, and results for everyone else.
+       The poll action draws it, so a vote swaps this one element in place.  .Poll applies every
+       visibility rule (hidden totals, the author's own view, a closed poll), so this file only draws. */ -}}
+{{- $poll := .Poll -}}
+{{- if not $poll.IsEmpty -}}
+{{- $streamID := .StreamID -}}
+{{- /* No id: the same poll can be drawn twice on one page (a Note's modal over a list that also draws it),
+       so the ballot targets its own copy with "closest .poll", never an id that would find the other. */ -}}
+<div class="poll" data-poll="{{$streamID}}" aria-live="polite">
+
+	{{- if $poll.CanVote -}}
+
+		<form class="poll-ballot" hx-post="/{{$streamID}}/poll" hx-target="closest .poll" hx-swap="outerHTML" hx-push-url="false">
+			<fieldset>
+				<legend class="poll-legend">{{if $poll.Multiple}}Choose one or more{{else}}Choose one{{end}}</legend>
+				{{- range $poll.Options -}}
+					<label class="poll-option">
+						{{- if $poll.Multiple -}}
+							<input type="checkbox" name="choice" value="{{.Index}}">
+						{{- else -}}
+							<input type="radio" name="choice" value="{{.Index}}" required>
+						{{- end -}}
+						<span>{{.Title}}</span>
+					</label>
+				{{- end -}}
+			</fieldset>
+			<button type="submit" class="primary text-sm htmx-request-hide">Vote</button>
+			<button type="button" class="primary text-sm htmx-request-show" disabled>Voting...</button>
+		</form>
+
+	{{- else -}}
+
+		<ul class="poll-results" aria-label="Poll results">
+			{{- range $poll.Options -}}
+				<li class="poll-result{{if .Leading}} poll-leading{{end}}{{if .Chosen}} poll-chosen{{end}}">
+					<div class="poll-result-label">
+						<span class="poll-result-title">
+							{{.Title}}
+							{{- if .Chosen -}}
+								<span class="poll-check" aria-hidden="true"> {{icon "check-circle-fill"}}</span><span class="hide-visual"> (your vote)</span>
+							{{- end -}}
+						</span>
+						{{- if $poll.ShowTotals -}}
+							<span class="poll-percent">{{.Percent}}%</span>
+						{{- end -}}
+					</div>
+					{{- if $poll.ShowTotals -}}
+						<progress class="poll-bar" max="100" value="{{.Percent}}" aria-hidden="true"></progress>
+					{{- end -}}
+				</li>
+			{{- end -}}
+		</ul>
+
+	{{- end -}}
+
+	<div class="poll-meta text-sm text-gray">
+		<span>{{$poll.VotersCount}} {{if eq $poll.VotersCount 1}}person{{else}}people{{end}}</span>
+		{{- if not $poll.EndTime.IsZero -}}
+			<span> &middot; </span>
+			{{- if $poll.Expired -}}
+				<span>Closed <time datetime="{{$poll.EndTime.Format `2006-01-02T15:04:05Z07:00`}}">{{humanizeTime $poll.EndTime}}</time></span>
+			{{- else -}}
+				<span>Ends <time datetime="{{$poll.EndTime.Format `2006-01-02T15:04:05Z07:00`}}">{{humanizeTime $poll.EndTime}}</time></span>
+			{{- end -}}
+		{{- end -}}
+		{{- if and $poll.Voted (not $poll.IsAuthor) -}}
+			<span> &middot; </span><span class="poll-voted">You voted</span>
+		{{- end -}}
+		{{- if $poll.OnlyAuthor -}}
+			<span> &middot; </span><span>Only you can see the results until the poll closes</span>
+		{{- else if not $poll.ShowTotals -}}
+			<span> &middot; </span><span>Results are hidden until the poll closes</span>
+		{{- end -}}
+		{{- if and (not $poll.SignedIn) (not $poll.Expired) -}}
+			<span> &middot; </span><span>Vote from your Fediverse account, or sign in here</span>
+		{{- end -}}
+	</div>
+</div>
+{{- end -}}

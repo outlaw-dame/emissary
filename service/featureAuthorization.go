@@ -567,16 +567,29 @@ func parseRecommendsCollectionURL(host string, collectionID string) (primitive.O
 	return userID, true
 }
 
-// sameOrigin returns TRUE when two URLs share a scheme, host, and port.  A value with no host matches nothing.
+// sameOrigin returns TRUE when two http(s) URLs share a scheme, host, and port.  A value with no host matches nothing.
 func sameOrigin(first string, second string) bool {
 
 	firstHost := uri.Host(first)
 
-	if firstHost == "" {
+	if (firstHost == "") || (firstHost != uri.Host(second)) {
 		return false
 	}
 
-	return firstHost == uri.Host(second)
+	// uri.Host leaves out the scheme, and an http URL is not the same origin as an https one
+	return strings.EqualFold(urlScheme(first), urlScheme(second))
+}
+
+// urlScheme returns a URL's scheme, or "" when it cannot be parsed
+func urlScheme(value string) string {
+
+	parsed, err := url.Parse(value)
+
+	if err != nil {
+		return ""
+	}
+
+	return parsed.Scheme
 }
 
 // shortHash returns a short, stable, URL-safe digest of a value, for activity ids derived from another id

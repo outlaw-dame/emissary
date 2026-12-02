@@ -202,6 +202,8 @@ var iconAliases = map[string]string{
 	"people":             "people",
 	"people-fill":        "people-fill",
 	"play":               "play",
+	"poll":               "bar-chart",
+	"poll-fill":          "bar-chart-fill",
 	"play-fill":          "play-fill",
 	"reload":             "arrow-repeat",
 	"reply":              "reply",

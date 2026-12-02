@@ -339,6 +339,7 @@ func tootStream(factory *service.Factory, session data.Session, stream *model.St
 	})
 	status.Content = markMentionLinks(markHashtagLinks(status.Content, status.Tags), status.Mentions)
 	status.MediaAttachments = streamMediaAttachments(factory, session, stream)
+	applyLocalPoll(factory, session, &status, stream)
 
 	if isArticle(stream) {
 		applyArticle(&status, stream)
@@ -426,6 +427,9 @@ func markReacted(factory *service.Factory, session data.Session, userID primitiv
 		statuses[index].Favourited = liked[statuses[index].URI]
 		statuses[index].Reblogged = boosted[statuses[index].URI]
 	}
+
+	// Every list that marks reactions also marks the caller's poll votes
+	markPolls(factory, session, userID, statuses)
 }
 
 // reactedStatus converts a Stream into a Status carrying the caller's own reaction and bookmark state.
