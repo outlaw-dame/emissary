@@ -34,6 +34,13 @@ type Recommendation struct {
 	Rank             int                `json:"rank"             bson:"rank"`           // The owner's order: lowest first, ties broken by ID
 	RemovedDate      int64              `json:"removedDate"      bson:"removedDate"`    // Unix epoch SECONDS when the recommended account removed itself; 0 otherwise
 
+	// FEP-7aa9 consent.  A row is federated as a FeaturedItem only while FeatureState is AUTHORIZED and
+	// FeatureAuthorization holds the stamp's URL.  See "A Recommends list federates only what was authorized"
+	// in service/AGENTS.md.
+	FeatureRequestID     string `json:"featureRequestId"     bson:"featureRequestId,omitempty"`     // The id of the FeatureRequest sent to a remote account; an Accept or Reject must name it
+	FeatureAuthorization string `json:"featureAuthorization" bson:"featureAuthorization,omitempty"` // The URL of the account's verified FeatureAuthorization (a local stamp for a local account)
+	FeatureState         string `json:"featureState"         bson:"featureState,omitempty"`         // FeatureState* constant: "" (never asked), PENDING, AUTHORIZED, or REFUSED
+
 	journal.Journal `json:"-" bson:",inline"`
 }
 
@@ -60,7 +67,7 @@ func NewRecommendation() Recommendation {
 
 // RecommendationFields returns the database fields required to populate a Recommendation
 func RecommendationFields() []string {
-	return []string{"_id", "userId", "actorId", "note", "rank", "removedDate", "createDate"}
+	return []string{"_id", "userId", "actorId", "note", "rank", "removedDate", "featureRequestId", "featureAuthorization", "featureState", "createDate"}
 }
 
 // Fields returns the database fields required to populate a Recommendation
@@ -76,6 +83,22 @@ func (recommendation Recommendation) ID() string {
 // IsRemoved returns TRUE when the recommended account removed itself from this list
 func (recommendation Recommendation) IsRemoved() bool {
 	return recommendation.RemovedDate > 0
+}
+
+// IsFeatureAuthorized returns TRUE when the recommended account consented to being featured, and the row is
+// federated as a FeaturedItem
+func (recommendation Recommendation) IsFeatureAuthorized() bool {
+	return (recommendation.FeatureState == FeatureStateAuthorized) && (recommendation.FeatureAuthorization != "")
+}
+
+// IsFeaturePending returns TRUE while a FeatureRequest awaits an answer ("Asked for consent")
+func (recommendation Recommendation) IsFeaturePending() bool {
+	return recommendation.FeatureState == FeatureStatePending
+}
+
+// IsFeatureRefused returns TRUE when the account declined or revoked its consent ("Declined")
+func (recommendation Recommendation) IsFeatureRefused() bool {
+	return recommendation.FeatureState == FeatureStateRefused
 }
 
 // NormalizeRecommendationText returns plain text for a note or a list description: tags are stripped,
@@ -100,12 +123,15 @@ func NormalizeRecommendationText(value string, maxLength int) string {
 func RecommendationSchema() schema.Element {
 	return schema.Object{
 		Properties: schema.ElementMap{
-			"recommendationId": schema.String{Format: "objectId"},
-			"userId":           schema.String{Format: "objectId", Required: true},
-			"actorId":          schema.String{Format: "url", Required: true, MaxLength: 2048},
-			"note":             schema.String{Format: "text", MaxLength: RecommendationNoteMaxLength},
-			"rank":             schema.Integer{},
-			"removedDate":      schema.Integer{BitSize: 64},
+			"recommendationId":     schema.String{Format: "objectId"},
+			"userId":               schema.String{Format: "objectId", Required: true},
+			"actorId":              schema.String{Format: "url", Required: true, MaxLength: 2048},
+			"note":                 schema.String{Format: "text", MaxLength: RecommendationNoteMaxLength},
+			"rank":                 schema.Integer{},
+			"removedDate":          schema.Integer{BitSize: 64},
+			"featureRequestId":     schema.String{Format: "url", MaxLength: 2048},
+			"featureAuthorization": schema.String{Format: "url", MaxLength: 2048},
+			"featureState":         schema.String{Enum: []string{FeatureStateNone, FeatureStatePending, FeatureStateAuthorized, FeatureStateRefused}},
 		},
 	}
 }
@@ -126,6 +152,15 @@ func (recommendation *Recommendation) GetPointer(name string) (any, bool) {
 
 	case "removedDate":
 		return &recommendation.RemovedDate, true
+
+	case "featureRequestId":
+		return &recommendation.FeatureRequestID, true
+
+	case "featureAuthorization":
+		return &recommendation.FeatureAuthorization, true
+
+	case "featureState":
+		return &recommendation.FeatureState, true
 	}
 
 	return nil, false
