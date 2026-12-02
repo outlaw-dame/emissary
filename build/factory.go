@@ -60,6 +60,7 @@ type Factory interface {
 	StreamArchive() *service.StreamArchive
 	StreamDraft() *service.StreamDraft
 	StreamSource() *service.StreamSource
+	Poll() *service.Poll
 	TagFollow() *service.TagFollow
 	Privilege() *service.Privilege
 	Template() *service.Template

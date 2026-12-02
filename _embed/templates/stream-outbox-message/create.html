@@ -56,6 +56,51 @@
 		name="file" 
 		class="hide">
 
+	{{- if .IsNew -}}
+	<!-- An optional poll.  The fieldset stays disabled until "Add a poll" is checked, and a disabled
+	     fieldset posts nothing, so a closed poll section never creates a poll.  edit-poll reads it. -->
+	<div class="margin-bottom">
+		<label class="poll-toggle text-sm">
+			<input
+				type="checkbox"
+				id="outbox-message-poll-toggle"
+				aria-controls="outbox-message-poll"
+				script="on change
+					if my.checked
+						remove @disabled from #outbox-message-poll
+						remove .hide from #outbox-message-poll
+					else
+						add @disabled to #outbox-message-poll
+						add .hide to #outbox-message-poll
+					end">
+			{{icon "poll"}} Add a poll
+		</label>
+		<fieldset id="outbox-message-poll" class="poll-composer hide" disabled>
+			<legend class="hide-visual">Poll</legend>
+			<input type="text" name="poll-option" maxlength="50" placeholder="Choice 1" aria-label="Choice 1" required>
+			<input type="text" name="poll-option" maxlength="50" placeholder="Choice 2" aria-label="Choice 2" required>
+			<input type="text" name="poll-option" maxlength="50" placeholder="Choice 3 (optional)" aria-label="Choice 3">
+			<input type="text" name="poll-option" maxlength="50" placeholder="Choice 4 (optional)" aria-label="Choice 4">
+			<div class="poll-composer-settings text-sm">
+				<label>
+					Ends in
+					<select name="poll-expires-in">
+						<option value="300">5 minutes</option>
+						<option value="1800">30 minutes</option>
+						<option value="3600">1 hour</option>
+						<option value="21600">6 hours</option>
+						<option value="86400" selected>1 day</option>
+						<option value="259200">3 days</option>
+						<option value="604800">7 days</option>
+					</select>
+				</label>
+				<label><input type="checkbox" name="poll-multiple" value="true"> Allow several choices</label>
+				<label><input type="checkbox" name="poll-hide-totals" value="true"> Hide results until it ends</label>
+			</div>
+		</fieldset>
+	</div>
+	{{- end -}}
+
 	<div>
 		{{- if .IsNew -}}
 			{{- $label := first (.QueryParam "new-stream-label") "New Post" -}}
@@ -96,6 +141,25 @@
 		width: 100%;
 		height:100%;
 		object-fit: cover;
+	}
+
+	.poll-composer {
+		border: none;
+		margin: 8px 0 0 0;
+		padding: 0;
+	}
+
+	.poll-composer > input {
+		display: block;
+		width: 100%;
+		margin-bottom: 6px;
+	}
+
+	.poll-composer-settings {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px 16px;
+		align-items: center;
 	}
 
 	#outbox-message-image[disabled] {

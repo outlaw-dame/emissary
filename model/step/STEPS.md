@@ -470,6 +470,24 @@ With `paywall: true`, the editor view should load `.ContentEditable` (the previe
 
 ---
 
+## edit-poll
+
+Reads a poll from the posted form onto a Stream that has none, on `POST` (see `model.StreamPoll` and `service.Poll`). The form posts up to four `poll-option` values (blank ones are skipped, so a form can draw four inputs), `poll-expires-in` in seconds (one day when missing), and the checkboxes `poll-multiple` and `poll-hide-totals` with the value `true`. A form with no option leaves the Stream without a poll. The poll goes through `model.NewStreamPoll`, the same rules the Mastodon API applies, and a refused poll halts with an inline message (`WrapInlineError`), so put this step before the first `save`. A Stream that already has a poll keeps it: changing a poll's choices resets its votes, and only the Mastodon API's edit does that. Saving a Stream with a poll queues the task that closes it.
+
+**Attributes**
+
+This step has no attributes.
+
+<br>
+
+**Example**
+
+```hjson
+{do: "edit-poll"}
+```
+
+---
+
 ## edit-registration
 
 Admin modal that picks the domain's new-user signup method. Requires the `Domain` model and a Domain builder.
@@ -2004,6 +2022,30 @@ Evaluates a template expression and writes it as JSON. The value is wrapped in `
 {
 	do: "view-json"
 	value: ".JSONLD"
+}
+```
+
+---
+
+## vote-poll
+
+Casts the signed-in User's ballot on the Stream's poll, on `POST`, from every posted `choice` value (an option's index). The Poll service applies Mastodon's rules: the poll must be open, its author cannot vote (they count as having voted), each User votes once with every choice in one ballot, and a single-choice poll takes one choice. A refused ballot halts with an inline message, as does a visitor who is not signed in: a vote must come from an ActivityPub actor, and a guest Identity is not one. Does nothing on `GET`, so a following `view-html` with `method: "both"` draws the poll either way.
+
+**Attributes**
+
+This step has no attributes.
+
+<br>
+
+**Example**
+
+```hjson
+poll: {
+	roles:["anonymous"]
+	steps:[
+		{do:"vote-poll"}
+		{do:"view-html", method:"both"}
+	]
 }
 ```
 

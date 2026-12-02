@@ -142,6 +142,12 @@ func New(stepInfo mapof.Any, funcMap template.FuncMap) (Step, error) {
 	case "follow-tags":
 		return NewFollowTags(stepInfo)
 
+	case "edit-poll":
+		return NewEditPoll(stepInfo)
+
+	case "vote-poll":
+		return NewVotePoll(stepInfo)
+
 	case "mark-folder-read":
 		return NewMarkFolderRead(stepInfo)
 

@@ -43,6 +43,8 @@
 			steps: [
 				// Markdown renders and links bare URLs itself (goldmark Linkify), so there is no process-content step
 				{do:"edit-content", file:"create", format:"MARKDOWN", require-content:true}
+				// An optional poll, checked before the first save so a refused one saves nothing
+				{do:"edit-poll"}
 				{do:"save"}
 				// A note holds photos only, as its editor does
 				{do:"upload-attachments", maximum:10, accept-type:"image/*"}
@@ -131,6 +133,16 @@
 			]
 		}
 		
+		// The poll, drawn inside the note.  A POST is a signed-in User's vote, and answers with the
+		// poll redrawn, so the ballot swaps for the results in place.
+		poll: {
+			roles:["anonymous"]
+			steps:[
+				{do:"vote-poll"}
+				{do:"view-html", method:"both"}
+			]
+		}
+
 		responses-replies:{
 			roles:["anonymous"]
 			steps: [

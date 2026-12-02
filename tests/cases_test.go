@@ -225,6 +225,7 @@ var unpinnedPostReaders = map[string]string{
 	"edit-attachments":   "not pinned: stores, deletes, and sorts attachments through the Attachment service",
 	"edit-connection":    "not pinned: provider forms are defined in Go, not in templates",
 	"edit-content":       "not pinned: content is converted by service.Content, not set through form or schema",
+	"edit-poll":          "not pinned: builds the poll with model.NewStreamPoll, not through form or schema",
 	"follow-tags":        "not pinned: follows hashtags through the TagFollow service",
 	"require-password":   "not pinned: checks a password against the database",
 	"set-circle-sharing": "not pinned: reads circle IDs that must exist in the database",
@@ -236,6 +237,7 @@ var unpinnedPostReaders = map[string]string{
 	"sort":               "not pinned: POST keys are database record IDs",
 	"sort-widgets":       "not pinned: POST keys are widget IDs on a stored Stream",
 	"upload-attachments": "not pinned: writes the ID, URL, or filename of an uploaded file",
+	"vote-poll":          "not pinned: writes a ballot through the Poll service",
 }
 
 // newPostCase returns the postCase for a step that applies POST values, or FALSE
