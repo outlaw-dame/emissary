@@ -142,3 +142,59 @@ func (w Outbox) RecommendingMe() (sliceof.Object[RecommendingMeView], error) {
 
 	return result, nil
 }
+
+/******************************************
+ * Collections that feature this User (FEP-7aa9)
+ ******************************************/
+
+// FeaturedInView is one Collection the User consented to be featured in, as a template draws it
+type FeaturedInView struct {
+	model.FeatureAuthorization
+	Collection streams.Document // The FeaturedCollection, loaded through the viewer's ActivityStream client; empty when it cannot be loaded
+}
+
+// FeatureAuthorizationID returns the stamp's ID, as a string, for the remove-feature-self step's "featureAuthorizationId"
+func (view FeaturedInView) FeatureAuthorizationID() string {
+	return view.FeatureAuthorization.FeatureAuthorizationID.Hex()
+}
+
+// CollectionName returns the Collection's name, or its address when its name cannot be read
+func (view FeaturedInView) CollectionName() string {
+
+	if name := view.Collection.Name(); name != "" {
+		return name
+	}
+
+	return view.CollectionID
+}
+
+// FeaturedIn returns the Collections this User is featured in, newest first: every live FeatureAuthorization the
+// User granted, on this server or another.  Only the User may see them, so anyone else receives an empty list.
+// Each Collection is loaded through the User's own ActivityStream client, from the cache when it can be; one that
+// cannot be loaded is reported and drawn from an empty document, and never fails the page.  Each row's
+// FeatureAuthorizationID is what remove-feature-self takes.
+func (w Outbox) FeaturedIn() (sliceof.Object[FeaturedInView], error) {
+
+	const location = "build.Outbox.FeaturedIn"
+
+	result := make(sliceof.Object[FeaturedInView], 0)
+
+	if !w.IsMyself() {
+		return result, nil
+	}
+
+	authorizations, err := w._factory.FeatureAuthorization().QueryLiveByUser(w._session, w._user.UserID)
+
+	if err != nil {
+		return nil, derp.Wrap(err, location, "Querying FeatureAuthorizations", w._user.UserID)
+	}
+
+	for _, authorization := range authorizations {
+		result = append(result, FeaturedInView{
+			FeatureAuthorization: authorization,
+			Collection:           w.ActivityStream(authorization.CollectionID),
+		})
+	}
+
+	return result, nil
+}

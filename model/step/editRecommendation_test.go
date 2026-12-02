@@ -27,3 +27,11 @@ func TestNewEditRecommendation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "remove-recommendation-self", parsed.Name())
 }
+
+// TestNewRemoveFeatureSelf parses the step that revokes a FeatureAuthorization
+func TestNewRemoveFeatureSelf(t *testing.T) {
+	parsed, err := New(mapof.Any{"do": "remove-feature-self"}, nil)
+	require.NoError(t, err)
+	require.Equal(t, RemoveFeatureSelf{}, parsed)
+	require.Equal(t, "remove-feature-self", parsed.Name())
+}

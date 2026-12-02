@@ -189,3 +189,50 @@ func (s StepRemoveRecommendationSelf) Post(builder Builder, _ io.Writer) Pipelin
 
 	return Continue()
 }
+
+// StepRemoveFeatureSelf is a Step that revokes one FEP-7aa9 FeatureAuthorization the signed-in User granted.
+type StepRemoveFeatureSelf step.RemoveFeatureSelf
+
+// Get renders nothing.  Implements the Step interface.
+func (s StepRemoveFeatureSelf) Get(builder Builder, _ io.Writer) PipelineBehavior {
+	return nil
+}
+
+// Post revokes the signed-in User's FeatureAuthorization named by the posted "featureAuthorizationId": a remote
+// Collection's owner is sent a Delete of it, and a Recommends list on this server takes the User off, as
+// remove-recommendation-self does.  It acts only on the signed-in User's own authorizations, and reads the body only.
+func (s StepRemoveFeatureSelf) Post(builder Builder, _ io.Writer) PipelineBehavior {
+
+	const location = "build.StepRemoveFeatureSelf.Post"
+
+	// RULE: Only a signed-in User revokes their own consent
+	if !builder.IsAuthenticated() {
+		return Halt().WithError(derp.Unauthorized(location, "Anonymous user is not authorized to perform this action"))
+	}
+
+	values, err := formdata.ParseBody(builder.request())
+
+	if err != nil {
+		return Halt().WithError(derp.Wrap(err, location, "Parsing form values"))
+	}
+
+	featureAuthorizationID, err := primitive.ObjectIDFromHex(values.Get("featureAuthorizationId"))
+
+	if err != nil {
+		return Halt().WithError(derp.BadRequest(location, "Invalid featureAuthorizationId"))
+	}
+
+	factory := builder.factory()
+	session := builder.session()
+	user := model.NewUser()
+
+	if err := factory.User().LoadByID(session, builder.AuthenticatedID(), &user); err != nil {
+		return Halt().WithError(derp.Wrap(err, location, "Loading signed-in User"))
+	}
+
+	if err := factory.FeatureAuthorization().RemoveSelf(session, &user, featureAuthorizationID); err != nil {
+		return Halt().WithError(derp.Wrap(err, location, "Removing self from Collection"))
+	}
+
+	return Continue()
+}
