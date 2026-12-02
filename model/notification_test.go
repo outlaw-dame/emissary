@@ -8,6 +8,7 @@ import (
 
 	"github.com/benpate/rosetta/schema"
 	"github.com/stretchr/testify/require"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
 // TestNotification verifies that every Notification property round-trips through the schema
@@ -233,5 +234,25 @@ func TestNotificationChannels_DefaultsAreASubset(t *testing.T) {
 
 	for _, channel := range DefaultNotificationChannels() {
 		require.Contains(t, all, channel, "default channel %q is not a valid channel", channel)
+	}
+}
+
+// TestNotificationSchema_EveryTypeValidates saves every type the service writes.  RECOMMEND was added without
+// its enum entry, so every recommendation notification failed validation and was reported and dropped.
+func TestNotificationSchema_EveryTypeValidates(t *testing.T) {
+
+	types := []string{
+		NotificationTypeDirect, NotificationTypeMention, NotificationTypeReply, NotificationTypeLike,
+		NotificationTypeDislike, NotificationTypeAnnounce, NotificationTypeFollow, NotificationTypeRecommend,
+	}
+
+	for _, notificationType := range types {
+		notification := NewNotification()
+		notification.UserID = primitive.NewObjectID()
+		notification.ActivityID = "https://remote.example/activities/1"
+		notification.Type = notificationType
+
+		_, err := schema.New(NotificationSchema()).Validate(&notification)
+		require.NoError(t, err, notificationType)
 	}
 }
