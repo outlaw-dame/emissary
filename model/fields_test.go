@@ -69,6 +69,7 @@ func TestFieldProjections(t *testing.T) {
 		{"ObjectLink", ObjectLink{}, ObjectLink{}.Fields()},
 		{"OutboxMessage", OutboxMessage{}, OutboxMessageFields()},
 		{"OutboxMessageSummary", OutboxMessageSummary{}, OutboxMessageSummaryFields()},
+		{"PollVote", PollVote{}, PollVoteFields()},
 		{"Privilege", Privilege{}, Privilege{}.Fields()},
 		{"Response", Response{}, Response{}.Fields()},
 		{"Rule", Rule{}, Rule{}.Fields()},

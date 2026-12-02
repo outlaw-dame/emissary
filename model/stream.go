@@ -70,6 +70,7 @@ type Stream struct {
 	LikeCount         int                     `json:"likeCount"                 bson:"likeCount"`                    // Denormalized count of "Like" responses to this Stream (maintained by the Response service).
 	DislikeCount      int                     `json:"dislikeCount"              bson:"dislikeCount"`                 // Denormalized count of "Dislike" responses to this Stream (maintained by the Response service).
 	ShareCount        int                     `json:"shareCount"                bson:"shareCount"`                   // Denormalized count of "Announce" (share) responses to this Stream (maintained by the Response service).
+	Poll              StreamPoll              `json:"poll,omitzero"             bson:"poll,omitempty"`               // A poll attached to this Stream, published as an ActivityPub Question.  Its votes live in the PollVote collection.
 
 	// Deprecated: Permissions maps UserIDs/GroupIDs into Roles for this Stream.
 	// Permissions mapof.Object[sliceof.String] `json:"" bson:"permissions,omitempty"`

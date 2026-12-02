@@ -167,6 +167,12 @@ func (notification Notification) Channels() []string {
 
 	case NotificationTypeFollow:
 		return []string{NotificationChannelFollow}
+
+	case NotificationTypePoll:
+		// Polls have no toggle of their own, so a closed poll surfaces wherever its responses do:
+		// the Replies toggle (votes are replies on the wire) or the Reactions toggle.  A channel of
+		// its own would start switched off for every existing User, who never saw it to turn it on.
+		return []string{NotificationChannelReply, NotificationChannelReaction}
 	}
 
 	return []string{}
@@ -239,6 +245,8 @@ func (notification Notification) MastodonType() string {
 		return "reblog"
 	case NotificationTypeFollow:
 		return "follow"
+	case NotificationTypePoll:
+		return "poll"
 	default:
 		return ""
 	}

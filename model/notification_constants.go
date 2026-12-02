@@ -20,6 +20,10 @@ const NotificationTypeAnnounce = "ANNOUNCE"
 // NotificationTypeFollow identifies a Notification created because someone began following the recipient
 const NotificationTypeFollow = "FOLLOW"
 
+// NotificationTypePoll identifies a Notification created because a poll ended: one the recipient wrote,
+// or one they voted on.  Mastodon's "poll" notification.
+const NotificationTypePoll = "POLL"
+
 // NotificationTypeDirect identifies a Notification created because someone sent the
 // recipient a PRIVATE message, and outranks REPLY and MENTION in the classification ladder
 const NotificationTypeDirect = "DIRECT"
