@@ -73,6 +73,7 @@ func TestUser_NotificationDefaults(t *testing.T) {
 		NotificationChannelMentionFollowing,
 		NotificationChannelMentionNotFollowing,
 		NotificationChannelReply,
+		NotificationChannelPoll,
 	}, user.NotificationChannels)
 }
 

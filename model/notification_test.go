@@ -59,6 +59,7 @@ func TestNotification_Channels(t *testing.T) {
 		{"dislike folds into reaction", NotificationTypeDislike, NotificationSubtypeNotFollowing, []string{NotificationChannelReaction}},
 		{"announce folds into reaction", NotificationTypeAnnounce, "", []string{NotificationChannelReaction}},
 		{"follow", NotificationTypeFollow, NotificationSubtypeNotFollowing, []string{NotificationChannelFollow}},
+		{"poll has its own channel", NotificationTypePoll, "", []string{NotificationChannelPoll}},
 		{"unknown type maps to nothing", "BOGUS", "", []string{}},
 	}
 

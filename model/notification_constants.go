@@ -28,6 +28,21 @@ const NotificationTypePoll = "POLL"
 // recipient a PRIVATE message, and outranks REPLY and MENTION in the classification ladder
 const NotificationTypeDirect = "DIRECT"
 
+// AllNotificationTypes returns every Notification type.  It is the source of the Notification
+// schema's enum, so a type cannot be produced and then refused at save.
+func AllNotificationTypes() []string {
+	return []string{
+		NotificationTypeDirect,
+		NotificationTypeMention,
+		NotificationTypeReply,
+		NotificationTypeLike,
+		NotificationTypeDislike,
+		NotificationTypeAnnounce,
+		NotificationTypeFollow,
+		NotificationTypePoll,
+	}
+}
+
 // Subtype is a per-Type discriminant.  Its VOCABULARY DEPENDS ON Type: DIRECT carries the message's
 // codec (MLS / PLAINTEXT); every other type carries the recipient's follow-state for the actor at
 // receipt time (FOLLOWING / NOT_FOLLOWING).  Read Subtype only after switching on Type.
@@ -65,6 +80,11 @@ const NotificationChannelFollow = "FOLLOW"
 // NotificationChannelReaction enables notifications for likes, dislikes, and boosts
 const NotificationChannelReaction = "REACTION"
 
+// NotificationChannelPoll enables notifications for poll results: a poll the recipient wrote, or one
+// they voted on, has ended.  It is on by default, as Mastodon's poll notification is: the recipient
+// asked for this result by posting or voting.
+const NotificationChannelPoll = "POLL"
+
 // AllNotificationChannels returns every notification channel a User may enable,
 // in display order
 func AllNotificationChannels() sliceof.String {
@@ -78,19 +98,21 @@ func AllNotificationChannels() sliceof.String {
 		NotificationChannelReply,
 		NotificationChannelFollow,
 		NotificationChannelReaction,
+		NotificationChannelPoll,
 	}
 }
 
 // DefaultNotificationChannels returns the channels enabled for new Users
 func DefaultNotificationChannels() sliceof.String {
 
-	// Conversational events (direct messages, mentions, replies) notify by default;
-	// ambient events (followers, reactions) are opt-in. An EMPTY slice is a valid,
+	// Conversational events (direct messages, mentions, replies) and poll results notify by
+	// default; ambient events (followers, reactions) are opt-in. An EMPTY slice is a valid,
 	// deliberate state meaning "everything off".
 	return sliceof.String{
 		NotificationChannelDirectMessage,
 		NotificationChannelMentionFollowing,
 		NotificationChannelMentionNotFollowing,
 		NotificationChannelReply,
+		NotificationChannelPoll,
 	}
 }
