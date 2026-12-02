@@ -30,9 +30,11 @@ func PostStatus(serverFactory *server.Factory) func(model.Authorization, txn.Pos
 			return object.Status{}, derp.BadRequest(location, "Scheduled posts are not supported on this server yet", transaction.ScheduledAt, derp.WithCode(http.StatusUnprocessableEntity))
 		}
 
-		// RULE: Emissary has no polls, so a post with one is refused rather than published without it
-		if len(transaction.Poll.Options) > 0 {
-			return object.Status{}, errPollsNotSupported(location)
+		// RULE: A poll is checked before anything is saved, so a refused one leaves nothing behind
+		poll, err := statusPoll(transaction.Poll.Options, transaction.Poll.ExpiresIn, transaction.Poll.Multiple, transaction.Poll.HideTotals, len(transaction.MediaIDs), location)
+
+		if err != nil {
+			return object.Status{}, err
 		}
 
 		// Get the factory for this domain
@@ -67,6 +69,12 @@ func PostStatus(serverFactory *server.Factory) func(model.Authorization, txn.Pos
 			// Continue below with the public Stream
 
 		case "direct":
+
+			// RULE: A direct message is not a Stream, so it has nowhere to keep a poll's votes
+			if poll.NotEmpty() {
+				return object.Status{}, derp.BadRequest(location, "Polls cannot be sent in direct messages on this server", derp.WithCode(http.StatusUnprocessableEntity))
+			}
+
 			return postDirectStatus(factory, session, authorization, &user, transaction)
 
 		default:
@@ -87,6 +95,7 @@ func PostStatus(serverFactory *server.Factory) func(model.Authorization, txn.Pos
 		// their own; resolveStatusURL converts it back to the post's actual URL first.
 		stream.InReplyTo = resolveStatusURL(factory, session, authorization, transaction.InReplyToID)
 		stream.Label = transaction.SpoilerText
+		stream.Poll = poll
 
 		// Add the content into the stream. Clients post plain text, which the TEXT format keeps as the source.
 		contentService := factory.Content()
@@ -679,9 +688,11 @@ func PutStatus(serverFactory *server.Factory) func(model.Authorization, txn.PutS
 
 	return func(auth model.Authorization, t txn.PutStatus) (object.Status, error) {
 
-		// RULE: Emissary has no polls, so an edit that adds one is refused rather than saved without it
-		if len(t.Poll.Options) > 0 {
-			return object.Status{}, errPollsNotSupported(location)
+		// RULE: A poll is checked before anything is loaded or saved
+		poll, err := statusPoll(t.Poll.Options, t.Poll.ExpiresIn, t.Poll.Multiple, t.Poll.HideTotals, len(t.MediaIDs), location)
+
+		if err != nil {
+			return object.Status{}, err
 		}
 
 		// RULE: t.ID is whatever this API handed the client back for the status (a Stream's
@@ -720,7 +731,17 @@ func PutStatus(serverFactory *server.Factory) func(model.Authorization, txn.PutS
 		// t.Language
 
 		// t.MediaIDs
-		// t.Poll info...
+
+		// The poll as the edit describes it.  Mastodon's rules: an edit that names no poll removes
+		// it, and one whose choices differ starts it over, because the old votes no longer mean
+		// anything.  The same choices keep their votes and their end date.
+		resetVotes := applyPollEdit(&stream, poll)
+
+		if resetVotes {
+			if err := factory.Poll().Reset(session, stream.StreamID); err != nil {
+				return object.Status{}, derp.Wrap(err, location, "Resetting poll votes")
+			}
+		}
 
 		// Save the stream to the database
 		if err := streamService.Save(session, &stream, "Edited via Mastodon API"); err != nil {
@@ -827,9 +848,46 @@ func GetStatus_Source(serverFactory *server.Factory) func(model.Authorization, t
 	}
 }
 
-// errPollsNotSupported is the 422 that a post or edit with a poll gets
-func errPollsNotSupported(location string) error {
+// statusPoll validates the poll a post or edit carries, and returns an empty poll when it carries
+// none.  Every refusal is a 422, which the app shows, as Mastodon's are.
+func statusPoll(options []string, expiresIn int, multiple bool, hideTotals bool, mediaCount int, location string) (model.StreamPoll, error) {
 
-	// The app shows this message, instead of the post going out without its poll
-	return derp.BadRequest(location, "Polls are not supported on this server yet", derp.WithCode(http.StatusUnprocessableEntity))
+	if len(options) == 0 {
+		return model.StreamPoll{}, nil
+	}
+
+	// RULE: Mastodon refuses media and a poll on one post
+	if mediaCount > 0 {
+		return model.StreamPoll{}, derp.BadRequest(location, "A post cannot have both media and a poll", derp.WithCode(http.StatusUnprocessableEntity))
+	}
+
+	poll, err := model.NewStreamPoll(options, expiresIn, multiple, hideTotals, time.Now())
+
+	if err != nil {
+		return model.StreamPoll{}, derp.Wrap(err, location, "Invalid poll", derp.WithCode(http.StatusUnprocessableEntity))
+	}
+
+	return poll, nil
+}
+
+// applyPollEdit puts the edited poll on the Stream, and returns TRUE when the old votes must go
+func applyPollEdit(stream *model.Stream, poll model.StreamPoll) bool {
+
+	// No poll in the edit: any poll is removed, with its votes
+	if poll.IsEmpty() {
+		hadPoll := stream.Poll.NotEmpty()
+		stream.Poll = model.StreamPoll{}
+		return hadPoll
+	}
+
+	// The same choices: the votes and the end date stay, and only the hidden-totals choice changes
+	if stream.Poll.NotEmpty() && stream.Poll.SameChoices(poll) {
+		stream.Poll.HideTotals = poll.HideTotals
+		return false
+	}
+
+	// New or different choices: a new poll, with no votes
+	hadPoll := stream.Poll.NotEmpty()
+	stream.Poll = poll
+	return hadPoll
 }

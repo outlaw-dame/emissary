@@ -2,6 +2,7 @@ package mastodon
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/EmissarySocial/emissary/model"
@@ -21,9 +22,6 @@ func TestUnsupportedErrors(t *testing.T) {
 	_, err := PostFilter(nil)(model.Authorization{}, txn.PostFilter{})
 	require.Equal(t, http.StatusUnprocessableEntity, derp.ErrorCode(err))
 
-	_, err = GetPoll(nil)(model.Authorization{}, txn.GetPoll{})
-	require.Equal(t, http.StatusNotFound, derp.ErrorCode(err))
-
 	_, err = PostFollowRequest_Authorize(nil)(model.Authorization{}, txn.PostFollowRequest_Authorize{})
 	require.Equal(t, http.StatusNotFound, derp.ErrorCode(err))
 
@@ -31,18 +29,40 @@ func TestUnsupportedErrors(t *testing.T) {
 	require.Equal(t, http.StatusUnprocessableEntity, derp.ErrorCode(err))
 }
 
-// TestPostStatus_RefusesPolls confirms a post or edit carrying a poll is refused before anything is saved
-func TestPostStatus_RefusesPolls(t *testing.T) {
+// TestPostStatus_RefusesInvalidPolls confirms a post or edit carrying a poll outside the advertised
+// limits is refused with a 422 before anything is loaded or saved (a nil server factory is enough)
+func TestPostStatus_RefusesInvalidPolls(t *testing.T) {
 
-	post := txn.PostStatus{Status: "which?"}
-	post.Poll.Options = []string{"a", "b"}
-	_, err := PostStatus(nil)(model.Authorization{}, post)
-	require.Equal(t, http.StatusUnprocessableEntity, derp.ErrorCode(err))
+	invalid := []struct {
+		name      string
+		options   []string
+		expiresIn int
+		media     []string
+	}{
+		{"one choice", []string{"a"}, 3600, nil},
+		{"five choices", []string{"a", "b", "c", "d", "e"}, 3600, nil},
+		{"blank choice", []string{"a", " "}, 3600, nil},
+		{"repeated choice", []string{"Yes", "yes"}, 3600, nil},
+		{"too long", []string{"a", strings.Repeat("x", 51)}, 3600, nil},
+		{"too short", []string{"a", "b"}, 60, nil},
+		{"too long-lived", []string{"a", "b"}, 2629747, nil},
+		{"with media", []string{"a", "b"}, 3600, []string{"media"}},
+	}
 
-	edit := txn.PutStatus{ID: "x", Status: "which?"}
-	edit.Poll.Options = []string{"a", "b"}
-	_, err = PutStatus(nil)(model.Authorization{}, edit)
-	require.Equal(t, http.StatusUnprocessableEntity, derp.ErrorCode(err))
+	for _, test := range invalid {
+
+		post := txn.PostStatus{Status: "which?", MediaIDs: test.media}
+		post.Poll.Options = test.options
+		post.Poll.ExpiresIn = test.expiresIn
+		_, err := PostStatus(nil)(model.Authorization{}, post)
+		require.Equal(t, http.StatusUnprocessableEntity, derp.ErrorCode(err), test.name)
+
+		edit := txn.PutStatus{ID: "x", Status: "which?", MediaIDs: test.media}
+		edit.Poll.Options = test.options
+		edit.Poll.ExpiresIn = test.expiresIn
+		_, err = PutStatus(nil)(model.Authorization{}, edit)
+		require.Equal(t, http.StatusUnprocessableEntity, derp.ErrorCode(err), test.name)
+	}
 }
 
 // TestMovedAccount confirms a moved actor points at a placeholder for its new account, and others at nothing

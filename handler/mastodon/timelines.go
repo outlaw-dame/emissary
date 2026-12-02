@@ -442,6 +442,8 @@ func applyDocumentCounts(status *object.Status, document streams.Document) {
 	if updated := document.Updated(); !updated.IsZero() {
 		status.EditedAt = model.MastodonDate(updated)
 	}
+
+	applyRemotePoll(status, document)
 }
 
 // documentVisibility returns who a post is for, as the Mastodon word clients expect. It reads the stored

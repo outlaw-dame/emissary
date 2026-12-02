@@ -330,6 +330,9 @@ func mastodonNotificationTypesToInternal(mastodonTypes []string) []string {
 
 		case "follow":
 			result = append(result, model.NotificationTypeFollow)
+
+		case "poll":
+			result = append(result, model.NotificationTypePoll)
 		}
 	}
 
@@ -370,6 +373,7 @@ func unreadCountTypes(types []string, excludeTypes []string) []string {
 		model.NotificationTypeLike,
 		model.NotificationTypeAnnounce,
 		model.NotificationTypeFollow,
+		model.NotificationTypePoll,
 	}
 
 	excluded := mastodonNotificationTypesToInternal(excludeTypes)
