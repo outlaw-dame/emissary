@@ -122,9 +122,12 @@ func (service *Poll) PublishDirectUpdate(session data.Session, objectURL string)
 		return derp.Wrap(err, location, "Counting votes", objectURL)
 	}
 
-	object.Value = DirectQuestionWithTally(object.Value, poll, tally, time.Now())
-
-	if err := service.objectService.Save(session, &object, "Poll counts"); err != nil {
+	// RULE: Write only the poll's own properties, with one conditional update, never the whole Object.
+	// A whole-document save from the copy loaded above would undo an edit of the message's text made
+	// meanwhile on another server, and an edit's own update leaves these properties alone, so the two
+	// never overwrite each other in either order.  EditValue hands back the value as stored, so the
+	// Update below carries the current text too.
+	if err := service.objectService.EditValue(session, &object, DirectQuestionTallyEdit(poll, tally, time.Now())); err != nil {
 		return derp.Wrap(err, location, "Saving poll counts", objectURL)
 	}
 
@@ -139,39 +142,39 @@ func (service *Poll) PublishDirectUpdate(session data.Session, objectURL string)
 	return nil
 }
 
-// DirectQuestionWithTally replaces a stored Question's counts (and `closed`) with the tally's, as
-// PollJSONLD publishes them, leaving its addressing, content, and tags as they are
-func DirectQuestionWithTally(value mapof.Any, poll model.StreamPoll, tally model.PollTally, now time.Time) mapof.Any {
+// DirectQuestionTallyEdit names the properties a tally writes into a direct message's stored Question:
+// its options with their counts, `votersCount`, `endTime`, and `closed` once voting has ended, exactly
+// as PollJSONLD publishes them.  It never names the message's text, content warning, addressing, or
+// tags, so it cannot undo an edit of them.  `closed` is never removed, because it is written only after
+// the end date, by the close claim or by a tally, and both write the same moment.
+func DirectQuestionTallyEdit(poll model.StreamPoll, tally model.PollTally, now time.Time) ObjectEdit {
 
-	delete(value, vocab.PropertyOneOf)
-	delete(value, vocab.PropertyAnyOf)
-	delete(value, vocab.PropertyClosed)
+	result := ObjectEdit{Set: model.PollJSONLD(poll, tally, now)}
 
-	for key, item := range model.PollJSONLD(poll, tally, now) {
-		value[key] = item
+	// The Question's type is already Question, so it is not rewritten
+	delete(result.Set, vocab.PropertyType)
+
+	// A poll keeps its kind, so this removes nothing unless the stored options were written as the other kind
+	if poll.Multiple {
+		result.Unset = []string{vocab.PropertyOneOf}
+	} else {
+		result.Unset = []string{vocab.PropertyAnyOf}
 	}
 
+	return result
+}
+
+// DirectQuestionWithTally writes a tally into a stored Question in memory, exactly as
+// DirectQuestionTallyEdit writes it into the database, leaving its addressing, content, and tags as they are
+func DirectQuestionWithTally(value mapof.Any, poll model.StreamPoll, tally model.PollTally, now time.Time) mapof.Any {
+	DirectQuestionTallyEdit(poll, tally, now).Apply(value)
 	return value
 }
 
 // DirectQuestionUpdate builds the Update of a direct message's Question, addressed exactly as the
 // message is: its own `to` and `cc`, and never Public
 func DirectQuestionUpdate(value mapof.Any) streams.Document {
-
-	activity := mapof.Any{
-		vocab.AtContext:      vocab.ContextTypeActivityStreams,
-		vocab.PropertyType:   vocab.ActivityTypeUpdate,
-		vocab.PropertyActor:  value.GetString(vocab.PropertyAttributedTo),
-		vocab.PropertyObject: value,
-	}
-
-	for _, property := range []string{vocab.PropertyTo, vocab.PropertyCC} {
-		if recipients, ok := value[property]; ok {
-			activity[property] = recipients
-		}
-	}
-
-	return streams.NewDocument(activity)
+	return DirectUpdate(value)
 }
 
 // CloseDirect closes a direct message's poll that has ended: it marks it closed, sends the final
