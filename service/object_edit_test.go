@@ -27,10 +27,10 @@ type editCall struct {
 }
 
 // fakeEditValue stands in for queries.ObjectEditValue, which needs a real MongoDB, and answers `matched`
-func fakeEditValue(calls *[]editCall, matched bool) func(context.Context, data.Collection, primitive.ObjectID, primitive.ObjectID, mapof.Any, []string, int64) (bool, error) {
-	return func(_ context.Context, _ data.Collection, userID primitive.ObjectID, objectID primitive.ObjectID, set mapof.Any, unset []string, _ int64) (bool, error) {
+func fakeEditValue(calls *[]editCall, matched bool) func(context.Context, data.Collection, primitive.ObjectID, primitive.ObjectID, mapof.Any, []string, int64) (mapof.Any, bool, error) {
+	return func(_ context.Context, _ data.Collection, userID primitive.ObjectID, objectID primitive.ObjectID, set mapof.Any, unset []string, _ int64) (mapof.Any, bool, error) {
 		*calls = append(*calls, editCall{userID: userID, objectID: objectID, set: set, unset: unset})
-		return matched, nil
+		return nil, matched, nil
 	}
 }
 

@@ -39,7 +39,7 @@ func TestObjectEditValue_WritesOnlyTheEditedProperties(t *testing.T) {
 	_, err := database.Collection("Object").InsertOne(ctx, object)
 	require.NoError(t, err)
 
-	matched, err := ObjectEditValue(ctx, collection, userID, object.ObjectID, mapof.Any{"content": "<p>new</p>", "updated": "2026-12-02T00:00:00Z"}, []string{"summary", "sensitive"}, 1000)
+	_, matched, err := ObjectEditValue(ctx, collection, userID, object.ObjectID, mapof.Any{"content": "<p>new</p>", "updated": "2026-12-02T00:00:00Z"}, []string{"summary", "sensitive"}, 1000)
 	require.NoError(t, err)
 	require.True(t, matched)
 
@@ -71,18 +71,54 @@ func TestObjectEditValue_OnlyTheAuthorsLiveObject(t *testing.T) {
 	_, err := database.Collection("Object").InsertOne(ctx, object)
 	require.NoError(t, err)
 
-	matched, err := ObjectEditValue(ctx, collection, primitive.NewObjectID(), object.ObjectID, mapof.Any{"content": "<p>taken</p>"}, nil, 1000)
+	_, matched, err := ObjectEditValue(ctx, collection, primitive.NewObjectID(), object.ObjectID, mapof.Any{"content": "<p>taken</p>"}, nil, 1000)
 	require.NoError(t, err)
 	require.False(t, matched, "another User")
 
 	_, err = database.Collection("Object").UpdateOne(ctx, bson.M{"_id": object.ObjectID}, bson.M{"$set": bson.M{"deleteDate": 5}})
 	require.NoError(t, err)
 
-	matched, err = ObjectEditValue(ctx, collection, object.UserID, object.ObjectID, mapof.Any{"content": "<p>taken</p>"}, nil, 1000)
+	_, matched, err = ObjectEditValue(ctx, collection, object.UserID, object.ObjectID, mapof.Any{"content": "<p>taken</p>"}, nil, 1000)
 	require.NoError(t, err)
 	require.False(t, matched, "a deleted message")
 
 	var stored bson.M
 	require.NoError(t, database.Collection("Object").FindOne(ctx, bson.M{"_id": object.ObjectID}).Decode(&stored))
 	require.Equal(t, "<p>old</p>", stored["value"].(bson.M)["content"])
+}
+
+// TestObjectEditValue_EditAndTallyInEitherOrder confirms a text edit and a poll tally, each written from
+// what its own server loaded, keep both changes in either order, and the second returns the merged value
+func TestObjectEditValue_EditAndTallyInEitherOrder(t *testing.T) {
+
+	database := newWatchTestDatabase(t)
+	ctx := context.Background()
+	collection := mongodb.NewSession(database).Collection("Object")
+
+	edit := mapof.Any{"content": "<p>Burritos?</p>", "updated": "2026-12-02T00:00:00Z"}
+	tally := mapof.Any{"oneOf": []any{mapof.Any{"type": "Note", "name": "Tacos", "replies": mapof.Any{"type": "Collection", "totalItems": 2}}}, "votersCount": 2}
+
+	for name, order := range map[string][]mapof.Any{"edit then tally": {edit, tally}, "tally then edit": {tally, edit}} {
+
+		object := model.NewObject()
+		object.UserID = primitive.NewObjectID()
+		object.Value = mapof.Any{"type": "Question", "content": "<p>Lunch?</p>", "votersCount": 0, "to": []any{"https://remote.example/@bob"}}
+
+		_, err := database.Collection("Object").InsertOne(ctx, object)
+		require.NoError(t, err)
+
+		var last mapof.Any
+
+		for _, set := range order {
+			value, matched, err := ObjectEditValue(ctx, collection, object.UserID, object.ObjectID, set, nil, 1000)
+			require.NoError(t, err, name)
+			require.True(t, matched, name)
+			last = value
+		}
+
+		require.Equal(t, "<p>Burritos?</p>", last["content"], name)
+		require.EqualValues(t, 2, last["votersCount"], name)
+		require.NotEmpty(t, last["oneOf"], name)
+		require.Equal(t, bson.A{"https://remote.example/@bob"}, last["to"], name)
+	}
 }

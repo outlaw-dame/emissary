@@ -102,9 +102,38 @@ func (service *Object) LoadOwnedByURL(session data.Session, userID primitive.Obj
 	return service.LoadByID(session, userID, objectID, result)
 }
 
+// EditValue writes an edit into one of a User's Objects with one conditional update, matched on its
+// owner and on its not being deleted, and replaces the Object's value in memory with the value as
+// stored afterwards.  Only the properties the edit names change, so a text edit and a poll's tally
+// written at the same moment on two servers both survive, in either order.
+func (service *Object) EditValue(session data.Session, object *model.Object, edit ObjectEdit) error {
+
+	const location = "service.Object.EditValue"
+
+	stored, matched, err := service.editValue(session.Context(), service.collection(session), object.UserID, object.ObjectID, edit.Set, edit.Unset, time.Now().UnixMilli())
+
+	if err != nil {
+		return derp.Wrap(err, location, "Editing object", object.ObjectID)
+	}
+
+	if !matched {
+		return derp.NotFound(location, "Object not found", object.ObjectID)
+	}
+
+	// The stored value carries every other writer's changes too; a caller that cannot read it back
+	// (a test's stand-in) gets the edit applied to the copy it loaded
+	if stored != nil {
+		object.Value = stored
+	} else {
+		edit.Apply(object.Value)
+	}
+
+	return nil
+}
+
 // EditAddressed writes an edit into one of a User's direct messages with one conditional update, then
 // puts an Update of it into the User's outbox, addressed to the message's own recipients.  The Object
-// in memory is changed to match.  It returns the Update's URL.
+// in memory is replaced with the value as stored.  It returns the Update's URL.
 func (service *Object) EditAddressed(session data.Session, object *model.Object, edit ObjectEdit) (string, error) {
 
 	const location = "service.Object.EditAddressed"
@@ -122,19 +151,9 @@ func (service *Object) EditAddressed(session data.Session, object *model.Object,
 		return "", derp.BadRequest(location, "Only direct messages can be edited", document.Type())
 	}
 
-	// RULE: One conditional update, matched on the author, writes only the edited properties, so a
-	// poll's counts or `closed` written meanwhile on another server survive the edit
-	matched, err := service.editValue(session.Context(), service.collection(session), object.UserID, object.ObjectID, edit.Set, edit.Unset, time.Now().UnixMilli())
-
-	if err != nil {
+	if err := service.EditValue(session, object, edit); err != nil {
 		return "", derp.Wrap(err, location, "Editing object", object.ObjectID)
 	}
-
-	if !matched {
-		return "", derp.NotFound(location, "Object not found", object.ObjectID)
-	}
-
-	edit.Apply(object.Value)
 
 	// Deliver the Update to the message's participants alone (post-commit, through the outbox)
 	activityURL, err := service.outbox2Service.PutUserActivity(session, object.UserID, DirectUpdate(object.Value))

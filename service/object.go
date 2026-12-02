@@ -27,8 +27,8 @@ type Object struct {
 	outbox2Service *Outbox2
 	queue          *queue.Queue
 
-	activityStreamService *ActivityStream                                                                                                          // Drops an edited message's cached copy
-	editValue             func(context.Context, data.Collection, primitive.ObjectID, primitive.ObjectID, mapof.Any, []string, int64) (bool, error) // Writes an edit with one conditional update
+	activityStreamService *ActivityStream                                                                                                                     // Drops an edited message's cached copy
+	editValue             func(context.Context, data.Collection, primitive.ObjectID, primitive.ObjectID, mapof.Any, []string, int64) (mapof.Any, bool, error) // Writes an edit with one conditional update
 }
 
 // NewObject returns a fully populated Object service
