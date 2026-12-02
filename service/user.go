@@ -57,6 +57,7 @@ type User struct {
 	tagFollowService      *TagFollow
 	recommendationService *Recommendation
 	featureAuthService    *FeatureAuthorization
+	suggestionService     *Suggestion
 	userConnectionService *UserConnection
 	templateService       *Template
 	webhookService        *Webhook
@@ -99,6 +100,7 @@ func (service *User) Refresh(factory *Factory) {
 	service.tagFollowService = factory.TagFollow()
 	service.recommendationService = factory.Recommendation()
 	service.featureAuthService = factory.FeatureAuthorization()
+	service.suggestionService = factory.Suggestion()
 	service.templateService = factory.Template()
 	service.webhookService = factory.Webhook()
 	service.sseUpdateChannel = factory.SSEUpdateChannel()
@@ -432,6 +434,11 @@ func (service *User) Delete(session data.Session, user *model.User, note string)
 	// Delete the stamps the User granted to other people's Collections (FEP-7aa9)
 	if err := service.featureAuthService.DeleteByUserID(session, user.UserID); err != nil {
 		return derp.Wrap(err, location, "Deleting User's feature authorizations", user.UserID, note)
+	}
+
+	// Delete the follow suggestions the User dismissed
+	if err := service.suggestionService.DeleteByUserID(session, user.UserID); err != nil {
+		return derp.Wrap(err, location, "Deleting User's dismissed suggestions", user.UserID, note)
 	}
 
 	// Delete related connections to external services.  This removes what Emissary installed
