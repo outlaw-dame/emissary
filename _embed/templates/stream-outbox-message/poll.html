@@ -4,11 +4,13 @@
 {{- $poll := .Poll -}}
 {{- if not $poll.IsEmpty -}}
 {{- $streamID := .StreamID -}}
-<div id="poll-{{$streamID}}" class="poll" data-poll="{{$streamID}}" aria-live="polite">
+{{- /* No id: the same poll can be drawn twice on one page (a Note's modal over a list that also draws it),
+       so the ballot targets its own copy with "closest .poll", never an id that would find the other. */ -}}
+<div class="poll" data-poll="{{$streamID}}" aria-live="polite">
 
 	{{- if $poll.CanVote -}}
 
-		<form class="poll-ballot" hx-post="/{{$streamID}}/poll" hx-target="#poll-{{$streamID}}" hx-swap="outerHTML" hx-push-url="false">
+		<form class="poll-ballot" hx-post="/{{$streamID}}/poll" hx-target="closest .poll" hx-swap="outerHTML" hx-push-url="false">
 			<fieldset>
 				<legend class="poll-legend">{{if $poll.Multiple}}Choose one or more{{else}}Choose one{{end}}</legend>
 				{{- range $poll.Options -}}
