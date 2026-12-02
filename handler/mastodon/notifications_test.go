@@ -32,6 +32,7 @@ func TestUnreadCountTypes(t *testing.T) {
 	require.ElementsMatch(t, visible, all)
 	require.NotContains(t, all, model.NotificationTypeRecommend)
 	require.NotContains(t, all, model.NotificationTypeDislike)
+	require.NotContains(t, all, model.NotificationTypeFeature)
 
 	// types[] narrows
 	require.ElementsMatch(t, []string{model.NotificationTypeFollow}, unreadCountTypes([]string{"follow"}, nil))
