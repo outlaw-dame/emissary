@@ -241,7 +241,7 @@ func TestPollView_HiddenTotals(t *testing.T) {
 	require.Equal(t, []int{1}, toot.OwnVotes)
 	require.True(t, toot.Voted)
 	require.Equal(t, 4, toot.VotesCount)
-	require.Zero(t, toot.Options[0].VotesCount)
+	require.Equal(t, PollHiddenCount, toot.Options[0].VotesCount)
 	require.Equal(t, "2026-12-01T13:00:00.000Z", toot.ExpiresAt)
 
 	anonymous := NewPollView(&stream, tally, primitive.NilObjectID, nil, pollTestNow)

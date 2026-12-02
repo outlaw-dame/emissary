@@ -97,6 +97,9 @@ func main() {
 
 	// Start and configure the Web server
 	e := echo.New()
+
+	// The Mastodon API writes a poll option's hidden count as null (see handler/mastodon/json.go)
+	e.JSONSerializer = mastodon.JSONSerializer{}
 	e.Logger.SetLevel(gommonlog.OFF)
 	e.HideBanner = true
 	e.HidePort = true

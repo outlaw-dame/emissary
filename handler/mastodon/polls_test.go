@@ -10,6 +10,7 @@ import (
 	"github.com/benpate/hannibal/streams"
 	"github.com/benpate/rosetta/mapof"
 	"github.com/benpate/toot/object"
+	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
 )
 
@@ -93,4 +94,35 @@ func TestApplyRemotePoll(t *testing.T) {
 	note := object.Status{}
 	applyRemotePoll(&note, streams.NewDocument(mapof.Any{"type": "Note", "content": "hi"}))
 	require.Nil(t, note.Poll)
+}
+
+// TestNullHiddenPollCounts: a hidden option count goes out as null through every JSON writer, and a
+// real count (even one ending in 1) is untouched
+func TestNullHiddenPollCounts(t *testing.T) {
+
+	poll := object.Poll{
+		ID:          "1",
+		VotesCount:  4,
+		VotersCount: 4,
+		Options: []object.PollOption{
+			{Title: "a", VotesCount: model.PollHiddenCount},
+			{Title: "b", VotesCount: 11},
+		},
+	}
+
+	encoded, err := marshalJSON(object.Status{ID: "1", Poll: &poll})
+	require.NoError(t, err)
+	require.Contains(t, string(encoded), `{"title":"a","votes_count":null}`)
+	require.Contains(t, string(encoded), `{"title":"b","votes_count":11}`)
+	require.Contains(t, string(encoded), `"votes_count":4`)
+	require.NotContains(t, string(encoded), `-1`)
+
+	// echo's serializer, indented and not
+	for _, indent := range []string{"", "  "} {
+		recorder := httptest.NewRecorder()
+		ctx := echo.New().NewContext(httptest.NewRequest(http.MethodGet, "/", nil), recorder)
+		require.NoError(t, JSONSerializer{}.Serialize(ctx, poll, indent))
+		require.NotContains(t, recorder.Body.String(), "-1")
+		require.Contains(t, recorder.Body.String(), "null")
+	}
 }

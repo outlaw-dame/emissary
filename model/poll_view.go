@@ -97,11 +97,14 @@ func (view PollView) ShowResults() bool {
 	return !view.CanVote
 }
 
-// Toot returns the poll as a Mastodon API Poll.
-//
-// RULE: toot's PollOption cannot carry Mastodon's null, so a count the viewer may not see is sent
-// as 0.  Clients that read Mastodon's null as "hidden" read 0 as "no votes yet"; the alternative
-// would be to send the counts the author chose to hide.
+// PollHiddenCount is the count a Mastodon API poll option carries while the viewer may not see it.
+// toot's PollOption cannot carry Mastodon's null, so the Mastodon API's JSON writers rewrite this
+// value to null (handler/mastodon/json.go).  No real count is negative.
+const PollHiddenCount = -1
+
+// Toot returns the poll as a Mastodon API Poll.  An option whose count the viewer may not see carries
+// PollHiddenCount, which the API writes as null, as Mastodon does.  The poll's own votes_count and
+// voters_count are never hidden, also as in Mastodon.
 func (view PollView) Toot(id string) object.Poll {
 
 	result := object.Poll{
@@ -122,9 +125,15 @@ func (view PollView) Toot(id string) object.Poll {
 
 	for _, option := range view.Options {
 
+		votes := option.Votes
+
+		if !view.ShowTotals {
+			votes = PollHiddenCount
+		}
+
 		result.Options = append(result.Options, object.PollOption{
 			Title:      option.Title,
-			VotesCount: option.Votes,
+			VotesCount: votes,
 		})
 
 		if option.Chosen {
