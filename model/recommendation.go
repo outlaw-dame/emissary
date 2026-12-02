@@ -44,18 +44,29 @@ type Recommendation struct {
 	journal.Journal `json:"-" bson:",inline"`
 }
 
-// RecommendationItem is a row of a Recommends list as it is shown: the row, and whether the recommended
-// account now refuses to be recommended (a local User who turned off "Let publications recommend me" or is
-// no longer public, or a remote account whose stored profile refuses).  Only the list's owner is ever given
-// a removed or refusing row; everyone else never receives one.
+// RecommendationItem is a row of a Recommends list as it is shown: the row, what the database knows about the
+// recommended account (its name and avatar), and why the row may be hidden.  Only the list's owner is ever
+// given a hidden or unverified row; everyone else never receives one.
 type RecommendationItem struct {
 	Recommendation
-	IsOptedOut bool // The recommended account refuses to be recommended (by anyone)
+	IsOptedOut   bool   // The recommended account refuses to be recommended (by anyone): a local User who turned off "Let publications recommend me" or is no longer public, or a remote account whose stored profile refuses
+	IsIneligible bool   // The recommended account can no longer be recommended: a local User who is no longer a publication, or who no longer exists
+	IsUnverified bool   // A remote account whose own actor document has not been read yet, so its refusal, if any, is not known
+	ActorName    string // The recommended account's display name, as stored here; empty when unknown
+	ActorIconURL string // The recommended account's avatar, as stored here; empty when unknown
 }
 
-// IsHidden returns TRUE when nobody but the list's owner may see this row
+// IsHidden returns TRUE when nobody but the list's owner may see this row, for a reason the owner should be
+// shown: the account removed itself, refuses, or is no longer eligible
 func (item RecommendationItem) IsHidden() bool {
-	return item.IsRemoved() || item.IsOptedOut
+	return item.IsRemoved() || item.IsOptedOut || item.IsIneligible
+}
+
+// IsVisibleToOthers returns TRUE when a viewer other than the list's owner may see this row.  An unverified row
+// is not hidden from the owner (nothing is wrong with it yet), but nobody else sees it until its consent is
+// known.
+func (item RecommendationItem) IsVisibleToOthers() bool {
+	return !item.IsHidden() && !item.IsUnverified
 }
 
 // NewRecommendation returns a fully initialized Recommendation

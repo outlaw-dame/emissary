@@ -152,8 +152,9 @@ func (service *Recommendation) QueryByOwner(session data.Session, ownerID primit
 }
 
 // QueryVisible returns an owner's list as the viewer may see it.  The owner sees every live row, each marked
-// when the recommended account removed itself or now refuses to be recommended.  Everyone else sees only
-// the rows that are neither.
+// when the recommended account removed itself, refuses, is no longer eligible, or (for a remote account) has
+// not been read yet.  Everyone else sees only the rows that are none of these.  Each row carries the name and
+// avatar the database holds for its account; nothing is read from the network.
 func (service *Recommendation) QueryVisible(session data.Session, ownerID primitive.ObjectID, viewerIsOwner bool) ([]model.RecommendationItem, error) {
 
 	const location = "service.Recommendation.QueryVisible"
@@ -164,13 +165,13 @@ func (service *Recommendation) QueryVisible(session data.Session, ownerID primit
 		return nil, derp.Wrap(err, location, "Querying Recommendations", ownerID)
 	}
 
-	optedOut, err := service.optedOutActors(session, rows)
+	actors, err := service.recommendedActors(session, rows)
 
 	if err != nil {
 		return nil, derp.Wrap(err, location, "Checking recommended accounts", ownerID)
 	}
 
-	return visibleRecommendations(rows, optedOut, viewerIsOwner), nil
+	return visibleRecommendations(rows, actors, viewerIsOwner), nil
 }
 
 // QueryRecommendingMe returns the live rows, on every publication's list, that recommend this User.  Rows the
@@ -189,43 +190,53 @@ func (service *Recommendation) QueryRecommendingMe(session data.Session, user *m
 	return result, nil
 }
 
-// optedOutActors returns the actor IDs on these rows whose accounts now refuse to be recommended.  A local
-// User refuses when they set NoRecommend, made their profile private, or no longer exist; a remote account
-// refuses when its stored profile does (model.RemoteProfile.RefusesRecommendation).  A remote account never
-// read refuses nothing.
-func (service *Recommendation) optedOutActors(session data.Session, rows []model.Recommendation) (map[string]bool, error) {
+// recommendedActor is what the database holds about one recommended account: the flags that may hide its
+// row, and the name and avatar a list draws
+type recommendedActor struct {
+	IsOptedOut   bool
+	IsIneligible bool
+	IsUnverified bool
+	Name         string
+	IconURL      string
+}
 
-	const location = "service.Recommendation.optedOutActors"
+// recommendedActors returns what the database holds about the accounts on these rows, keyed by actor ID, with
+// one query per kind of account and nothing read from the network.
+//
+// A local User refuses when they set NoRecommend or made their profile private, and is ineligible when they are
+// no longer a publication or no longer exist.  A remote account refuses when its stored profile does
+// (model.RemoteProfile.RefusesRecommendation), and is unverified until its own actor document has been read
+// at least once (FetchedDate), because until then its refusal, if it published one, is not known.
+func (service *Recommendation) recommendedActors(session data.Session, rows []model.Recommendation) (map[string]recommendedActor, error) {
 
-	result := make(map[string]bool)
+	const location = "service.Recommendation.recommendedActors"
+
+	result := make(map[string]recommendedActor, len(rows))
 	localIDs := make([]string, 0, len(rows))
 	remoteIDs := make([]string, 0, len(rows))
 
 	for _, row := range rows {
 		if service.isLocal(row.ActorID) {
 			localIDs = append(localIDs, row.ActorID)
+			result[row.ActorID] = recommendedActor{IsIneligible: true} // RULE: A local account that cannot be found is ineligible, so a row never outlives the User it named
 		} else {
 			remoteIDs = append(remoteIDs, row.ActorID)
+			result[row.ActorID] = recommendedActor{IsUnverified: true} // RULE: A remote account never read is not shown to others
 		}
 	}
 
 	if len(localIDs) > 0 {
 
-		users, err := service.userService.Query(session, exp.In("profileUrl", localIDs), option.Fields("_id", "profileUrl", "noRecommend", "isPublic"))
+		users, err := service.userService.Query(session, exp.In("profileUrl", localIDs),
+			option.Fields("_id", "profileUrl", "noRecommend", "isPublic", "accountType", "displayName", "iconId"),
+		)
 
 		if err != nil {
 			return nil, derp.Wrap(err, location, "Querying local Users")
 		}
 
-		// RULE: A local account that cannot be found refuses, so a row never outlives the User it named
-		for _, actorID := range localIDs {
-			result[actorID] = true
-		}
-
 		for _, user := range users {
-			if !user.NoRecommend && user.IsPublic {
-				delete(result, user.ProfileURL)
-			}
+			result[user.ProfileURL] = localRecommendedActor(&user)
 		}
 	}
 
@@ -238,13 +249,31 @@ func (service *Recommendation) optedOutActors(session data.Session, rows []model
 		}
 
 		for _, profile := range profiles {
-			if profile.RefusesRecommendation() {
-				result[profile.ActorID] = true
-			}
+			result[profile.ActorID] = remoteRecommendedActor(&profile)
 		}
 	}
 
 	return result, nil
+}
+
+// localRecommendedActor describes a local User on a Recommends list
+func localRecommendedActor(user *model.User) recommendedActor {
+	return recommendedActor{
+		IsOptedOut:   user.NoRecommend || !user.IsPublic,
+		IsIneligible: !user.IsPublication(),
+		Name:         user.DisplayName,
+		IconURL:      user.ActivityPubIconURL(),
+	}
+}
+
+// remoteRecommendedActor describes a remote account on a Recommends list, from its stored profile
+func remoteRecommendedActor(profile *model.RemoteProfile) recommendedActor {
+	return recommendedActor{
+		IsOptedOut:   profile.RefusesRecommendation(),
+		IsUnverified: profile.FetchedDate == 0,
+		Name:         profile.Name,
+		IconURL:      profile.IconURL,
+	}
 }
 
 /******************************************
@@ -342,10 +371,13 @@ func (service *Recommendation) Add(session data.Session, owner *model.User, acto
 		service.refreshOwner(session, owner.UserID)
 	}
 
-	// Tell a local account it was recommended.  A failed notification does not undo the recommendation.
+	// Tell a local account it was recommended.  The Notification is written in the caller's session, which
+	// for every POST is the request's transaction, so a failed write aborts that transaction and the
+	// recommendation is not saved either.  The error is returned rather than reported, so the caller learns
+	// that the add failed instead of answering as if it had succeeded.
 	if target.LocalUser != nil {
-		if err := service.notificationService.NotifyRecommend(session, target.LocalUser, owner, &result); err != nil {
-			derp.Report(derp.Wrap(err, location, "Notifying the recommended User", result.RecommendationID))
+		if err := service.notificationService.NotifyRecommend(session, target.LocalUser, owner); err != nil {
+			return result, derp.Wrap(err, location, "Notifying the recommended User", result.RecommendationID)
 		}
 		return result, nil
 	}
@@ -421,11 +453,13 @@ func (service *Recommendation) Delete(session data.Session, ownerID primitive.Ob
 		if err := service.collection(session).Delete(&recommendation, "Deleted by owner"); err != nil {
 			return derp.Wrap(err, location, "Deleting Recommendation", recommendationID)
 		}
-		return nil
+	} else if err := service.collection(session).HardDelete(exp.Equal("_id", recommendationID).AndEqual("userId", ownerID)); err != nil {
+		return derp.Wrap(err, location, "Deleting Recommendation", recommendationID)
 	}
 
-	if err := service.collection(session).HardDelete(exp.Equal("_id", recommendationID).AndEqual("userId", ownerID)); err != nil {
-		return derp.Wrap(err, location, "Deleting Recommendation", recommendationID)
+	// The list no longer includes a local account, so neither does its notification
+	if err := service.retractNotification(session, ownerID, recommendation.ActorID); err != nil {
+		return derp.Wrap(err, location, "Retracting notification", recommendationID)
 	}
 
 	// A local account's stamp for this list is withdrawn with the row, so it no longer lists the list among the
@@ -484,6 +518,11 @@ func (service *Recommendation) RemoveSelf(session data.Session, user *model.User
 		return derp.Wrap(err, location, "Marking Recommendation removed", ownerID)
 	}
 
+	// The User left this list, so the notification that told them about it goes too
+	if err := service.notificationService.RetractRecommend(session, ownerID, user.UserID); err != nil {
+		return derp.Wrap(err, location, "Retracting notification", ownerID)
+	}
+
 	// The stamp this User gave the list goes with them, and the list stops federating them
 	if recommendation.IsFeatureAuthorized() {
 		service.withdrawLocalStamp(session, ownerID, &recommendation)
@@ -491,6 +530,30 @@ func (service *Recommendation) RemoveSelf(session data.Session, user *model.User
 	}
 
 	return nil
+}
+
+// retractNotification deletes the RECOMMEND notification an owner's list sent the local account an actor ID
+// names.  A remote account was never notified, and a local account that no longer exists has nothing left to
+// delete, so both need nothing.
+func (service *Recommendation) retractNotification(session data.Session, ownerID primitive.ObjectID, actorID string) error {
+
+	if !service.isLocal(actorID) {
+		return nil
+	}
+
+	recipientID, err := service.userService.ParseProfileURL(session, actorID)
+
+	if err != nil {
+
+		// A User who cannot be found holds no notification to delete
+		if derp.IsNotFound(err) || derp.IsBadRequest(err) {
+			return nil
+		}
+
+		return derp.Wrap(err, "service.Recommendation.retractNotification", "Finding the recommended User", ownerID)
+	}
+
+	return service.notificationService.RetractRecommend(session, ownerID, recipientID)
 }
 
 // DeleteByUserID removes a deleted User from every list: their own list, every row naming them on anyone
@@ -641,17 +704,27 @@ func checkRecommendable(owner *model.User, target recommendTarget) error {
 	return nil
 }
 
-// visibleRecommendations returns the rows the viewer may see, in order, each marked when its account refuses
-func visibleRecommendations(rows []model.Recommendation, optedOut map[string]bool, viewerIsOwner bool) []model.RecommendationItem {
+// visibleRecommendations returns the rows the viewer may see, in order, each marked with what is known about
+// its account.  A row whose account is missing from `actors` is treated as unknown and hidden from others.
+func visibleRecommendations(rows []model.Recommendation, actors map[string]recommendedActor, viewerIsOwner bool) []model.RecommendationItem {
 
 	result := make([]model.RecommendationItem, 0, len(rows))
 
 	for _, row := range rows {
 
-		item := model.RecommendationItem{Recommendation: row, IsOptedOut: optedOut[row.ActorID]}
+		actor, known := actors[row.ActorID]
 
-		// RULE: Nobody but the owner ever receives a removed or refusing row
-		if item.IsHidden() && !viewerIsOwner {
+		item := model.RecommendationItem{
+			Recommendation: row,
+			IsOptedOut:     actor.IsOptedOut,
+			IsIneligible:   actor.IsIneligible,
+			IsUnverified:   actor.IsUnverified || !known,
+			ActorName:      actor.Name,
+			ActorIconURL:   actor.IconURL,
+		}
+
+		// RULE: Nobody but the owner ever receives a removed, refusing, ineligible, or unverified row
+		if !viewerIsOwner && !item.IsVisibleToOthers() {
 			continue
 		}
 

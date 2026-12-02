@@ -110,6 +110,11 @@ func (s StepEditRecommendation) Post(builder Builder, _ io.Writer) PipelineBehav
 		}
 	}
 
+	// The list drawn after this step must be read again, not taken from earlier in the request
+	if changer, ok := builder.(recommendationListChanger); ok {
+		changer.forgetRecommendations()
+	}
+
 	return Continue()
 }
 

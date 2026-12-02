@@ -75,6 +75,8 @@ Stripe does not verify customer emails, so `GetCheckoutResponse` ([checkout.go](
 
 **The `return` parameter is reduced to a path on this website** (`calcNextURL`) before it goes anywhere. It becomes Stripe's `cancel_url`, the success redirect, and the OTP link's `N` claim. Until 2026-12-01 it went to Stripe unchanged, so `/.checkout?return=https://evil.example` made the hosted page's back link leave the site. The OTP link carries the path signed, and `guestCodeNextURL` reduces it again when the link is used.
 
+**Every success redirect adds `checkout=complete` to that path** (`checkoutCompleteURL`, through `net/url`, keeping the path's own query), the OTP link's claim included, so templates may show a welcome on `?checkout=complete`; it is a display hint only, never an authorization, because anyone can type it. `GetCheckout`'s return address (`checkoutReturnURL`) never carries it, because Stripe also uses that address as `cancel_url`.
+
 ## The /@:userId/sse route is a deprecated alias — leave it unguarded
 
 `ServerSentEvent_Me` ([sse.go](sse.go)) never reads the `:userId` param; it streams the signed-in User's events from the auth cookie, so the alias cannot leak another user's stream. Do NOT add an ownership check that 404s on mismatch: the 404 is itself a logged error, and the alias exists precisely to stop the log flood from stale pages that reconnect forever (an old tab after switching accounts triggers it constantly). Remove the alias route in [../server.go](../server.go) only once pre-move pages and third-party skins have aged out.

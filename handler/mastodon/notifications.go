@@ -41,11 +41,11 @@ func GetNotifications(serverFactory *server.Factory) func(model.Authorization, t
 
 		defer cancel()
 
-		// Query this user's notifications with Mastodon paging.  DISLIKE and RECOMMEND have no Mastodon
-		// equivalent, so they are excluded from this API.  FEATURE is Mastodon's added_to_collection in spirit,
-		// but that type carries a Collection entity this server cannot build from a remote FeaturedCollection, so
-		// it is excluded too rather than sent half-empty.
-		criteria := queryExpressionWithCursors(t, "createDate", notificationCursor(factory, session, auth.UserID)).AndNotIn("type", []string{model.NotificationTypeDislike, model.NotificationTypeRecommend, model.NotificationTypeFeature})
+		// Query this user's notifications with Mastodon paging.  Only the types that have a Mastodon
+		// equivalent are listed (DISLIKE, RECOMMEND, and FEATURE have none), and the unread count reads the same list.
+		// FEATURE is Mastodon's added_to_collection in spirit, but that type carries a Collection entity this server
+		// cannot build from a remote FeaturedCollection, so it is left out rather than sent half-empty.
+		criteria := queryExpressionWithCursors(t, "createDate", notificationCursor(factory, session, auth.UserID)).AndIn("type", mastodonVisibleNotificationTypes())
 		criteria = withNotificationTypeFilters(criteria, t.Types, t.ExcludeTypes)
 
 		notifications, err := factory.Notification().QueryByUserID(session, auth.UserID, criteria, option.MaxRows(pageLimit(t.Limit)))
@@ -193,9 +193,14 @@ func GetNotifications_UnreadCount(serverFactory *server.Factory) func(model.Auth
 
 		defer cancel()
 
-		// t.Types/t.ExcludeTypes narrow the count the same way they narrow GetNotifications.
-		// DISLIKE has no Mastodon equivalent and is never included.
+		// t.Types/t.ExcludeTypes narrow the count the same way they narrow GetNotifications, and a type
+		// GetNotifications never lists (DISLIKE, RECOMMEND) is never counted.
 		types := unreadCountTypes(t.Types, t.ExcludeTypes)
+
+		// RULE: An empty list counts nothing.  CountUnread reads no types as every type.
+		if len(types) == 0 {
+			return object.NotificationsUnreadCount{Count: 0}, nil
+		}
 
 		count, err := factory.Notification().CountUnread(session, auth.UserID, types...)
 
@@ -353,19 +358,11 @@ func withNotificationTypeFilters(criteria exp.Expression, types []string, exclud
 	return criteria
 }
 
-// unreadCountTypes builds CountUnread's type filter: an explicit types[] narrows to those
-// types, otherwise exclude_types[] is resolved against every producible type.
-func unreadCountTypes(types []string, excludeTypes []string) []string {
-
-	if len(types) > 0 {
-		return mastodonNotificationTypesToInternal(types)
-	}
-
-	if len(excludeTypes) == 0 {
-		return nil
-	}
-
-	all := []string{
+// mastodonVisibleNotificationTypes returns the internal Notification types the Mastodon API lists.  Every
+// other type (DISLIKE, RECOMMEND, FEATURE, and any added later) has no Mastodon equivalent and is neither listed nor
+// counted, so a client never shows an unread badge for a notification it cannot fetch.
+func mastodonVisibleNotificationTypes() []string {
+	return []string{
 		model.NotificationTypeDirect,
 		model.NotificationTypeMention,
 		model.NotificationTypeReply,
@@ -373,14 +370,27 @@ func unreadCountTypes(types []string, excludeTypes []string) []string {
 		model.NotificationTypeAnnounce,
 		model.NotificationTypeFollow,
 	}
+}
 
-	excluded := mastodonNotificationTypesToInternal(excludeTypes)
-	result := make([]string, 0, len(all))
+// unreadCountTypes builds CountUnread's type filter, always as an explicit list of the types the Mastodon
+// API lists: types[] narrows it, and exclude_types[] removes from it.  An empty result means nothing is
+// counted, never everything.
+func unreadCountTypes(types []string, excludeTypes []string) []string {
 
-	for _, t := range all {
-		if !slices.Contains(excluded, t) {
-			result = append(result, t)
-		}
+	result := mastodonVisibleNotificationTypes()
+
+	if len(types) > 0 {
+		included := mastodonNotificationTypesToInternal(types)
+		result = slices.DeleteFunc(result, func(t string) bool {
+			return !slices.Contains(included, t)
+		})
+	}
+
+	if len(excludeTypes) > 0 {
+		excluded := mastodonNotificationTypesToInternal(excludeTypes)
+		result = slices.DeleteFunc(result, func(t string) bool {
+			return slices.Contains(excluded, t)
+		})
 	}
 
 	return result
