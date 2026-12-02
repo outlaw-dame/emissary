@@ -70,26 +70,97 @@ func TestCheckRecommendable(t *testing.T) {
 }
 
 // TestVisibleRecommendations gives the owner every row, flagged, and everyone else only rows that are neither
-// removed nor refused
+// removed, refused, ineligible, nor unverified
 func TestVisibleRecommendations(t *testing.T) {
 
 	rows := []model.Recommendation{
 		{RecommendationID: primitive.NewObjectID(), ActorID: "https://a.example/a", Rank: 1},
 		{RecommendationID: primitive.NewObjectID(), ActorID: "https://b.example/b", Rank: 2, RemovedDate: 100},
 		{RecommendationID: primitive.NewObjectID(), ActorID: "https://local.example/@c", Rank: 3},
+		{RecommendationID: primitive.NewObjectID(), ActorID: "https://local.example/@d", Rank: 4},
+		{RecommendationID: primitive.NewObjectID(), ActorID: "https://e.example/e", Rank: 5},
+		{RecommendationID: primitive.NewObjectID(), ActorID: "https://f.example/f", Rank: 6},
 	}
 
-	optedOut := map[string]bool{"https://local.example/@c": true}
+	actors := map[string]recommendedActor{
+		"https://a.example/a":      {Name: "Ada", IconURL: "https://a.example/a.png"},
+		"https://b.example/b":      {},
+		"https://local.example/@c": {IsOptedOut: true},
+		"https://local.example/@d": {IsIneligible: true},
+		"https://e.example/e":      {IsUnverified: true},
+		// f is missing: an account nothing is known about is unverified
+	}
 
-	owner := visibleRecommendations(rows, optedOut, true)
-	require.Len(t, owner, 3)
+	owner := visibleRecommendations(rows, actors, true)
+	require.Len(t, owner, 6)
 	require.False(t, owner[0].IsHidden())
+	require.Equal(t, "Ada", owner[0].ActorName)
+	require.Equal(t, "https://a.example/a.png", owner[0].ActorIconURL)
 	require.True(t, owner[1].IsRemoved())
 	require.True(t, owner[2].IsOptedOut)
+	require.True(t, owner[2].IsHidden())
+	require.True(t, owner[3].IsIneligible)
+	require.True(t, owner[3].IsHidden())
 
-	visitor := visibleRecommendations(rows, optedOut, false)
+	// RULE: An unverified row is not hidden from the owner, who has nothing to act on yet, but nobody else sees it
+	require.True(t, owner[4].IsUnverified)
+	require.False(t, owner[4].IsHidden())
+	require.False(t, owner[4].IsVisibleToOthers())
+	require.True(t, owner[5].IsUnverified)
+
+	visitor := visibleRecommendations(rows, actors, false)
 	require.Len(t, visitor, 1)
 	require.Equal(t, "https://a.example/a", visitor[0].ActorID)
+}
+
+// TestRecommendedActors_Local hides a local User from everyone but the owner when they refuse, go private, or
+// stop being a publication, and reads their name and avatar from their own record
+func TestRecommendedActors_Local(t *testing.T) {
+
+	writer := newRecommendTestUser("writer", model.AccountTypeJournalist)
+	writer.IconID = primitive.NewObjectID()
+
+	actor := localRecommendedActor(&writer)
+	require.False(t, actor.IsOptedOut)
+	require.False(t, actor.IsIneligible)
+	require.False(t, actor.IsUnverified)
+	require.Equal(t, "writer", actor.Name)
+	require.Equal(t, writer.ActivityPubIconURL(), actor.IconURL)
+
+	optedOut := writer
+	optedOut.NoRecommend = true
+	require.True(t, localRecommendedActor(&optedOut).IsOptedOut)
+
+	private := writer
+	private.IsPublic = false
+	require.True(t, localRecommendedActor(&private).IsOptedOut)
+
+	// RULE: Only publications are recommended, so one that stops being a publication is hidden
+	standard := writer
+	standard.AccountType = model.AccountTypeStandard
+	require.True(t, localRecommendedActor(&standard).IsIneligible)
+	require.False(t, localRecommendedActor(&standard).IsOptedOut)
+}
+
+// TestRecommendedActors_Remote keeps a remote account away from everyone but the owner until its own actor has
+// been read, so a refusal it publishes is known before anyone else sees it listed
+func TestRecommendedActors_Remote(t *testing.T) {
+
+	yes, no := true, false
+
+	neverRead := model.RemoteProfile{ActorID: "https://remote.example/users/writer", Name: "From a directory"}
+	require.True(t, remoteRecommendedActor(&neverRead).IsUnverified)
+
+	read := model.RemoteProfile{ActorID: "https://remote.example/users/writer", Name: "Writer", IconURL: "https://remote.example/w.png", FetchedDate: 100, Discoverable: &yes}
+	actor := remoteRecommendedActor(&read)
+	require.False(t, actor.IsUnverified)
+	require.False(t, actor.IsOptedOut)
+	require.Equal(t, "Writer", actor.Name)
+	require.Equal(t, "https://remote.example/w.png", actor.IconURL)
+
+	refused := read
+	refused.CanFeature = &no
+	require.True(t, remoteRecommendedActor(&refused).IsOptedOut)
 }
 
 // TestSortRecommendations orders by rank, then by ID, because the database takes one sort key

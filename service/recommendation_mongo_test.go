@@ -197,17 +197,28 @@ func TestRecommendation_RefusingRemoteAccount(t *testing.T) {
 	_, err := service.Add(session, &owner, actorID, "")
 	require.NoError(t, err)
 
+	// RULE: Until its own actor is read, nobody but the owner sees it
+	visible, err := service.QueryVisible(session, owner.UserID, false)
+	require.NoError(t, err)
+	require.Empty(t, visible, "an account never read is not listed for others")
+
+	ownerView, err := service.QueryVisible(session, owner.UserID, true)
+	require.NoError(t, err)
+	require.Len(t, ownerView, 1)
+	require.True(t, ownerView[0].IsUnverified)
+	require.False(t, ownerView[0].IsHidden())
+
 	// Its profile is read, and refuses
 	_, err = database.Collection("RemoteProfile").InsertOne(ctx, bson.M{
 		"_id": primitive.NewObjectID(), "actorId": actorID, "discoverable": false, "deleteDate": 0,
 	})
 	require.NoError(t, err)
 
-	visible, err := service.QueryVisible(session, owner.UserID, false)
+	visible, err = service.QueryVisible(session, owner.UserID, false)
 	require.NoError(t, err)
 	require.Empty(t, visible)
 
-	ownerView, err := service.QueryVisible(session, owner.UserID, true)
+	ownerView, err = service.QueryVisible(session, owner.UserID, true)
 	require.NoError(t, err)
 	require.Len(t, ownerView, 1)
 	require.True(t, ownerView[0].IsOptedOut)

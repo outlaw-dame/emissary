@@ -22,7 +22,8 @@ import (
 
 // Outbox builds individual messages from a User's Outbox.
 type Outbox struct {
-	_user *model.User
+	_user            *model.User
+	_recommendations *recommendationMemo // This User's Recommends list as the viewer sees it, read once per request (see recommendationItems)
 	CommonWithTemplate
 }
 
@@ -65,6 +66,7 @@ func NewOutbox(factory Factory, session data.Session, request *http.Request, res
 	// Return the Outbox builder
 	return Outbox{
 		_user:              user,
+		_recommendations:   &recommendationMemo{},
 		CommonWithTemplate: common,
 	}, nil
 }
