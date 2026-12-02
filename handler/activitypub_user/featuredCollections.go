@@ -59,7 +59,8 @@ func GetRecommendsCollection(ctx *steranko.Context, factory *service.Factory, se
 }
 
 // GetFeatureAuthorization serves one FEP-7aa9 FeatureAuthorization a User granted, so that any server can verify
-// the User's consent to be featured in a collection.  A revoked stamp is gone (404).
+// the User's consent to be featured in a collection.  A revoked stamp is gone (404), and so is every stamp while
+// the User does not consent.
 func GetFeatureAuthorization(ctx *steranko.Context, factory *service.Factory, session data.Session, user *model.User) error {
 
 	const location = "handler.activitypub_user.GetFeatureAuthorization"
@@ -79,6 +80,13 @@ func GetFeatureAuthorization(ctx *steranko.Context, factory *service.Factory, se
 
 	if err := factory.FeatureAuthorization().LoadLive(session, user.UserID, featureAuthorizationID, &authorization); err != nil {
 		return derp.Wrap(err, location, "Loading FeatureAuthorization", featureAuthorizationID)
+	}
+
+	// RULE: A stamp is served only while the User still consents.  A revocation that raced a FeatureRequest on
+	// another server can leave a live row behind; this check, on the User as loaded for this request, keeps it
+	// from ever verifying.
+	if !factory.FeatureAuthorization().IsServable(user, &authorization) {
+		return derp.NotFound(location, "FeatureAuthorization not found")
 	}
 
 	headers.SetVariant(ctx.Response().Header(), headers.VariantActivityPub)

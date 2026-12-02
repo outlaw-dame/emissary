@@ -36,6 +36,7 @@ func TestFeatureAuthorization_ConcurrentRequestsMakeOneStamp(t *testing.T) {
 
 	var lock sync.Mutex
 	results := make([]string, 0, 8)
+	inserts := 0
 
 	var wait sync.WaitGroup
 	for range 8 {
@@ -47,11 +48,14 @@ func TestFeatureAuthorization_ConcurrentRequestsMakeOneStamp(t *testing.T) {
 			request, err := parseFeatureRequest(&user, activity)
 			require.NoError(t, err)
 
-			authorization, err := service.Grant(session, &user, request.CollectionID, request.RequesterActorID, request.ID)
+			authorization, inserted, err := service.Grant(session, &user, request.CollectionID, request.RequesterActorID, request.ID)
 			require.NoError(t, err)
 
 			lock.Lock()
 			results = append(results, authorization.URL(user.ActivityPubURL()))
+			if inserted {
+				inserts++
+			}
 			lock.Unlock()
 		})
 	}
@@ -65,6 +69,7 @@ func TestFeatureAuthorization_ConcurrentRequestsMakeOneStamp(t *testing.T) {
 	count, err := database.Collection("FeatureAuthorization").CountDocuments(context.Background(), bson.M{"userId": user.UserID, "deleteDate": 0})
 	require.NoError(t, err)
 	require.Equal(t, int64(1), count)
+	require.Equal(t, 1, inserts, "only the writer that created the stamp reports it, so only one notification is sent")
 }
 
 // TestFeatureAuthorization_RevokeOnce revokes a stamp once, sends one Delete to the requester, and lets a later
@@ -82,7 +87,7 @@ func TestFeatureAuthorization_RevokeOnce(t *testing.T) {
 	service := FeatureAuthorization{outboxService: &Outbox{}, host: "https://local.example"}
 
 	const requester = "https://remote.example/users/alice"
-	first, err := service.Grant(session, &user, requester+"/featured/23", requester, requester+"/featured/23/requests/1")
+	first, _, err := service.Grant(session, &user, requester+"/featured/23", requester, requester+"/featured/23/requests/1")
 	require.NoError(t, err)
 
 	require.NoError(t, service.RemoveSelf(session, &user, first.FeatureAuthorizationID))
@@ -101,19 +106,194 @@ func TestFeatureAuthorization_RevokeOnce(t *testing.T) {
 	require.Empty(t, tasks.Drain())
 
 	// A new request for the same collection mints a new stamp
-	second, err := service.Grant(session, &user, requester+"/featured/23", requester, requester+"/featured/23/requests/2")
+	second, _, err := service.Grant(session, &user, requester+"/featured/23", requester, requester+"/featured/23/requests/2")
 	require.NoError(t, err)
 	require.NotEqual(t, first.FeatureAuthorizationID, second.FeatureAuthorizationID)
 
 	// Turning off consent revokes it, with one Delete per stamp
-	_, err = service.Grant(session, &user, requester+"/featured/24", requester, requester+"/featured/24/requests/1")
+	_, _, err = service.Grant(session, &user, requester+"/featured/24", requester, requester+"/featured/24/requests/1")
 	require.NoError(t, err)
 	require.NoError(t, service.RevokeAll(session, &user))
 	require.Len(t, tasks.Drain(), 2)
 
-	live, err := service.QueryLiveByUser(session, user.UserID)
+	live, err := service.QueryLivePage(session, user.UserID, primitive.NilObjectID, 1000)
 	require.NoError(t, err)
 	require.Empty(t, live)
+}
+
+// TestFeatureAuthorization_StampPerRequester keeps one stamp per requester when two actors on one origin ask for
+// the same collection, and sends each stamp's Delete to its own requester.  Keyed by collection alone, the first
+// requester (Mallory, asking for Carol's collection) held the only stamp, and Carol was never told it was revoked.
+func TestFeatureAuthorization_StampPerRequester(t *testing.T) {
+
+	database := newDomainTestDatabase(t)
+	require.NoError(t, indexsync.FeatureAuthorization(context.Background(), database))
+
+	user := newFeatureTestUser(model.AccountTypeStandard)
+	user.IsDiscoverable = true
+
+	tasks := postcommit.NewTasks()
+	session := spoolingSession{Session: newStreamTokenSession(t, database), tasks: tasks}
+	service := FeatureAuthorization{outboxService: &Outbox{}, host: "https://local.example"}
+
+	const mallory = "https://remote.example/users/mallory"
+	const carol = "https://remote.example/users/carol"
+	const collection = carol + "/featured/1"
+
+	fromMallory, inserted, err := service.Grant(session, &user, collection, mallory, mallory+"/requests/1")
+	require.NoError(t, err)
+	require.True(t, inserted)
+
+	fromCarol, inserted, err := service.Grant(session, &user, collection, carol, carol+"/requests/1")
+	require.NoError(t, err)
+	require.True(t, inserted, "Carol's request gets a stamp of its own")
+	require.NotEqual(t, fromMallory.FeatureAuthorizationID, fromCarol.FeatureAuthorizationID)
+	require.Equal(t, carol, fromCarol.RequesterActorID)
+	require.Equal(t, "https://remote.example", fromCarol.RequesterOrigin)
+
+	require.NoError(t, service.RevokeAll(session, &user))
+
+	recipients := make([]any, 0, 2)
+	for _, task := range tasks.Drain() {
+		recipients = append(recipients, task.Arguments["to"].([]string)[0])
+	}
+	require.ElementsMatch(t, []any{mallory, carol}, recipients, "each requester is told about its own stamp")
+}
+
+// TestFeatureAuthorization_RevokePagesThroughEveryStamp revokes every live stamp, however many pages they span,
+// and RevokeLocal revokes only this server's Recommends lists, however many other stamps come first
+func TestFeatureAuthorization_RevokePagesThroughEveryStamp(t *testing.T) {
+
+	database := newDomainTestDatabase(t)
+	require.NoError(t, indexsync.FeatureAuthorization(context.Background(), database))
+	require.NoError(t, indexsync.Recommendation(context.Background(), database))
+
+	user := newFeatureTestUser(model.AccountTypeStandard)
+	user.IsDiscoverable = true
+
+	tasks := postcommit.NewTasks()
+	session := spoolingSession{Session: newStreamTokenSession(t, database), tasks: tasks}
+	service := FeatureAuthorization{outboxService: &Outbox{}, recommendationService: newRecommendationTestService(), host: "https://local.example"}
+
+	const requester = "https://remote.example/users/alice"
+	total := featureAuthorizationPageSize*2 + 37
+
+	for index := range total {
+		_, _, err := service.Grant(session, &user, requester+"/featured/"+primitive.NewObjectID().Hex(), requester, requester+"/requests/"+string(rune('a'+index%26)))
+		require.NoError(t, err)
+	}
+
+	// Local Recommends stamps, older than a full page of remote ones that RevokeLocal must skip past
+	for range featureAuthorizationPageSize + 5 {
+		owner := "https://local.example/@" + primitive.NewObjectID().Hex()
+		_, _, err := service.Grant(session, &user, owner+"/pub/featuredCollections/recommends", owner, "")
+		require.NoError(t, err)
+	}
+
+	for range featureAuthorizationPageSize + 5 {
+		_, _, err := service.Grant(session, &user, requester+"/featured/"+primitive.NewObjectID().Hex(), requester, "")
+		require.NoError(t, err)
+	}
+
+	require.NoError(t, service.RevokeLocal(session, &user))
+	require.Empty(t, tasks.Drain(), "a local list is changed directly, never through the network")
+
+	featuredIn, hasMore, err := service.QueryFeaturedIn(session, user.UserID, FeaturedInMaxItems)
+	require.NoError(t, err)
+	require.Len(t, featuredIn, FeaturedInMaxItems)
+	require.True(t, hasMore)
+
+	remaining, err := database.Collection("FeatureAuthorization").CountDocuments(context.Background(), bson.M{"userId": user.UserID, "deleteDate": 0})
+	require.NoError(t, err)
+	require.Equal(t, int64(total+featureAuthorizationPageSize+5), remaining, "every local stamp is revoked, and only those")
+
+	require.NoError(t, service.RevokeAll(session, &user))
+	require.Len(t, tasks.Drain(), int(remaining), "one Delete per stamp, past the first page")
+
+	live, err := service.QueryLivePage(session, user.UserID, primitive.NilObjectID, 10)
+	require.NoError(t, err)
+	require.Empty(t, live)
+}
+
+// TestFeatureAuthorization_OriginCap rejects a new stamp for an origin that holds FeatureAuthorizationMaxPerOrigin,
+// still answers a repeated request for a stamp it holds, and never notifies for a stamp that already existed
+func TestFeatureAuthorization_OriginCap(t *testing.T) {
+
+	database := newDomainTestDatabase(t)
+	require.NoError(t, indexsync.FeatureAuthorization(context.Background(), database))
+
+	user := newFeatureTestUser(model.AccountTypeStandard)
+	user.IsDiscoverable = true
+
+	tasks := postcommit.NewTasks()
+	session := spoolingSession{Session: newStreamTokenSession(t, database), tasks: tasks}
+
+	// No notification service: a call that notified would panic
+	service := FeatureAuthorization{outboxService: &Outbox{}, host: "https://local.example"}
+
+	const requester = "https://remote.example/users/alice"
+
+	first, _, err := service.Grant(session, &user, requester+"/featured/23", requester, requester+"/featured/23/requests/2")
+	require.NoError(t, err)
+
+	// RULE: A repeated request is answered with the same stamp, and notifies nobody
+	require.NoError(t, service.ReceiveRequest(session, &user, featureRequestActivity(requester, user.ActivityPubURL(), requester+"/featured/23")))
+	sent := tasks.Drain()
+	require.Len(t, sent, 1)
+	require.Equal(t, vocab.ActivityTypeAccept, sent[0].Arguments.GetString("type"))
+	require.Equal(t, first.URL(user.ActivityPubURL()), sent[0].Arguments.GetString("result"))
+
+	for index := 1; index < FeatureAuthorizationMaxPerOrigin; index++ {
+		_, _, err := service.Grant(session, &user, requester+"/featured/"+primitive.NewObjectID().Hex(), "https://remote.example/users/u"+primitive.NewObjectID().Hex(), "")
+		require.NoError(t, err)
+	}
+
+	// RULE: Past the cap, a new collection is Rejected and no stamp is written
+	require.NoError(t, service.ReceiveRequest(session, &user, featureRequestActivity(requester, user.ActivityPubURL(), requester+"/featured/99")))
+	sent = tasks.Drain()
+	require.Len(t, sent, 1)
+	require.Equal(t, vocab.ActivityTypeReject, sent[0].Arguments.GetString("type"))
+
+	count, err := database.Collection("FeatureAuthorization").CountDocuments(context.Background(), bson.M{"userId": user.UserID, "deleteDate": 0})
+	require.NoError(t, err)
+	require.Equal(t, int64(FeatureAuthorizationMaxPerOrigin), count)
+
+	// A stamp the origin already holds is still answered with it
+	require.NoError(t, service.ReceiveRequest(session, &user, featureRequestActivity(requester, user.ActivityPubURL(), requester+"/featured/23")))
+	sent = tasks.Drain()
+	require.Len(t, sent, 1)
+	require.Equal(t, vocab.ActivityTypeAccept, sent[0].Arguments.GetString("type"))
+	require.Equal(t, first.URL(user.ActivityPubURL()), sent[0].Arguments.GetString("result"))
+}
+
+// TestRecommendation_DeleteByUserIDWithdrawsStamps withdraws the stamps local Users gave a deleted publication's
+// list, and leaves their other stamps alone
+func TestRecommendation_DeleteByUserIDWithdrawsStamps(t *testing.T) {
+
+	database := newDomainTestDatabase(t)
+	require.NoError(t, indexsync.FeatureAuthorization(context.Background(), database))
+	require.NoError(t, indexsync.Recommendation(context.Background(), database))
+
+	session := spoolingSession{Session: newStreamTokenSession(t, database), tasks: postcommit.NewTasks()}
+	featureService := &FeatureAuthorization{outboxService: &Outbox{}, host: "https://local.example"}
+	service := newRecommendationTestService()
+	service.featureAuthorizationService = featureService
+
+	owner := newFeatureTestUser(model.AccountTypeWriter)
+	other := newFeatureTestUser(model.AccountTypeWriter)
+	reader := newFeatureTestUser(model.AccountTypeStandard)
+
+	_, _, err := featureService.Grant(session, &reader, owner.ActivityPubRecommendsCollectionURL(), owner.ActivityPubURL(), "")
+	require.NoError(t, err)
+	kept, _, err := featureService.Grant(session, &reader, other.ActivityPubRecommendsCollectionURL(), other.ActivityPubURL(), "")
+	require.NoError(t, err)
+
+	require.NoError(t, service.DeleteByUserID(session, &owner))
+
+	live, err := featureService.QueryLivePage(session, reader.UserID, primitive.NilObjectID, 10)
+	require.NoError(t, err)
+	require.Len(t, live, 1)
+	require.Equal(t, kept.FeatureAuthorizationID, live[0].FeatureAuthorizationID)
 }
 
 // TestRecommendation_FeatureConsent walks a remote row through FEP-7aa9 consent: asked, an Accept signed by

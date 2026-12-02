@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto"
 	"iter"
+	"slices"
 	"time"
 
 	"github.com/EmissarySocial/emissary/model"
@@ -299,6 +300,30 @@ func (service *ActivityStream) Range(ctx context.Context, criteria exp.Expressio
 			}
 		}
 	}
+}
+
+// LoadCachedByURLs returns the cached documents for the provided URLs, keyed by each URL that names them, in one
+// query of the cache and never from the network.  A URL with no cached document is absent from the result.  The
+// documents are returned as cached, without the viewer's rules applied, so use it only to label something the
+// viewer already holds (such as the name of a Collection that featured them).
+func (service *ActivityStream) LoadCachedByURLs(ctx context.Context, urls []string) map[string]streams.Document {
+
+	result := make(map[string]streams.Document, len(urls))
+
+	if len(urls) == 0 {
+		return result
+	}
+
+	for value := range service.Range(ctx, exp.In("urls", urls), option.MaxRows(int64(len(urls)))) {
+		document := value.AsDocument()
+		for _, url := range value.URLs {
+			if _, exists := result[url]; !exists && slices.Contains(urls, url) {
+				result[url] = document
+			}
+		}
+	}
+
+	return result
 }
 
 // QueryByContext returns a slice of streams.Document values that are associated with the specified context name.

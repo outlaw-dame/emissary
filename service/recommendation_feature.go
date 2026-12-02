@@ -31,18 +31,27 @@ const TaskVerifyFeatureAuthorization = "VerifyFeatureAuthorization"
 
 // consentLocal decides, for a local account, what a FeatureRequest from this list would be answered with, and
 // records it on the new row: a local stamp (and AUTHORIZED) when the account consents, REFUSED when it does not.
+// A local account that blocked the owner refuses, as a remote one's inbox would refuse the owner's request.
 // Nothing is sent over the network.
 func (service *Recommendation) consentLocal(session data.Session, owner *model.User, target *model.User, row *model.Recommendation) error {
 
-	if !decideFeatureRequest(target, false) {
+	const location = "service.Recommendation.consentLocal"
+
+	blocked, err := service.featureAuthorizationService.BlocksActor(session, target, owner.ActivityPubURL())
+
+	if err != nil {
+		return derp.Wrap(err, location, "Checking the local account's rules", target.UserID)
+	}
+
+	if !decideFeatureRequest(target, blocked) {
 		row.FeatureState = model.FeatureStateRefused
 		return nil
 	}
 
-	authorization, err := service.featureAuthorizationService.Grant(session, target, owner.ActivityPubRecommendsCollectionURL(), owner.ActivityPubURL(), "")
+	authorization, _, err := service.featureAuthorizationService.Grant(session, target, owner.ActivityPubRecommendsCollectionURL(), owner.ActivityPubURL(), "")
 
 	if err != nil {
-		return derp.Wrap(err, "service.Recommendation.consentLocal", "Granting a local FeatureAuthorization", target.UserID)
+		return derp.Wrap(err, location, "Granting a local FeatureAuthorization", target.UserID)
 	}
 
 	row.FeatureState = model.FeatureStateAuthorized

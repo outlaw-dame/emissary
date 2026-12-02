@@ -2,9 +2,11 @@ package build
 
 import (
 	"github.com/EmissarySocial/emissary/model"
+	"github.com/EmissarySocial/emissary/service"
 	"github.com/benpate/derp"
 	"github.com/benpate/exp"
 	"github.com/benpate/hannibal/streams"
+	"github.com/benpate/hannibal/vocab"
 	"github.com/benpate/rosetta/sliceof"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
@@ -150,7 +152,7 @@ func (w Outbox) RecommendingMe() (sliceof.Object[RecommendingMeView], error) {
 // FeaturedInView is one Collection the User consented to be featured in, as a template draws it
 type FeaturedInView struct {
 	model.FeatureAuthorization
-	Collection streams.Document // The FeaturedCollection, loaded through the viewer's ActivityStream client; empty when it cannot be loaded
+	Collection streams.Document // The FeaturedCollection as this server's cache holds it, or a document holding only its id
 }
 
 // FeatureAuthorizationID returns the stamp's ID, as a string, for the remove-feature-self step's "featureAuthorizationId"
@@ -168,11 +170,14 @@ func (view FeaturedInView) CollectionName() string {
 	return view.CollectionID
 }
 
-// FeaturedIn returns the Collections this User is featured in, newest first: every live FeatureAuthorization the
-// User granted, except those for Recommends lists on this server, which RecommendingMe already lists.  Only the User may see them, so anyone else receives an empty list.
-// Each Collection is loaded through the User's own ActivityStream client, from the cache when it can be; one that
-// cannot be loaded is reported and drawn from an empty document, and never fails the page.  Each row's
+// FeaturedIn returns the Collections this User is featured in, newest first, at most service.FeaturedInMaxItems:
+// the live FeatureAuthorizations the User granted, except those for Recommends lists on this server, which
+// RecommendingMe already lists.  Only the User may see them, so anyone else receives an empty list.  Each row's
 // FeatureAuthorizationID is what remove-feature-self takes.
+//
+// RULE: Nothing is fetched while the page renders.  Every collection id was chosen by whoever sent the request,
+// so each Collection is read from this server's cache alone, in one query, and one that is not cached is drawn
+// by its address.
 func (w Outbox) FeaturedIn() (sliceof.Object[FeaturedInView], error) {
 
 	const location = "build.Outbox.FeaturedIn"
@@ -183,24 +188,30 @@ func (w Outbox) FeaturedIn() (sliceof.Object[FeaturedInView], error) {
 		return result, nil
 	}
 
-	authorizations, err := w._factory.FeatureAuthorization().QueryLiveByUser(w._session, w._user.UserID)
+	authorizations, _, err := w._factory.FeatureAuthorization().QueryFeaturedIn(w._session, w._user.UserID, service.FeaturedInMaxItems)
 
 	if err != nil {
 		return nil, derp.Wrap(err, location, "Querying FeatureAuthorizations", w._user.UserID)
 	}
 
-	featureService := w._factory.FeatureAuthorization()
+	collectionIDs := make([]string, 0, len(authorizations))
+	for _, authorization := range authorizations {
+		collectionIDs = append(collectionIDs, authorization.CollectionID)
+	}
+
+	cached := w._factory.ActivityStream().LoadCachedByURLs(w._session.Context(), collectionIDs)
 
 	for _, authorization := range authorizations {
 
-		// A local Recommends list is already drawn under "Recommending you", where Remove me also revokes its stamp
-		if featureService.IsLocalRecommends(authorization.CollectionID) {
-			continue
+		collection, exists := cached[authorization.CollectionID]
+
+		if !exists {
+			collection = streams.NewDocument(map[string]any{vocab.PropertyID: authorization.CollectionID})
 		}
 
 		result = append(result, FeaturedInView{
 			FeatureAuthorization: authorization,
-			Collection:           w.ActivityStream(authorization.CollectionID),
+			Collection:           collection,
 		})
 	}
 

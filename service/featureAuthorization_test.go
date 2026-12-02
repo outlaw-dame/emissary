@@ -135,7 +135,7 @@ func TestReceiveRequest_RejectsWithoutConsent(t *testing.T) {
 	service := FeatureAuthorization{outboxService: &Outbox{}}
 
 	const requester = "https://remote.example/users/alice"
-	require.NoError(t, service.ReceiveRequest(session, &user, featureRequestActivity(requester, user.ActivityPubURL(), requester+"/featured/23"), false))
+	require.NoError(t, service.ReceiveRequest(session, &user, featureRequestActivity(requester, user.ActivityPubURL(), requester+"/featured/23")))
 
 	tasks := session.tasks.Drain()
 	require.Len(t, tasks, 1)
@@ -148,7 +148,7 @@ func TestReceiveRequest_RejectsWithoutConsent(t *testing.T) {
 	require.Equal(t, []string{requester}, reject["to"])
 
 	// A request bound to another origin is refused before anything is sent
-	err := service.ReceiveRequest(session, &user, featureRequestActivity(requester, user.ActivityPubURL(), "https://other.example/c"), false)
+	err := service.ReceiveRequest(session, &user, featureRequestActivity(requester, user.ActivityPubURL(), "https://other.example/c"))
 	require.True(t, derp.IsForbidden(err))
 	require.Empty(t, session.tasks.Drain())
 }
@@ -179,6 +179,7 @@ func TestOutbox_FeatureActivities(t *testing.T) {
 		require.Equal(t, []string{remote}, task.Arguments["to"], "addressed to one actor")
 		require.Equal(t, local, task.Arguments.GetString("actor"))
 		require.Contains(t, task.Arguments["@context"], model.ContextFeaturedCollections)
+		require.Contains(t, task.Arguments["@context"], vocab.ContextTypeGoToSocial, "interactingObject and interactionTarget are GoToSocial terms")
 	}
 
 	request := tasks[0].Arguments
@@ -208,6 +209,63 @@ func TestOutbox_FeatureActivities(t *testing.T) {
 	again := session.tasks.Drain()[0].Arguments
 	require.NotEqual(t, accept.GetString("id"), again.GetString("id"))
 	require.Equal(t, stamp, again.GetString("result"))
+}
+
+// TestFeatureAuthorization_IsServable serves a stamp only while its User still consents, whatever its row says
+func TestFeatureAuthorization_IsServable(t *testing.T) {
+
+	service := FeatureAuthorization{host: "https://local.example"}
+
+	user := newFeatureTestUser(model.AccountTypeStandard)
+	user.IsDiscoverable = true
+
+	remote := model.FeatureAuthorization{CollectionID: "https://remote.example/users/alice/featured/23"}
+	local := model.FeatureAuthorization{CollectionID: "https://local.example/@" + primitive.NewObjectID().Hex() + "/pub/featuredCollections/recommends"}
+
+	require.True(t, service.IsServable(&user, &remote))
+	require.True(t, service.IsServable(&user, &local))
+
+	// RULE: A User who stopped consenting serves no stamp, even one a revocation missed
+	notDiscoverable := user
+	notDiscoverable.IsDiscoverable = false
+	require.False(t, service.IsServable(&notDiscoverable, &remote))
+	require.False(t, service.IsServable(&notDiscoverable, &local))
+
+	private := user
+	private.IsPublic = false
+	require.False(t, service.IsServable(&private, &remote))
+
+	// RULE: "Let publications recommend me" governs only this server's Recommends lists
+	noRecommend := user
+	noRecommend.NoRecommend = true
+	require.True(t, service.IsServable(&noRecommend, &remote))
+	require.False(t, service.IsServable(&noRecommend, &local))
+}
+
+// TestRecommendation_ConsentLocalRefusesBlockedOwner refuses, without granting a stamp, a local account that
+// blocked the publication whose list asks for it
+func TestRecommendation_ConsentLocalRefusesBlockedOwner(t *testing.T) {
+
+	owner := newFeatureTestUser(model.AccountTypeWriter)
+	target := newFeatureTestUser(model.AccountTypeStandard)
+	target.IsDiscoverable = true
+
+	block := summaryRule(target.UserID, model.RuleTypeActor, model.RuleActionBlock, owner.ActivityPubURL())
+	ruleService, session := newRuleService(&ruleStore{records: []model.RuleSummary{block}})
+
+	service := Recommendation{featureAuthorizationService: &FeatureAuthorization{ruleService: ruleService}}
+
+	row := model.NewRecommendation()
+	require.NoError(t, service.consentLocal(session, &owner, &target, &row))
+	require.Equal(t, model.FeatureStateRefused, row.FeatureState)
+	require.Empty(t, row.FeatureAuthorization)
+
+	// Without the block the same account is granted a stamp (which this store cannot write)
+	unblockedRules, session := newRuleService(&ruleStore{})
+	service.featureAuthorizationService.ruleService = unblockedRules
+	row = model.NewRecommendation()
+	require.Error(t, service.consentLocal(session, &owner, &target, &row), "an unblocked account reaches Grant")
+	require.NotEqual(t, model.FeatureStateRefused, row.FeatureState)
 }
 
 // TestVerifyFeatureAuthorization refuses every authorization FEP-7aa9 says to drop

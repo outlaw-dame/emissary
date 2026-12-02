@@ -122,7 +122,7 @@ func PostInbox(ctx *steranko.Context, factory *service.Factory, session data.Ses
 
 	// FEP-7aa9 consent activities are answered here, before anything is stored or routed, because each names its
 	// object by a URL that storing or routing would fetch (see inbox_feature.go)
-	if handled, err := inbox_FeatureConsent(context, activity, disposition); handled {
+	if handled, err := inbox_FeatureConsent(context, activity); handled {
 
 		if err != nil {
 			return derp.Wrap(err, location, "Handling FEP-7aa9 consent activity", activity.ID())

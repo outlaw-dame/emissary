@@ -494,7 +494,8 @@ func (service *Recommendation) RemoveSelf(session data.Session, user *model.User
 }
 
 // DeleteByUserID removes a deleted User from every list: their own list, every row naming them on anyone
-// else's, and every kept row of either kind
+// else's, and every kept row of either kind.  The stamps other local Users gave their list are withdrawn, and
+// every publication whose list federated them is refreshed, because it may have lost its last federated item.
 func (service *Recommendation) DeleteByUserID(session data.Session, user *model.User) error {
 
 	const location = "service.Recommendation.DeleteByUserID"
@@ -503,10 +504,32 @@ func (service *Recommendation) DeleteByUserID(session data.Session, user *model.
 		return derp.Wrap(err, location, "Deleting the User's Recommends list", user.UserID)
 	}
 
-	if actorID := user.ActivityPubURL(); actorID != "" {
-		if err := service.collection(session).HardDelete(exp.Equal("actorId", actorID)); err != nil {
-			return derp.Wrap(err, location, "Deleting Recommendations of the User", user.UserID)
+	// Their list is gone, so nothing relies on the stamps local Users gave it
+	if service.featureAuthorizationService != nil {
+		if err := service.featureAuthorizationService.WithdrawCollection(session, user.ActivityPubRecommendsCollectionURL()); err != nil {
+			return derp.Wrap(err, location, "Withdrawing the stamps given to the User's Recommends list", user.UserID)
 		}
+	}
+
+	actorID := user.ActivityPubURL()
+
+	if actorID == "" {
+		return nil
+	}
+
+	// Read which lists federate this User before their rows go
+	authorized, err := service.Query(session, exp.Equal("actorId", actorID).AndEqual("featureState", model.FeatureStateAuthorized), option.Fields("userId"))
+
+	if err != nil {
+		return derp.Wrap(err, location, "Querying the lists that federate the User", user.UserID)
+	}
+
+	if err := service.collection(session).HardDelete(exp.Equal("actorId", actorID)); err != nil {
+		return derp.Wrap(err, location, "Deleting Recommendations of the User", user.UserID)
+	}
+
+	for _, row := range authorized {
+		service.refreshOwner(session, row.UserID)
 	}
 
 	return nil

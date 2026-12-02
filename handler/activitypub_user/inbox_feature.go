@@ -21,9 +21,10 @@ import (
 // protocol needs (the authorization an Accept names) runs in a post-commit task.  They are protocol messages, so
 // none is kept in the inbox.
 //
-// Each has already passed the receive funnel: the signature is verified, the sender's rules are applied, and the
-// activity's id is on the signing actor's origin.  The services bind everything else to that signing actor.
-func inbox_FeatureConsent(context Context, activity streams.Document, disposition model.RuleDisposition) (bool, error) {
+// Each has already passed the receive funnel: the signature is verified, the sender's rules are applied (a sender
+// the User blocked was refused there, so none of these sees one), and the activity's id is on the signing actor's
+// origin.  The services bind everything else to that signing actor.
+func inbox_FeatureConsent(context Context, activity streams.Document) (bool, error) {
 
 	const location = "handler.activitypub_user.inbox_FeatureConsent"
 
@@ -31,7 +32,7 @@ func inbox_FeatureConsent(context Context, activity streams.Document, dispositio
 
 	case model.ActivityTypeFeatureRequest:
 
-		if err := context.factory.FeatureAuthorization().ReceiveRequest(context.session, context.user, activity, disposition.IsBlocked()); err != nil {
+		if err := context.factory.FeatureAuthorization().ReceiveRequest(context.session, context.user, activity); err != nil {
 			return true, derp.Wrap(err, location, "Answering FeatureRequest")
 		}
 

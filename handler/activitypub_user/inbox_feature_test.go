@@ -27,7 +27,7 @@ func TestInboxFeatureConsent_PassesOtherActivitiesThrough(t *testing.T) {
 			"object": user.ActivityPubURL() + "/pub/following/65a000000000000000000001",
 		})
 
-		handled, err := inbox_FeatureConsent(context, activity, model.RuleDisposition{})
+		handled, err := inbox_FeatureConsent(context, activity)
 		require.NoError(t, err)
 		require.False(t, handled, activityType)
 
@@ -38,13 +38,13 @@ func TestInboxFeatureConsent_PassesOtherActivitiesThrough(t *testing.T) {
 			"object": "https://local.example/@someoneelse/pub/featuredCollections/recommends/requests/1",
 		})
 
-		handled, err = inbox_FeatureConsent(context, activity, model.RuleDisposition{})
+		handled, err = inbox_FeatureConsent(context, activity)
 		require.NoError(t, err)
 		require.False(t, handled, activityType)
 	}
 
 	// Anything else passes through
-	handled, err := inbox_FeatureConsent(context, streams.NewDocument(mapof.Any{"type": "Like", "actor": "https://remote.example/users/bob", "object": "https://local.example/x"}), model.RuleDisposition{})
+	handled, err := inbox_FeatureConsent(context, streams.NewDocument(mapof.Any{"type": "Like", "actor": "https://remote.example/users/bob", "object": "https://local.example/x"}))
 	require.NoError(t, err)
 	require.False(t, handled)
 }
