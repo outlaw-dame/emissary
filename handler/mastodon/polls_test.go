@@ -117,12 +117,36 @@ func TestNullHiddenPollCounts(t *testing.T) {
 	require.Contains(t, string(encoded), `"votes_count":4`)
 	require.NotContains(t, string(encoded), `-1`)
 
-	// echo's serializer, indented and not
+	// echo's serializer on an API route, indented and not
 	for _, indent := range []string{"", "  "} {
 		recorder := httptest.NewRecorder()
-		ctx := echo.New().NewContext(httptest.NewRequest(http.MethodGet, "/", nil), recorder)
+		ctx := echo.New().NewContext(httptest.NewRequest(http.MethodGet, "/api/v1/polls/1", nil), recorder)
+		ctx.SetPath("/api/v1/polls/:id")
 		require.NoError(t, JSONSerializer{}.Serialize(ctx, poll, indent))
 		require.NotContains(t, recorder.Body.String(), "-1")
 		require.Contains(t, recorder.Body.String(), "null")
 	}
+
+	// Any other route is encoded as echo encodes it, untouched
+	recorder := httptest.NewRecorder()
+	ctx := echo.New().NewContext(httptest.NewRequest(http.MethodGet, "/@me/whatever", nil), recorder)
+	ctx.SetPath("/@me/:action")
+	require.NoError(t, JSONSerializer{}.Serialize(ctx, poll, ""))
+	require.Contains(t, recorder.Body.String(), `"votes_count":-1`)
+}
+
+// TestNullHiddenPollCounts_OnlyTheSentinel never rewrites a number that merely starts with -1
+func TestNullHiddenPollCounts_OnlyTheSentinel(t *testing.T) {
+
+	for _, body := range []string{
+		`{"votes_count":-1.5}`,
+		`{"votes_count":-12}`,
+		`{"votes_count":-1e3}`,
+		`{"other":-1}`,
+	} {
+		require.Equal(t, body, string(NullHiddenPollCounts([]byte(body))), body)
+	}
+
+	require.Equal(t, `[{"votes_count":null},{"votes_count": null}]`, string(NullHiddenPollCounts([]byte(`[{"votes_count":-1},{"votes_count": -1}]`))))
+	require.Equal(t, `{"votes_count":null,"title":"a"}`, string(NullHiddenPollCounts([]byte(`{"votes_count":-1,"title":"a"}`))))
 }

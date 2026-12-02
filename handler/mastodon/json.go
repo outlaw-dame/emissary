@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"regexp"
+	"strings"
 
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/labstack/echo/v4"
@@ -16,8 +17,10 @@ import (
 // rewrites it to null on the way out: echo's serializer (every REST answer, statuses and polls alike)
 // and the streaming API's encoder.  A negative count never reaches a client.
 
-// hiddenPollCount matches a hidden option count however the encoder spaced it
-var hiddenPollCount = regexp.MustCompile(`"votes_count":(\s*)` + regexp.QuoteMeta(jsonInt(model.PollHiddenCount)) + `\b`)
+// hiddenPollCount matches a hidden option count however the encoder spaced it.  The sentinel must be
+// followed by the end of its value (a comma, a closing brace or bracket, or white space), so a number
+// that only starts with it, such as -1.5 or -12, is never touched.
+var hiddenPollCount = regexp.MustCompile(`"votes_count":(\s*)` + regexp.QuoteMeta(jsonInt(model.PollHiddenCount)) + `([,}\]\s])`)
 
 func jsonInt(value int) string {
 	result, _ := json.Marshal(value)
@@ -32,7 +35,7 @@ func NullHiddenPollCounts(body []byte) []byte {
 		return body
 	}
 
-	return hiddenPollCount.ReplaceAll(body, []byte(`"votes_count":${1}null`))
+	return hiddenPollCount.ReplaceAll(body, []byte(`"votes_count":${1}null${2}`))
 }
 
 // marshalJSON encodes a value for the Mastodon API, with hidden poll counts as null
@@ -47,14 +50,19 @@ func marshalJSON(value any) ([]byte, error) {
 	return NullHiddenPollCounts(result), nil
 }
 
-// JSONSerializer is echo's JSON serializer, with hidden poll counts written as null.  server.go
-// installs it for the whole server; it changes nothing in a body that holds no hidden count.
+// JSONSerializer is echo's JSON serializer, with hidden poll counts written as null on the Mastodon
+// API's routes (/api/...).  server.go installs it for the whole server, so every other route is
+// encoded exactly as echo's default does, streamed and untouched.
 type JSONSerializer struct {
 	echo.DefaultJSONSerializer
 }
 
-// Serialize encodes the value as echo does, then nulls any hidden poll count
+// Serialize encodes the value as echo does, then, on an /api/ route, nulls any hidden poll count
 func (serializer JSONSerializer) Serialize(ctx echo.Context, value any, indent string) error {
+
+	if !isMastodonAPIPath(ctx) {
+		return serializer.DefaultJSONSerializer.Serialize(ctx, value, indent)
+	}
 
 	var buffer bytes.Buffer
 	encoder := json.NewEncoder(&buffer)
@@ -69,4 +77,15 @@ func (serializer JSONSerializer) Serialize(ctx echo.Context, value any, indent s
 
 	_, err := ctx.Response().Write(NullHiddenPollCounts(buffer.Bytes()))
 	return err
+}
+
+// isMastodonAPIPath returns TRUE for a request to the Mastodon API, by its route or, for a request
+// that matched no route, its URL
+func isMastodonAPIPath(ctx echo.Context) bool {
+
+	if path := ctx.Path(); path != "" {
+		return strings.HasPrefix(path, "/api/")
+	}
+
+	return strings.HasPrefix(ctx.Request().URL.Path, "/api/")
 }
