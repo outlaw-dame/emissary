@@ -700,6 +700,12 @@ func PutStatus(serverFactory *server.Factory) func(model.Authorization, txn.PutS
 
 		defer cancel()
 
+		// A direct or group message is one of the User's Objects, and its status ID is its encoded URL.
+		// It is edited in place and its Update goes to its own participants only (see putDirectStatus).
+		if objectURL, ok := model.DecodeRemoteStatusID(t.ID); ok {
+			return putDirectStatus(factory, session, auth, objectURL, t, poll)
+		}
+
 		streamService := factory.Stream()
 		stream := model.NewStream()
 
@@ -835,6 +841,11 @@ func GetStatus_Source(serverFactory *server.Factory) func(model.Authorization, t
 		}
 
 		defer cancel()
+
+		// A direct message's source is shown to its author alone, who is the only one who may edit it
+		if objectURL, ok := model.DecodeRemoteStatusID(t.ID); ok {
+			return directStatusSource(factory, session, auth, t.ID, objectURL)
+		}
 
 		stream := model.NewStream()
 

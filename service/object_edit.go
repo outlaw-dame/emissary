@@ -1,0 +1,160 @@
+package service
+
+import (
+	"time"
+
+	"github.com/EmissarySocial/emissary/model"
+	"github.com/benpate/data"
+	"github.com/benpate/derp"
+	"github.com/benpate/hannibal/streams"
+	"github.com/benpate/hannibal/vocab"
+	"github.com/benpate/rosetta/mapof"
+	"go.mongodb.org/mongo-driver/bson/primitive"
+)
+
+// A direct or group message is one of its author's Objects, addressed only to the conversation's
+// participants.  Editing one changes its stored note with one conditional update and sends an Update
+// of it through the author's outbox, with the note's own `to` and `cc`, so the edit reaches the same
+// people the message did, and no one else.  This is how Mastodon federates an edit of a
+// direct-visibility status: the audience never changes on edit.
+
+// propertySensitive is Mastodon's ActivityPub extension that marks a note as behind a content warning
+const propertySensitive = "sensitive"
+
+// ObjectEdit names the properties an edit writes into a stored Object's value, and those it removes
+type ObjectEdit struct {
+	Set   mapof.Any
+	Unset []string
+}
+
+// NewDirectNoteEdit describes an edit of a direct message's text and content warning, dated `now`.
+// It never names the note's addressing, tags, or poll, so those stay exactly as they were sent.
+func NewDirectNoteEdit(contentHTML string, spoilerText string, now time.Time) ObjectEdit {
+
+	result := ObjectEdit{
+		Set: mapof.Any{
+			vocab.PropertyContent: contentHTML,
+			vocab.PropertyUpdated: now.UTC().Format(time.RFC3339),
+		},
+	}
+
+	// Mastodon shows "summary" as the content warning, and reads its own "sensitive" extension
+	if spoilerText == "" {
+		result.Unset = []string{vocab.PropertySummary, propertySensitive}
+	} else {
+		result.Set[vocab.PropertySummary] = spoilerText
+		result.Set[propertySensitive] = true
+	}
+
+	return result
+}
+
+// Apply writes the edit into a value in memory, exactly as ObjectEditValue writes it into the database
+func (edit ObjectEdit) Apply(value mapof.Any) {
+
+	for key, item := range edit.Set {
+		value[key] = item
+	}
+
+	for _, key := range edit.Unset {
+		delete(value, key)
+	}
+}
+
+// DirectUpdate builds the Update of a direct message's stored note (or Question), addressed exactly as
+// the message is: its own `to` and `cc`, and never Public or a followers collection
+func DirectUpdate(value mapof.Any) streams.Document {
+
+	activity := mapof.Any{
+		vocab.AtContext:      vocab.ContextTypeActivityStreams,
+		vocab.PropertyType:   vocab.ActivityTypeUpdate,
+		vocab.PropertyActor:  value.GetString(vocab.PropertyAttributedTo),
+		vocab.PropertyObject: value,
+	}
+
+	for _, property := range []string{vocab.PropertyTo, vocab.PropertyCC} {
+		if recipients, ok := value[property]; ok {
+			activity[property] = recipients
+		}
+	}
+
+	return streams.NewDocument(activity)
+}
+
+// LoadOwnedByURL loads one of a User's own Objects by its URL.  An URL that names another User's
+// Object, another server's, or nothing at all is not found, so no caller can reach a message by
+// naming someone else's.
+func (service *Object) LoadOwnedByURL(session data.Session, userID primitive.ObjectID, objectURL string, result *model.Object) error {
+
+	const location = "service.Object.LoadOwnedByURL"
+
+	ownerID, objectID, err := service.locatorService.ParseObject(objectURL)
+
+	if err != nil {
+		return derp.NotFound(location, "Not an Object on this server", objectURL)
+	}
+
+	// RULE: Only the Object's own author reaches it here
+	if userID.IsZero() || (ownerID != userID) {
+		return derp.NotFound(location, "Object not found", objectURL)
+	}
+
+	return service.LoadByID(session, userID, objectID, result)
+}
+
+// EditAddressed writes an edit into one of a User's direct messages with one conditional update, then
+// puts an Update of it into the User's outbox, addressed to the message's own recipients.  The Object
+// in memory is changed to match.  It returns the Update's URL.
+func (service *Object) EditAddressed(session data.Session, object *model.Object, edit ObjectEdit) (string, error) {
+
+	const location = "service.Object.EditAddressed"
+
+	document := streams.NewDocument(object.Value)
+
+	// RULE: Only an addressed note or poll is edited here.  Public posts are Streams.
+	if document.IsPublic() {
+		return "", derp.NotImplemented(location, "Public notes are not supported at this time.")
+	}
+
+	switch document.Type() {
+	case vocab.ObjectTypeNote, vocab.ActivityTypeQuestion:
+	default:
+		return "", derp.BadRequest(location, "Only direct messages can be edited", document.Type())
+	}
+
+	// RULE: One conditional update, matched on the author, writes only the edited properties, so a
+	// poll's counts or `closed` written meanwhile on another server survive the edit
+	matched, err := service.editValue(session.Context(), service.collection(session), object.UserID, object.ObjectID, edit.Set, edit.Unset, time.Now().UnixMilli())
+
+	if err != nil {
+		return "", derp.Wrap(err, location, "Editing object", object.ObjectID)
+	}
+
+	if !matched {
+		return "", derp.NotFound(location, "Object not found", object.ObjectID)
+	}
+
+	edit.Apply(object.Value)
+
+	// Deliver the Update to the message's participants alone (post-commit, through the outbox)
+	activityURL, err := service.outbox2Service.PutUserActivity(session, object.UserID, DirectUpdate(object.Value))
+
+	if err != nil {
+		return "", derp.Wrap(err, location, "Putting Update into outbox", object.ObjectID)
+	}
+
+	// Emissary reads its own messages back through the document cache, so drop the copy that holds
+	// the text as it was.  Reported, not returned: the edit is saved and already on its way.
+	if service.activityStreamService != nil {
+		if err := service.activityStreamService.Delete(document.ID()); err != nil {
+			derp.Report(derp.Wrap(err, location, "Removing edited message from cache", object.ObjectID))
+		}
+	}
+
+	// The sender's other apps redraw the conversation
+	if document.Type() == vocab.ObjectTypeNote {
+		service.publishDirectMessageSent(session, object)
+	}
+
+	return activityURL, nil
+}

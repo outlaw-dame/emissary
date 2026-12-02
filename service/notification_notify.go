@@ -76,6 +76,13 @@ func (service *Notification) notifyFromCreateOrUpdate(session data.Session, user
 	// one of this user's posts is still a DM -- it lives in the Conversations app, and that is
 	// where its Notification must point.
 	if isDirectMessage(activity, user) {
+
+		// RULE: An edited direct message is not a new one.  Its sender sends an Update to the same
+		// participants, and Mastodon notifies none of them, so neither does this.
+		if activity.Type() == vocab.ActivityTypeUpdate {
+			return nil
+		}
+
 		return service.NotifyDirectMessage(session, user, activity, object)
 	}
 

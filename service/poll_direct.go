@@ -157,21 +157,7 @@ func DirectQuestionWithTally(value mapof.Any, poll model.StreamPoll, tally model
 // DirectQuestionUpdate builds the Update of a direct message's Question, addressed exactly as the
 // message is: its own `to` and `cc`, and never Public
 func DirectQuestionUpdate(value mapof.Any) streams.Document {
-
-	activity := mapof.Any{
-		vocab.AtContext:      vocab.ContextTypeActivityStreams,
-		vocab.PropertyType:   vocab.ActivityTypeUpdate,
-		vocab.PropertyActor:  value.GetString(vocab.PropertyAttributedTo),
-		vocab.PropertyObject: value,
-	}
-
-	for _, property := range []string{vocab.PropertyTo, vocab.PropertyCC} {
-		if recipients, ok := value[property]; ok {
-			activity[property] = recipients
-		}
-	}
-
-	return streams.NewDocument(activity)
+	return DirectUpdate(value)
 }
 
 // CloseDirect closes a direct message's poll that has ended: it marks it closed, sends the final

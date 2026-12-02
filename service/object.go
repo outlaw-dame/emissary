@@ -1,9 +1,11 @@
 package service
 
 import (
+	"context"
 	"iter"
 
 	"github.com/EmissarySocial/emissary/model"
+	"github.com/EmissarySocial/emissary/queries"
 	"github.com/EmissarySocial/emissary/realtime"
 	"github.com/EmissarySocial/emissary/tools/postcommit"
 	"github.com/benpate/data"
@@ -24,11 +26,16 @@ type Object struct {
 	locatorService *Locator
 	outbox2Service *Outbox2
 	queue          *queue.Queue
+
+	activityStreamService *ActivityStream                                                                                                          // Drops an edited message's cached copy
+	editValue             func(context.Context, data.Collection, primitive.ObjectID, primitive.ObjectID, mapof.Any, []string, int64) (bool, error) // Writes an edit with one conditional update
 }
 
 // NewObject returns a fully populated Object service
 func NewObject() Object {
-	return Object{}
+	return Object{
+		editValue: queries.ObjectEditValue,
+	}
 }
 
 /******************************************
@@ -41,6 +48,7 @@ func (service *Object) Refresh(factory *Factory) {
 	service.locatorService = factory.Locator()
 	service.outbox2Service = factory.Outbox2()
 	service.queue = factory.Queue()
+	service.activityStreamService = factory.ActivityStream()
 }
 
 // Close stops any background processes controlled by this service
