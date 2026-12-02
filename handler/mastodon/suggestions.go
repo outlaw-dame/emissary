@@ -354,6 +354,15 @@ const suggestionsDescribeRounds = 3
 // with no bots costs no request beyond its own accounts.
 func describeSuggestions(pending []model.SuggestionCandidate, limit int, describe func([]model.SuggestionCandidate) (map[string]object.Account, map[primitive.ObjectID]object.Account)) []suggestionEntity {
 
+	// RULE: limit comes from the request; keep it within Mastodon's bounds before sizing anything with it
+	if limit > suggestionsMax {
+		limit = suggestionsMax
+	}
+
+	if limit < 0 {
+		limit = 0
+	}
+
 	result := make([]suggestionEntity, 0, limit)
 
 	for round := 0; (round < suggestionsDescribeRounds) && (len(result) < limit) && (len(pending) > 0); round++ {

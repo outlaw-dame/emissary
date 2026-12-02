@@ -25,7 +25,8 @@ func UpsertSuggestionDismissal(ctx context.Context, collection data.Collection, 
 		return false, derp.Internal(location, "Collection is not a MongoDB collection")
 	}
 
-	filter := bson.M{"userId": userID, "actorId": actorID}
+	// RULE: actorID comes from the request. It is a string, and $eq keeps it a value to compare, never an operator
+	filter := bson.M{"userId": userID, "actorId": bson.M{"$eq": actorID}}
 
 	update := bson.M{"$setOnInsert": bson.M{
 		"_id":        primitive.NewObjectID(),
