@@ -222,9 +222,9 @@ func Mastodon(serverFactory *server.Factory) toot.API[model.Authorization] {
 		GetStatus_Source:       mastodon.GetStatus_Source(serverFactory),
 
 		// https://docs.joinmastodon.org/methods/suggestions/
-		// GetSuggestions is left nil on purpose, so toot-echo registers no GET /api/v2/suggestions: toot's
-		// Suggestion has no `sources`, so MastodonSuggestionsV2 serves that route instead (see server.go).
-		DeleteSuggestion: mastodon.DeleteSuggestion(serverFactory),
+		// GetSuggestions and DeleteSuggestion are left nil on purpose, so toot-echo registers neither: toot's
+		// Suggestion has no `sources`, and toot's scope for a dismissal is `read` where Mastodon requires
+		// `write` or `write:accounts`.  MastodonSuggestionsV2 and MastodonDeleteSuggestion serve them (server.go).
 
 		// https://docs.joinmastodon.org/methods/tags/
 		GetTag:           mastodon.GetTag(serverFactory),
@@ -253,6 +253,11 @@ func MastodonStreaming(serverFactory *server.Factory) echo.HandlerFunc {
 // Emissary's extension (not in toot, whose Suggestion has only `source`)
 func MastodonSuggestionsV2(serverFactory *server.Factory) echo.HandlerFunc {
 	return mastodon.GetSuggestionsV2(serverFactory)
+}
+
+// MastodonDeleteSuggestion returns the follow-suggestion dismissal handler, which requires a write scope (not in toot)
+func MastodonDeleteSuggestion(serverFactory *server.Factory) echo.HandlerFunc {
+	return mastodon.DeleteSuggestion(serverFactory)
 }
 
 // MastodonSuggestionsV1 returns the deprecated v1 follow-suggestions handler, a plain list of Accounts (not in toot)

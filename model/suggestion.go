@@ -105,6 +105,22 @@ func (candidate SuggestionCandidate) HasSource(source string) bool {
 	return slices.Contains(candidate.Sources, source)
 }
 
+// WireSources returns the reasons sent in Mastodon's `sources`, which is never empty for a candidate that has
+// any reason.  A publication's Recommends list is a person's hand-picked list, which is the nearest of
+// Mastodon's five values to `featured`, so a candidate on one is sent `featured` even when the site's own
+// staff did not pick it.  Mastodon never sends an empty `sources`, and some clients show nothing for one.
+// Sorting still reads Sources, so only a staff pick sorts as one.
+func (candidate SuggestionCandidate) WireSources() []string {
+
+	sources := slices.Clone(candidate.Sources)
+
+	if len(candidate.RecommendedBy) > 0 {
+		sources = append(sources, SuggestionSourceFeatured)
+	}
+
+	return SuggestionSources(sources)
+}
+
 // AddSource adds a standard reason, once.  Anything that is not one of Mastodon's five values is ignored.
 func (candidate *SuggestionCandidate) AddSource(source string) {
 

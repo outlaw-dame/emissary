@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/benpate/derp"
 	"github.com/benpate/toot/object"
+	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
@@ -37,10 +39,129 @@ func TestAuthorizeSuggestions_RefusesWithoutBearer(t *testing.T) {
 			request.Header.Set("Authorization", header)
 		}
 
-		_, err := authorizeSuggestions(nil, request)
+		_, err := authorizeSuggestions(nil, request, hasSuggestionsScope)
 		require.Error(t, err, header)
 		require.Equal(t, http.StatusUnauthorized, derp.ErrorCode(err), header)
 	}
+}
+
+// TestHasDismissScope accepts only the write scopes Mastodon's dismissal accepts: a read-only token may not
+// change what is suggested
+func TestHasDismissScope(t *testing.T) {
+
+	require.True(t, hasDismissScope([]string{"write"}))
+	require.True(t, hasDismissScope([]string{"read", "write:accounts"}))
+
+	require.False(t, hasDismissScope(nil))
+	require.False(t, hasDismissScope([]string{"read"}))
+	require.False(t, hasDismissScope([]string{"read:accounts", "write:statuses", "follow"}))
+}
+
+// TestCheckSuggestionsAuthorization refuses a token without the scope with 403, and one with no User with 422
+func TestCheckSuggestionsAuthorization(t *testing.T) {
+
+	userID := primitive.NewObjectID()
+
+	_, err := checkSuggestionsAuthorization(model.Authorization{UserID: userID, Scope: "read"}, hasDismissScope)
+	require.Equal(t, http.StatusForbidden, derp.ErrorCode(err), "a read-only token cannot dismiss")
+
+	_, err = checkSuggestionsAuthorization(model.Authorization{Scope: "write"}, hasDismissScope)
+	require.Equal(t, http.StatusUnprocessableEntity, derp.ErrorCode(err), "an application token has no User")
+
+	auth, err := checkSuggestionsAuthorization(model.Authorization{UserID: userID, Scope: "read write:accounts"}, hasDismissScope)
+	require.NoError(t, err)
+	require.Equal(t, userID, auth.UserID)
+
+	_, err = checkSuggestionsAuthorization(model.Authorization{UserID: userID, Scope: "write"}, hasSuggestionsScope)
+	require.Equal(t, http.StatusForbidden, derp.ErrorCode(err), "a write-only token cannot list")
+}
+
+// TestAnswerSuggestionsRefusal answers 401, 403, and 422 directly in Mastodon's JSON shape, and returns anything
+// else, so only a real failure reaches the error log
+func TestAnswerSuggestionsRefusal(t *testing.T) {
+
+	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusUnprocessableEntity} {
+
+		recorder := httptest.NewRecorder()
+		ctx := echo.New().NewContext(httptest.NewRequest(http.MethodGet, "/api/v2/suggestions", nil), recorder)
+
+		err := answerSuggestionsRefusal(ctx, derp.Forbidden("test", "Refused", derp.WithCode(code)), "test")
+		require.NoError(t, err, code)
+		require.Equal(t, code, recorder.Code)
+		require.JSONEq(t, `{"error":"Refused"}`, recorder.Body.String())
+	}
+
+	recorder := httptest.NewRecorder()
+	ctx := echo.New().NewContext(httptest.NewRequest(http.MethodGet, "/api/v2/suggestions", nil), recorder)
+
+	err := answerSuggestionsRefusal(ctx, derp.Internal("test", "Database is down"), "test")
+	require.Error(t, err)
+	require.Equal(t, http.StatusInternalServerError, derp.ErrorCode(err))
+	require.False(t, ctx.Response().Committed, "a server failure is left to the error handler")
+}
+
+// TestIsDismissableURL records only absolute web addresses of reasonable length
+func TestIsDismissableURL(t *testing.T) {
+
+	require.True(t, isDismissableURL("https://remote.example/users/a"))
+	require.True(t, isDismissableURL("http://remote.example/users/a"))
+
+	require.False(t, isDismissableURL(""))
+	require.False(t, isDismissableURL("mailto:a@remote.example"))
+	require.False(t, isDismissableURL("javascript:alert(1)"))
+	require.False(t, isDismissableURL("urn:uuid:1234"))
+	require.False(t, isDismissableURL("https:///path-only"))
+	require.False(t, isDismissableURL("https://user:pass@remote.example/users/a"))
+	require.False(t, isDismissableURL("https://remote.example/"+strings.Repeat("a", suggestionsMaxURL)))
+}
+
+// TestSuggestionsOffset reads Mastodon's offset, refusing negatives and anything past the end
+func TestSuggestionsOffset(t *testing.T) {
+
+	for value, expected := range map[string]int{"": 0, "x": 0, "-5": 0, "0": 0, "40": 40, "1000": 1000} {
+		offset, ok := suggestionsOffset(value)
+		require.True(t, ok, value)
+		require.Equal(t, expected, offset, value)
+	}
+
+	_, ok := suggestionsOffset("1001")
+	require.False(t, ok, "past the furthest page, the list is empty")
+}
+
+// TestDescribeSuggestions describes only the page at first, and tops it up when bots are dropped
+func TestDescribeSuggestions(t *testing.T) {
+
+	candidates := make([]model.SuggestionCandidate, 0)
+	for _, id := range []string{"a", "bot1", "b", "bot2", "c", "d", "e"} {
+		candidates = append(candidates, model.SuggestionCandidate{ActorID: id, Sources: []string{model.SuggestionSourceMostFollowed}})
+	}
+
+	described := make([]int, 0)
+
+	describe := func(batch []model.SuggestionCandidate) (map[string]object.Account, map[primitive.ObjectID]object.Account) {
+		described = append(described, len(batch))
+		accounts := make(map[string]object.Account)
+		for _, candidate := range batch {
+			accounts[candidate.ActorID] = object.Account{ID: candidate.ActorID, Bot: strings.HasPrefix(candidate.ActorID, "bot")}
+		}
+		return accounts, nil
+	}
+
+	result := describeSuggestions(candidates, 3, describe)
+	require.Len(t, result, 3)
+	require.Equal(t, "a", result[0].Account.ID)
+	require.Equal(t, "b", result[1].Account.ID)
+	require.Equal(t, "c", result[2].Account.ID)
+	require.Equal(t, []int{3, 1, 1}, described, "the first round describes the page alone, later rounds only what was dropped")
+
+	// No bots: one round, exactly the page
+	described = described[:0]
+	result = describeSuggestions(candidates[4:], 2, describe)
+	require.Len(t, result, 2)
+	require.Equal(t, []int{2}, described)
+
+	// Nothing left to describe
+	require.Empty(t, describeSuggestions(nil, 5, describe))
 }
 
 // TestSuggestionsLimit keeps the limit within Mastodon's bounds
@@ -85,9 +206,9 @@ func TestBuildSuggestions_Shape(t *testing.T) {
 	require.Equal(t, []string{"featured", "friends_of_friends"}, result[0].Sources)
 	require.Nil(t, result[0].Emissary)
 
-	// A publication's pick: no standard source, so `sources` is empty and `source` falls back to global
-	require.Equal(t, "global", result[1].Source)
-	require.Equal(t, []string{}, result[1].Sources)
+	// A publication's pick: a person's hand-picked list, sent as featured (never an empty `sources`), so staff
+	require.Equal(t, "staff", result[1].Source)
+	require.Equal(t, []string{"featured"}, result[1].Sources)
 	require.NotNil(t, result[1].Emissary)
 	require.Equal(t, "Recommended by The Slow Hour and fieldnotes", result[1].Emissary.Reason)
 	require.Len(t, result[1].Emissary.RecommendedBy, 2)
@@ -101,7 +222,7 @@ func TestBuildSuggestions_Shape(t *testing.T) {
 	decoded := map[string]any{}
 	require.NoError(t, json.Unmarshal(encoded, &decoded))
 	require.ElementsMatch(t, []string{"source", "sources", "account", "emissary"}, keys(decoded))
-	require.Equal(t, []any{}, decoded["sources"], "sources is an empty array, never null")
+	require.Equal(t, []any{"featured"}, decoded["sources"], "sources is never empty")
 
 	extension := decoded["emissary"].(map[string]any)
 	require.ElementsMatch(t, []string{"recommended_by", "reason"}, keys(extension))
@@ -202,8 +323,12 @@ func TestEndorsementPage(t *testing.T) {
 	require.Empty(t, page)
 	require.Equal(t, "", next)
 
-	page, _ = endorsementPage(items, "unknown", 10)
-	require.Equal(t, items, page, "an unknown cursor starts from the top")
+	page, next = endorsementPage(items, "unknown", 10)
+	require.Empty(t, page, "an unknown cursor ends the list, never restarts it")
+	require.Equal(t, "", next)
+
+	page, _ = endorsementPage(items, primitive.NewObjectID().Hex(), 10)
+	require.Empty(t, page, "a cursor for a row removed since the last page ends the list")
 
 	require.Equal(t, 40, endorsementsLimit(0))
 	require.Equal(t, 80, endorsementsLimit(1000))

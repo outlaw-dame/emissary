@@ -135,13 +135,18 @@ func endorsedAccounts(factory *service.Factory, session data.Session, auth model
 	return result, toot.PageInfo{MaxID: next}, nil
 }
 
-// endorsementPage returns the rows after the one named by maxID (from the start when it is empty or unknown),
-// at most `limit` of them, and the cursor of the next page, or "" when no rows remain
+// endorsementPage returns the rows after the one named by maxID (from the start when it is empty), at most
+// `limit` of them, and the cursor of the next page, or "" when no rows remain.  A maxID that names no row (one
+// removed since the previous page, or a crafted value) returns an empty page, never the first page again, so
+// a client that pages until the list ends cannot loop.
 func endorsementPage(items []model.RecommendationItem, maxID string, limit int) ([]model.RecommendationItem, string) {
 
 	start := 0
 
 	if maxID != "" {
+
+		start = len(items)
+
 		for index, item := range items {
 			if item.RecommendationID.Hex() == maxID {
 				start = index + 1

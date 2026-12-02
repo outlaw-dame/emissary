@@ -2,6 +2,7 @@ package mastodon
 
 import (
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -12,7 +13,6 @@ import (
 	"github.com/benpate/data"
 	"github.com/benpate/derp"
 	"github.com/benpate/toot/object"
-	"github.com/benpate/toot/txn"
 	"github.com/labstack/echo/v4"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
@@ -22,9 +22,13 @@ const (
 	suggestionsDefault = 40
 	suggestionsMax     = 80
 
-	// suggestionsSlack is how many extra candidates are described, so that an account found to be a bot when its
-	// actor is loaded can be dropped without leaving the list short
+	// suggestionsSlack is how many extra candidates are computed, so that an account found to be a bot when its
+	// actor is loaded can be replaced without leaving the list short
 	suggestionsSlack = 10
+
+	// suggestionsMaxOffset is the furthest a client may page.  The service reads at most a few hundred
+	// candidates of each kind, so nothing lies past it.
+	suggestionsMaxOffset = 1000
 )
 
 // suggestionEntity is Mastodon's Suggestion entity, with Emissary's extension.  toot's object.Suggestion has
@@ -54,7 +58,15 @@ func GetSuggestionsV2(serverFactory *server.Factory) echo.HandlerFunc {
 
 	return func(ctx echo.Context) error {
 
-		suggestions, err := loadSuggestions(serverFactory, ctx.Request(), suggestionsLimit(ctx.QueryParam("limit")))
+		setSuggestionsCORS(ctx)
+
+		auth, err := authorizeSuggestions(serverFactory, ctx.Request(), hasSuggestionsScope)
+
+		if err != nil {
+			return answerSuggestionsRefusal(ctx, err, location)
+		}
+
+		suggestions, err := loadSuggestions(serverFactory, ctx.Request(), auth, ctx.QueryParam("offset"), ctx.QueryParam("limit"))
 
 		if err != nil {
 			return derp.Wrap(err, location, "Loading suggestions")
@@ -72,7 +84,15 @@ func GetSuggestionsV1(serverFactory *server.Factory) echo.HandlerFunc {
 
 	return func(ctx echo.Context) error {
 
-		suggestions, err := loadSuggestions(serverFactory, ctx.Request(), suggestionsLimit(ctx.QueryParam("limit")))
+		setSuggestionsCORS(ctx)
+
+		auth, err := authorizeSuggestions(serverFactory, ctx.Request(), hasSuggestionsScope)
+
+		if err != nil {
+			return answerSuggestionsRefusal(ctx, err, location)
+		}
+
+		suggestions, err := loadSuggestions(serverFactory, ctx.Request(), auth, ctx.QueryParam("offset"), ctx.QueryParam("limit"))
 
 		if err != nil {
 			return derp.Wrap(err, location, "Loading suggestions")
@@ -88,33 +108,45 @@ func GetSuggestionsV1(serverFactory *server.Factory) echo.HandlerFunc {
 	}
 }
 
-// DeleteSuggestion dismisses a suggested account, so it is never suggested to this User again.  It always
-// succeeds, as Mastodon's does, even for an account ID nobody knows.
+// DeleteSuggestion dismisses a suggested account, so it is never suggested to this User again.  It is served
+// here rather than through toot, because toot names `read` as its scope, and Mastodon requires `write` or
+// `write:accounts` (and a User) for every suggestions action but the list.  It always answers 200 `{}`, as
+// Mastodon does, even for an account ID nobody knows.
 // https://docs.joinmastodon.org/methods/suggestions/#remove
-func DeleteSuggestion(serverFactory *server.Factory) func(model.Authorization, txn.DeleteSuggestion) (struct{}, error) {
+func DeleteSuggestion(serverFactory *server.Factory) echo.HandlerFunc {
 
 	const location = "handler.mastodon.DeleteSuggestion"
 
-	return func(auth model.Authorization, t txn.DeleteSuggestion) (struct{}, error) {
+	return func(ctx echo.Context) error {
 
-		// RULE: Only a User can dismiss a suggestion, and only their own
-		if auth.UserID.IsZero() {
-			return struct{}{}, nil
-		}
+		setSuggestionsCORS(ctx)
 
-		factory, session, cancel, err := statusSession(serverFactory, t.Host, location)
+		// RULE: Only a User can dismiss a suggestion, only their own, and only with a token that may write
+		auth, err := authorizeSuggestions(serverFactory, ctx.Request(), hasDismissScope)
 
 		if err != nil {
-			return struct{}{}, err
+			return answerSuggestionsRefusal(ctx, err, location)
+		}
+
+		factory, err := serverFactory.ByHostname(serverFactory.Hostname(ctx.Request()))
+
+		if err != nil {
+			return derp.Wrap(err, location, "Unrecognized Domain")
+		}
+
+		session, cancel, err := factory.Session(time.Minute)
+
+		if err != nil {
+			return derp.Wrap(err, location, "Creating session")
 		}
 
 		defer cancel()
 
-		// An ID that names no account dismisses nothing, and still succeeds
-		actorURL, err := resolveAccountURL(factory, session, t.AccountID)
+		// An ID that names no account, or no web address, dismisses nothing, and still succeeds
+		actorURL, err := resolveAccountURL(factory, session, ctx.Param("account_id"))
 
-		if err != nil {
-			return struct{}{}, nil
+		if (err != nil) || !isDismissableURL(actorURL) {
+			return ctx.JSON(http.StatusOK, struct{}{})
 		}
 
 		// RULE: A failed write is reported, and the client still gets Mastodon's answer
@@ -122,7 +154,7 @@ func DeleteSuggestion(serverFactory *server.Factory) func(model.Authorization, t
 			derp.Report(derp.Wrap(err, location, "Dismissing suggestion", auth.UserID))
 		}
 
-		return struct{}{}, nil
+		return ctx.JSON(http.StatusOK, struct{}{})
 	}
 }
 
@@ -130,10 +162,30 @@ func DeleteSuggestion(serverFactory *server.Factory) func(model.Authorization, t
  * Helpers
  ******************************************/
 
+// setSuggestionsCORS lets a browser client read every answer, errors included, as toot-echo does for its own
+// routes.  Bearer tokens (not cookies) carry authorization here, so a wildcard origin exposes no session.
+func setSuggestionsCORS(ctx echo.Context) {
+	ctx.Response().Header().Set("Access-Control-Allow-Origin", "*")
+}
+
+// answerSuggestionsRefusal answers a refused request (401, 403, or 422) directly, in Mastodon's JSON error
+// shape, without reporting it: a client with the wrong token is not a defect, and reporting every one would
+// fill the error log.  Anything else (a database failure in the Authorizer) is returned, and reported.
+func answerSuggestionsRefusal(ctx echo.Context, err error, location string) error {
+
+	switch code := derp.ErrorCode(err); code {
+
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusUnprocessableEntity:
+		return ctx.JSON(code, map[string]string{"error": derp.RootMessage(err)})
+	}
+
+	return derp.Wrap(err, location, "Authorizing request")
+}
+
 // authorizeSuggestions checks the request's Bearer token as toot-echo does for its own routes: through the
-// same Authorizer (signature, expiry, and a live OAuth grant), then the scope.  A request with no Bearer token
-// is refused before anything else is read.
-func authorizeSuggestions(serverFactory *server.Factory, request *http.Request) (model.Authorization, error) {
+// same Authorizer (signature, expiry, and a live OAuth grant), then the scope, then that a User holds it.  A
+// request with no Bearer token is refused before anything else is read.
+func authorizeSuggestions(serverFactory *server.Factory, request *http.Request, hasScope func([]string) bool) (model.Authorization, error) {
 
 	const location = "handler.mastodon.authorizeSuggestions"
 
@@ -149,7 +201,16 @@ func authorizeSuggestions(serverFactory *server.Factory, request *http.Request) 
 		return model.Authorization{}, derp.Wrap(err, location, "Authorizing request")
 	}
 
-	if !hasSuggestionsScope(auth.Scopes()) {
+	return checkSuggestionsAuthorization(auth, hasScope)
+}
+
+// checkSuggestionsAuthorization refuses a token without the scope (403), and one held by no User, such as an
+// application token (422), as Mastodon's require_user! does
+func checkSuggestionsAuthorization(auth model.Authorization, hasScope func([]string) bool) (model.Authorization, error) {
+
+	const location = "handler.mastodon.checkSuggestionsAuthorization"
+
+	if !hasScope(auth.Scopes()) {
 		return model.Authorization{}, derp.Forbidden(location, "This action is outside the authorized scopes")
 	}
 
@@ -162,7 +223,7 @@ func authorizeSuggestions(serverFactory *server.Factory, request *http.Request) 
 }
 
 // hasSuggestionsScope returns TRUE when the token carries `read` or `read:accounts`, which are the scopes
-// Mastodon's suggestions endpoints accept
+// Mastodon's suggestions list accepts
 func hasSuggestionsScope(scopes []string) bool {
 
 	for _, scope := range scopes {
@@ -172,6 +233,39 @@ func hasSuggestionsScope(scopes []string) bool {
 	}
 
 	return false
+}
+
+// hasDismissScope returns TRUE when the token carries `write` or `write:accounts`, which are the scopes
+// Mastodon's dismissal accepts (Api::V1::SuggestionsController, doorkeeper_authorize! :write, :'write:accounts')
+func hasDismissScope(scopes []string) bool {
+
+	for _, scope := range scopes {
+		if (scope == "write") || (scope == "write:accounts") {
+			return true
+		}
+	}
+
+	return false
+}
+
+// suggestionsMaxURL is the longest actor URL a dismissal records
+const suggestionsMaxURL = 2048
+
+// isDismissableURL returns TRUE for an actor URL a dismissal may record: an absolute http or https URL with a
+// host, of reasonable length.  Anything else could never match a suggestion, so storing it is only waste.
+func isDismissableURL(value string) bool {
+
+	if (value == "") || (len(value) > suggestionsMaxURL) {
+		return false
+	}
+
+	parsed, err := url.Parse(value)
+
+	if err != nil {
+		return false
+	}
+
+	return ((parsed.Scheme == "https") || (parsed.Scheme == "http")) && (parsed.Host != "") && (parsed.User == nil)
 }
 
 // suggestionsLimit reads the "limit" parameter, keeping it within Mastodon's bounds (default 40, at most 80)
@@ -186,15 +280,35 @@ func suggestionsLimit(value string) int {
 	return min(limit, suggestionsMax)
 }
 
-// loadSuggestions authorizes the request and returns the User's suggestions, at most `limit` of them
-func loadSuggestions(serverFactory *server.Factory, request *http.Request, limit int) ([]suggestionEntity, error) {
+// suggestionsOffset reads the "offset" parameter: a count of suggestions to skip, zero when absent or invalid.
+// The second value is FALSE past suggestionsMaxOffset, where the list has certainly ended.
+func suggestionsOffset(value string) (int, bool) {
+
+	offset, err := strconv.Atoi(value)
+
+	if err != nil || offset <= 0 {
+		return 0, true
+	}
+
+	if offset > suggestionsMaxOffset {
+		return 0, false
+	}
+
+	return offset, true
+}
+
+// loadSuggestions returns the authorized User's suggestions, skipping `offset` of them and returning at most
+// `limit`.  Remote accounts cost a request each to describe, so only as many candidates as the page needs are
+// described at first, and more only when some turn out to be bots.
+func loadSuggestions(serverFactory *server.Factory, request *http.Request, auth model.Authorization, offsetParam string, limitParam string) ([]suggestionEntity, error) {
 
 	const location = "handler.mastodon.loadSuggestions"
 
-	auth, err := authorizeSuggestions(serverFactory, request)
+	limit := suggestionsLimit(limitParam)
+	offset, inRange := suggestionsOffset(offsetParam)
 
-	if err != nil {
-		return nil, derp.Wrap(err, location, "Authorizing request")
+	if !inRange {
+		return []suggestionEntity{}, nil
 	}
 
 	factory, err := serverFactory.ByHostname(serverFactory.Hostname(request))
@@ -217,16 +331,42 @@ func loadSuggestions(serverFactory *server.Factory, request *http.Request, limit
 		return nil, derp.Wrap(err, location, "Loading User", auth.UserID)
 	}
 
-	list, err := factory.Suggestion().Query(session, &user, limit+suggestionsSlack, time.Now())
+	list, err := factory.Suggestion().Query(session, &user, offset+limit+suggestionsSlack, time.Now())
 
 	if err != nil {
 		return nil, derp.Wrap(err, location, "Computing suggestions", auth.UserID)
 	}
 
-	accounts := suggestionAccounts(factory, session, auth, list)
-	publications := suggestionPublicationAccounts(factory, session, auth, list)
+	pending := list.Candidates[min(offset, len(list.Candidates)):]
 
-	return buildSuggestions(list.Candidates, accounts, publications, limit), nil
+	return describeSuggestions(pending, limit, func(batch []model.SuggestionCandidate) (map[string]object.Account, map[primitive.ObjectID]object.Account) {
+		subset := list
+		subset.Candidates = batch
+		return suggestionAccounts(factory, session, auth, subset), suggestionPublicationAccounts(factory, session, auth, subset)
+	}), nil
+}
+
+// suggestionsDescribeRounds bounds how many times describeSuggestions tops a page up
+const suggestionsDescribeRounds = 3
+
+// describeSuggestions describes the candidates in order until `limit` suggestions are built.  The first round
+// describes exactly `limit` candidates; each later round describes only as many as were dropped, so a page
+// with no bots costs no request beyond its own accounts.
+func describeSuggestions(pending []model.SuggestionCandidate, limit int, describe func([]model.SuggestionCandidate) (map[string]object.Account, map[primitive.ObjectID]object.Account)) []suggestionEntity {
+
+	result := make([]suggestionEntity, 0, limit)
+
+	for round := 0; (round < suggestionsDescribeRounds) && (len(result) < limit) && (len(pending) > 0); round++ {
+
+		want := limit - len(result)
+		batch := pending[:min(want, len(pending))]
+		pending = pending[len(batch):]
+
+		accounts, publications := describe(batch)
+		result = append(result, buildSuggestions(batch, accounts, publications, want)...)
+	}
+
+	return result
 }
 
 // suggestionAccounts describes every candidate as a Mastodon Account, keyed by actor id.  A local account comes
@@ -287,8 +427,8 @@ func suggestionPublicationAccounts(factory *service.Factory, session data.Sessio
 
 // buildSuggestions turns the ordered candidates into Mastodon Suggestions, at most `limit` of them.  A candidate
 // with no Account, or whose Account turns out to be a bot, is left out.  `sources` holds only Mastodon's own
-// values; a publication's recommendation travels only in the `emissary` extension, and a candidate with no
-// standard reason is sent `sources: []` and `source: "global"`.
+// values: a publication's recommendation is a person's pick, so it is sent as `featured` (and `source: "staff"`),
+// and the publications themselves travel in the `emissary` extension.
 func buildSuggestions(candidates []model.SuggestionCandidate, accounts map[string]object.Account, publications map[primitive.ObjectID]object.Account, limit int) []suggestionEntity {
 
 	result := make([]suggestionEntity, 0, min(len(candidates), limit))
@@ -306,7 +446,7 @@ func buildSuggestions(candidates []model.SuggestionCandidate, accounts map[strin
 			continue
 		}
 
-		sources := model.SuggestionSources(candidate.Sources)
+		sources := candidate.WireSources()
 
 		entity := suggestionEntity{
 			Source:  model.SuggestionLegacySource(sources),

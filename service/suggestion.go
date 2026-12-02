@@ -24,7 +24,8 @@ const (
 	suggestionMinFriends           = 2     // Followers among the User's friends that make friends_of_friends
 	suggestionMaxPublications      = 100   // Publications whose Recommends lists are read
 	suggestionMaxPopular           = 200   // FediDB popular accounts read
-	suggestionMaxQueuedRefreshes   = 10    // Unread remote accounts queued for a profile read per request
+	suggestionMaxQueuedRefreshes   = 10    // Unread remote accounts queued for a profile read per request (see RemoteProfile.QueueUnread)
+	suggestionMaxDismissals        = 2000  // Dismissals kept per User; past it, a dismissal is not recorded
 	suggestionRefreshSourceName    = "suggestions"
 	suggestionRefreshSourceReason  = "friends"
 	suggestionDismissalsCollection = "SuggestionDismissal"
@@ -73,7 +74,8 @@ func (service *Suggestion) dismissals(session data.Session) data.Collection {
  ******************************************/
 
 // Dismiss records that a User never wants an account suggested again.  It is one atomic upsert, so dismissing
-// the same account twice, or from two servers at once, leaves one row.
+// the same account twice, or from two servers at once, leaves one row.  A User holds at most
+// suggestionMaxDismissals rows, so one client cannot grow the collection without bound.
 func (service *Suggestion) Dismiss(session data.Session, userID primitive.ObjectID, actorID string) error {
 
 	const location = "service.Suggestion.Dismiss"
@@ -81,6 +83,18 @@ func (service *Suggestion) Dismiss(session data.Session, userID primitive.Object
 	actorID = strings.TrimSpace(actorID)
 
 	if userID.IsZero() || (actorID == "") {
+		return nil
+	}
+
+	// RULE: Each User keeps at most suggestionMaxDismissals.  The count and the write are two steps, so servers
+	// racing at the limit can pass it by one write each; the unique index still keeps every row distinct.
+	count, err := service.dismissals(session).Count(exp.Equal("userId", userID))
+
+	if err != nil {
+		return derp.Wrap(err, location, "Counting dismissals", userID)
+	}
+
+	if count >= suggestionMaxDismissals {
 		return nil
 	}
 
@@ -238,6 +252,11 @@ func (service *Suggestion) Query(session data.Session, user *model.User, maxResu
 	// Remove accounts that refuse to be recommended
 	if candidates, err = service.removeRefusing(session, user.UserID, candidates, &result, now); err != nil {
 		return result, derp.Wrap(err, location, "Checking consent", user.UserID)
+	}
+
+	// Remove local accounts that block the User
+	if candidates, err = service.removeBlockingViewer(session, user, candidates, now); err != nil {
+		return result, derp.Wrap(err, location, "Checking candidates' blocks", user.UserID)
 	}
 
 	slices.SortStableFunc(candidates, model.CompareSuggestionCandidates)
@@ -498,11 +517,46 @@ func (service *Suggestion) removeDismissedAndFiltered(session data.Session, user
 	}), nil
 }
 
+// removeBlockingViewer removes the local candidates who block the User: an unexpired BLOCK rule that the
+// candidate owns and that names the User's actor (or this server's domain).  Following an account that blocks
+// you is refused anyway, so suggesting one only wastes the User's time and tells them nothing they may know.
+// All candidates' rules are read in one query.  A remote account's blocks are never visible here, so only
+// local candidates are checked; call it after removeRefusing, which marks them.
+func (service *Suggestion) removeBlockingViewer(session data.Session, user *model.User, candidates []model.SuggestionCandidate, now time.Time) ([]model.SuggestionCandidate, error) {
+
+	ownerIDs := make([]primitive.ObjectID, 0)
+
+	for _, candidate := range candidates {
+		if candidate.IsLocal() {
+			ownerIDs = append(ownerIDs, candidate.LocalUserID)
+		}
+	}
+
+	keys := model.ActorMatchKeys(user.ActivityPubURL())
+
+	if (len(ownerIDs) == 0) || (len(keys) == 0) {
+		return candidates, nil
+	}
+
+	criteria := exp.In("userId", ownerIDs).AndIn("matchKey", keys).AndEqual("action", model.RuleActionBlock)
+	rules, err := service.ruleService.QuerySummary(session, criteria)
+
+	if err != nil {
+		return nil, derp.Wrap(err, "service.Suggestion.removeBlockingViewer", "Querying candidates' rules", user.UserID)
+	}
+
+	blocking := blockingOwners(rules, keys, now)
+
+	return slices.DeleteFunc(candidates, func(candidate model.SuggestionCandidate) bool {
+		return candidate.IsLocal() && blocking[candidate.LocalUserID]
+	}), nil
+}
+
 // removeRefusing removes every account that does not want to be suggested.  A local User must be public,
 // discoverable, must not have moved, and must not have turned off "Let publications recommend me".  A remote
 // account is removed when its stored profile refuses (RefusesRecommendation); one suggested only because the
 // User's friends follow it is a machine suggestion, so it also needs a stored profile that is recommendable
-// today, and one never read is queued for a read and left out this time.
+// today, and one never read is left out this time, and queued for a read unless it was queued lately.
 func (service *Suggestion) removeRefusing(session data.Session, userID primitive.ObjectID, candidates []model.SuggestionCandidate, result *SuggestionList, now time.Time) ([]model.SuggestionCandidate, error) {
 
 	const location = "service.Suggestion.removeRefusing"
@@ -548,7 +602,7 @@ func (service *Suggestion) removeRefusing(session data.Session, userID primitive
 		}
 	}
 
-	queued := 0
+	unread := make([]string, 0)
 
 	candidates = slices.DeleteFunc(candidates, func(candidate model.SuggestionCandidate) bool {
 
@@ -569,15 +623,20 @@ func (service *Suggestion) removeRefusing(session data.Session, userID primitive
 		}
 
 		if !known {
-			if queued < suggestionMaxQueuedRefreshes {
-				service.remoteProfileService.Queue(session, candidate.ActorID, model.RemoteProfileSource{Name: suggestionRefreshSourceName, Reason: suggestionRefreshSourceReason})
-				queued++
-			}
+			unread = append(unread, candidate.ActorID)
 			return true
 		}
 
 		return !profile.IsRecommendableAt(now)
 	})
+
+	// Queue a read of the next few unread accounts.  Accounts queued lately (by any server) are skipped, so one
+	// that can never be read does not hold back the rest.  A failure here costs only the reads, never the list.
+	source := model.RemoteProfileSource{Name: suggestionRefreshSourceName, Reason: suggestionRefreshSourceReason}
+
+	if _, err := service.remoteProfileService.QueueUnread(session, unread, source, suggestionMaxQueuedRefreshes, now); err != nil {
+		derp.Report(derp.Wrap(err, location, "Queueing unread accounts", userID))
+	}
 
 	// Mark the local candidates, and keep their Users for the caller
 	for index := range candidates {
@@ -715,6 +774,29 @@ func followingActorID(following model.Following) string {
 	}
 
 	return following.URL
+}
+
+// blockingOwners returns the owners of the rules that block an actor with these match keys today.  Each owner's
+// rules are judged alone, and an admin-tier rule (no owner) is never counted, because it is no candidate's own.
+func blockingOwners(rules []model.RuleSummary, keys []string, now time.Time) map[primitive.ObjectID]bool {
+
+	byOwner := make(map[primitive.ObjectID][]model.RuleSummary)
+
+	for _, rule := range rules {
+		if !rule.UserID.IsZero() {
+			byOwner[rule.UserID] = append(byOwner[rule.UserID], rule)
+		}
+	}
+
+	result := make(map[primitive.ObjectID]bool, len(byOwner))
+
+	for ownerID, ownerRules := range byOwner {
+		if model.NewRuleDispositionForKeys(keys, ownerRules, now.Unix()).IsBlocked() {
+			result[ownerID] = true
+		}
+	}
+
+	return result
 }
 
 // isSuggestableUser returns TRUE for a local User who may be suggested to another

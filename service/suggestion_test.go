@@ -161,3 +161,30 @@ func TestUniqueStrings(t *testing.T) {
 	require.Equal(t, []string{"a", "b"}, uniqueStrings([]string{"a", "", "b", "a"}))
 	require.Equal(t, []string{}, uniqueStrings(nil))
 }
+
+// TestBlockingOwners counts an owner only for an unexpired BLOCK of the actor's keys, judges each owner's rules
+// alone, and never counts an admin-tier rule
+func TestBlockingOwners(t *testing.T) {
+
+	now := time.Now()
+	viewer := "https://local.example/@viewer"
+	keys := model.ActorMatchKeys(viewer)
+	actorKey := model.RuleMatchKey(model.RuleTypeActor, viewer)
+
+	blocker := primitive.NewObjectID()
+	expired := primitive.NewObjectID()
+	muter := primitive.NewObjectID()
+	other := primitive.NewObjectID()
+
+	rules := []model.RuleSummary{
+		{RuleID: primitive.NewObjectID(), UserID: blocker, Type: model.RuleTypeActor, Action: model.RuleActionBlock, MatchKey: actorKey},
+		{RuleID: primitive.NewObjectID(), UserID: expired, Type: model.RuleTypeActor, Action: model.RuleActionBlock, MatchKey: actorKey, ExpireDate: now.Add(-time.Hour).Unix()},
+		{RuleID: primitive.NewObjectID(), UserID: muter, Type: model.RuleTypeActor, Action: model.RuleActionMute, MatchKey: actorKey},
+		{RuleID: primitive.NewObjectID(), UserID: other, Type: model.RuleTypeActor, Action: model.RuleActionBlock, MatchKey: model.RuleMatchKey(model.RuleTypeActor, "https://local.example/@someone")},
+		{RuleID: primitive.NewObjectID(), Type: model.RuleTypeActor, Action: model.RuleActionBlock, MatchKey: actorKey},
+	}
+
+	result := blockingOwners(rules, keys, now)
+
+	require.Equal(t, map[primitive.ObjectID]bool{blocker: true}, result)
+}

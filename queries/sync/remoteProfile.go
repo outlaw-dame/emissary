@@ -33,6 +33,17 @@ func RemoteProfile(ctx context.Context, database *mongo.Database) error {
 			Options: options.Index().SetPartialFilterExpression(bson.M{"deleteDate": 0}),
 		},
 
+		// FediDB's popular accounts by FediDB's rank: Suggestion's most_followed (RemoteProfile.QueryPopular).
+		// Only rows FediDB listed as popular are indexed.  "fedidb" is model.RemoteProfileSourceKey of
+		// model.DiscoverySourceFediDB, and "popular" is service.DiscoveryReasonPopular; change them together.
+		"idx_RemoteProfile_FediDBPopular": mongo.IndexModel{
+			Keys: bson.D{{Key: "sources.fedidb.reason", Value: 1}, {Key: "sources.fedidb.rank", Value: 1}},
+			Options: options.Index().SetPartialFilterExpression(bson.M{
+				"sources.fedidb.reason": "popular",
+				"deleteDate":            0,
+			}),
+		},
+
 		// Profiles due for a refresh, oldest first
 		"idx_RemoteProfile_Fetched": mongo.IndexModel{
 			Keys:    bson.D{{Key: "fetchedDate", Value: 1}},

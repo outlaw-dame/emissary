@@ -56,7 +56,7 @@ func TestRoutes_SuggestionsAnswerHere(t *testing.T) {
 
 	// The toot API leaves GetSuggestions unset, so toot-echo registers nothing at that path
 	require.Nil(t, handler.Mastodon(nil).GetSuggestions)
-	require.NotNil(t, handler.Mastodon(nil).DeleteSuggestion)
+	require.Nil(t, handler.Mastodon(nil).DeleteSuggestion)
 
 	e := makeTestRoutes()
 
@@ -72,14 +72,19 @@ func TestRoutes_SuggestionsAnswerHere(t *testing.T) {
 	require.Contains(t, names["HEAD /api/v2/suggestions"], "handler/mastodon.GetSuggestionsV2.")
 	require.Contains(t, names["GET /api/v1/suggestions"], "handler/mastodon.GetSuggestionsV1.")
 	require.Contains(t, names["HEAD /api/v1/suggestions"], "handler/mastodon.GetSuggestionsV1.")
-	require.Contains(t, names["DELETE /api/v1/suggestions/:account_id"], "toot-echo")
+	require.Contains(t, names["DELETE /api/v1/suggestions/:account_id"], "handler/mastodon.DeleteSuggestion.")
 
 	// And it answers: a request with no Bearer token is refused before the (nil) Factory is touched
 	e.HTTPErrorHandler = errorHandler
 
-	for _, path := range []string{"/api/v2/suggestions", "/api/v1/suggestions"} {
+	for _, request := range []*http.Request{
+		httptest.NewRequest(http.MethodGet, "https://social.example/api/v2/suggestions", nil),
+		httptest.NewRequest(http.MethodGet, "https://social.example/api/v1/suggestions", nil),
+		httptest.NewRequest(http.MethodDelete, "https://social.example/api/v1/suggestions/123", nil),
+	} {
+		path := request.Method + " " + request.URL.Path
 		recorder := httptest.NewRecorder()
-		e.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "https://social.example"+path, nil))
+		e.ServeHTTP(recorder, request)
 		require.Equal(t, http.StatusUnauthorized, recorder.Code, path)
 		require.JSONEq(t, `{"error":"The access token is invalid"}`, recorder.Body.String(), path)
 	}

@@ -110,3 +110,22 @@ func TestSuggestionReason(t *testing.T) {
 	require.Equal(t, "Recommended by A, B, C, D, E, and 7 others", SuggestionReason([]string{"A", "B", "C", "D", "E"}, 12))
 	require.Equal(t, "Recommended by A", SuggestionReason([]string{"A", " "}, 0), "a blank name is skipped, and total never undercounts")
 }
+
+// TestSuggestionCandidate_WireSources sends a publication's pick as `featured`, so `sources` is never empty for a
+// candidate with a reason, and maps it to `staff` as Mastodon's serializer maps featured
+func TestSuggestionCandidate_WireSources(t *testing.T) {
+
+	picked := SuggestionCandidate{ActorID: "a", Sources: []string{}, RecommendedBy: []primitive.ObjectID{primitive.NewObjectID()}}
+	require.Equal(t, []string{SuggestionSourceFeatured}, picked.WireSources())
+	require.Equal(t, SuggestionLegacySourceStaff, SuggestionLegacySource(picked.WireSources()))
+	require.Empty(t, picked.Sources, "the candidate itself is unchanged, so it does not sort as a staff pick")
+
+	both := SuggestionCandidate{ActorID: "b", Sources: []string{SuggestionSourceFriendsOfFriends}, RecommendedBy: []primitive.ObjectID{primitive.NewObjectID()}}
+	require.Equal(t, []string{SuggestionSourceFeatured, SuggestionSourceFriendsOfFriends}, both.WireSources())
+
+	staff := SuggestionCandidate{ActorID: "c", Sources: []string{SuggestionSourceFeatured}, RecommendedBy: []primitive.ObjectID{primitive.NewObjectID()}}
+	require.Equal(t, []string{SuggestionSourceFeatured}, staff.WireSources(), "featured appears once")
+
+	friend := SuggestionCandidate{ActorID: "d", Sources: []string{SuggestionSourceFriendsOfFriends}}
+	require.Equal(t, []string{SuggestionSourceFriendsOfFriends}, friend.WireSources())
+}

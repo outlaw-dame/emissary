@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -125,6 +126,7 @@ func TestSuggestion_Query(t *testing.T) {
 	addUser("local-good", model.AccountTypeStandard, true, true, false)
 	addUser("local-shy", model.AccountTypeStandard, true, false, false)
 	addUser("local-norec", model.AccountTypeWriter, true, true, true)
+	blockerID := addUser("local-blocker", model.AccountTypeStandard, true, true, false)
 
 	// The viewer follows two friends, a publication, and one remote account
 	follow(viewerID, local("friend-a"), true)
@@ -134,7 +136,7 @@ func TestSuggestion_Query(t *testing.T) {
 
 	// Both friends publicly follow these; private follows never count
 	for _, friendID := range []primitive.ObjectID{friendA, friendB} {
-		for _, actorID := range []string{remote("good"), remote("unread"), local("local-good"), local("local-shy"), remote("already"), remote("blocked"), remote("dismissed"), local("viewer")} {
+		for _, actorID := range []string{remote("good"), remote("unread"), local("local-good"), local("local-blocker"), local("local-shy"), remote("already"), remote("blocked"), remote("dismissed"), local("viewer")} {
 			follow(friendID, actorID, true)
 		}
 		follow(friendID, remote("private"), false)
@@ -163,6 +165,14 @@ func TestSuggestion_Query(t *testing.T) {
 	profile(remote("good"), true, bson.M{})
 	profile(remote("popular"), true, popular(2))
 	profile(remote("popular-refuses"), false, popular(1))
+
+	// FediDB listed this one, but not for four days, so it is no longer most_followed
+	stale := popular(1)
+	stale[model.DiscoverySourceFediDB].(bson.M)["date"] = now.Add(-4 * 24 * time.Hour).Unix()
+	profile(remote("popular-stale"), true, stale)
+
+	// A local account that the friends follow blocks the viewer
+	insert("Rule", bson.M{"_id": primitive.NewObjectID(), "userId": blockerID, "type": model.RuleTypeActor, "action": model.RuleActionBlock, "trigger": local("viewer"), "matchKey": model.RuleMatchKey(model.RuleTypeActor, local("viewer")), "expireDate": 0})
 
 	// The viewer blocks one account and dismissed another
 	insert("Rule", bson.M{"_id": primitive.NewObjectID(), "userId": viewerID, "type": model.RuleTypeActor, "action": model.RuleActionBlock, "trigger": remote("blocked"), "matchKey": model.RuleMatchKey(model.RuleTypeActor, remote("blocked")), "expireDate": 0})
@@ -200,4 +210,96 @@ func TestSuggestion_Query(t *testing.T) {
 
 	// A friends_of_friends account never read is queued for a read, and left out this time
 	require.Len(t, session.tasks.Drain(), 1)
+
+	// Asked again, by this server or another, it is not queued again until remoteProfileRequeueAfter passes
+	_, err = service.Query(session, &viewer, 40, now)
+	require.NoError(t, err)
+	require.Empty(t, session.tasks.Drain())
+
+	_, err = service.Query(session, &viewer, 40, now.Add(remoteProfileRequeueAfter+time.Minute))
+	require.NoError(t, err)
+	require.Len(t, session.tasks.Drain(), 1)
+}
+
+// TestRemoteProfile_QueueUnreadMovesOn queues the first unread actors, then the next ones on the next request,
+// so actors that can never be read do not hold back the rest; and servers racing over one list queue each
+// actor once
+func TestRemoteProfile_QueueUnreadMovesOn(t *testing.T) {
+
+	database := newDomainTestDatabase(t)
+	require.NoError(t, indexsync.RemoteProfileQueued(context.Background(), database))
+
+	now := time.Now()
+	actorIDs := []string{"https://a.example/1", "https://a.example/2", "https://a.example/3", "https://a.example/4", "https://a.example/5"}
+	source := model.RemoteProfileSource{Name: "suggestions", Reason: "friends"}
+
+	session := spoolingSession{Session: newStreamTokenSession(t, database), tasks: postcommit.NewTasks()}
+	service := &RemoteProfile{}
+
+	queued, err := service.QueueUnread(session, actorIDs, source, 2, now)
+	require.NoError(t, err)
+	require.Equal(t, 2, queued)
+
+	queued, err = service.QueueUnread(session, actorIDs, source, 2, now)
+	require.NoError(t, err)
+	require.Equal(t, 2, queued, "the next request queues the next two")
+
+	queued, err = service.QueueUnread(session, actorIDs, source, 2, now)
+	require.NoError(t, err)
+	require.Equal(t, 1, queued)
+
+	queued, err = service.QueueUnread(session, actorIDs, source, 2, now)
+	require.NoError(t, err)
+	require.Equal(t, 0, queued, "everything was queued lately")
+
+	require.Len(t, session.tasks.Drain(), 5)
+
+	// Eight servers at once, after the window: each actor is claimed by exactly one of them
+	later := now.Add(remoteProfileRequeueAfter + time.Minute)
+	total := make(chan int, 8)
+
+	var wait sync.WaitGroup
+	for range 8 {
+		wait.Go(func() {
+			other := spoolingSession{Session: newStreamTokenSession(t, database), tasks: postcommit.NewTasks()}
+			count, err := (&RemoteProfile{}).QueueUnread(other, actorIDs, source, len(actorIDs), later)
+			require.NoError(t, err)
+			total <- count
+		})
+	}
+
+	wait.Wait()
+	close(total)
+
+	sum := 0
+	for count := range total {
+		sum += count
+	}
+
+	require.Equal(t, len(actorIDs), sum)
+}
+
+// TestSuggestion_DismissalCap stops recording dismissals past suggestionMaxDismissals
+func TestSuggestion_DismissalCap(t *testing.T) {
+
+	database := newDomainTestDatabase(t)
+	ctx := context.Background()
+	require.NoError(t, indexsync.SuggestionDismissal(ctx, database))
+
+	userID := primitive.NewObjectID()
+	rows := make([]any, 0, suggestionMaxDismissals)
+
+	for index := range suggestionMaxDismissals {
+		rows = append(rows, bson.M{"_id": primitive.NewObjectID(), "userId": userID, "actorId": "https://remote.example/users/" + strconv.Itoa(index), "createDate": 1})
+	}
+
+	_, err := database.Collection("SuggestionDismissal").InsertMany(ctx, rows)
+	require.NoError(t, err)
+
+	session := newStreamTokenSession(t, database)
+	require.NoError(t, newSuggestionTestService(nil).Dismiss(session, userID, "https://remote.example/users/one-more"))
+
+	count, err := database.Collection("SuggestionDismissal").CountDocuments(ctx, bson.M{"userId": userID})
+	require.NoError(t, err)
+	require.Equal(t, int64(suggestionMaxDismissals), count)
 }

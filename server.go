@@ -822,11 +822,13 @@ func makeApplicationRoutes(factory *server.Factory, e *echo.Echo) {
 		tootecho.Register(e, handler.Mastodon(factory))
 	})
 
-	// Not in toot: follow suggestions with Mastodon 4.3's `sources`, which toot's Suggestion lacks.  The toot API
-	// leaves GetSuggestions nil, so toot-echo registers no such route; these come AFTER toot-echo anyway,
-	// because Echo keeps the last handler registered for a method and path (server_routes_suggestions_test.go)
+	// Not in toot: follow suggestions with Mastodon 4.3's `sources`, which toot's Suggestion lacks, and their
+	// dismissal, which toot scopes as `read` where Mastodon requires `write` or `write:accounts`.  The toot API
+	// leaves both nil, so toot-echo registers neither route; these come AFTER toot-echo anyway, because Echo
+	// keeps the last handler registered for a method and path (server_routes_suggestions_test.go)
 	e.GET("/api/v2/suggestions", handler.MastodonSuggestionsV2(factory))
 	e.HEAD("/api/v2/suggestions", handler.MastodonSuggestionsV2(factory))
+	e.DELETE("/api/v1/suggestions/:account_id", handler.MastodonDeleteSuggestion(factory))
 }
 
 // refuseHead answers 405 Method Not Allowed, naming GET as the method this route serves.

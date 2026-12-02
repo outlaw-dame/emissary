@@ -102,3 +102,7 @@ Related and still open: `idx_SearchResult_Notified` indexes `notifiedDate`, whic
 ## A suggestion dismissal is one upsert, and its unique index is not partial
 
 `UpsertSuggestionDismissal` ([suggestionDismissal.go](suggestionDismissal.go)) writes with `$setOnInsert`, so a second dismissal keeps the first date, and `idx_SuggestionDismissal_User_Actor` (unique on `userId, actorId`) turns two servers' simultaneous inserts into one row and a duplicate-key error, which the query reads as "already recorded". Rows carry no `deleteDate` and are never soft-deleted, so the index has no partial filter and the service reads the collection without `notDeleted`. It is a new collection, so the index needed no reconcile.
+
+## A remote profile read is claimed before it is queued
+
+`ClaimRemoteProfileQueue` ([remoteProfileQueued.go](remoteProfileQueued.go)) upserts `{actorId, queuedDate: {$lt: cutoff}}`, so it updates only a row older than the window, and inserts when there is none. Under `idx_RemoteProfileQueued_Actor` (unique on `actorId`), every racing writer but one either misses the filter and has its insert refused, or is refused outright, and reads the duplicate-key error as "someone else claimed it". `actorId` reaches an inserted row from the filter's equality; never repeat it in `$setOnInsert`.
