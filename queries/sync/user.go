@@ -52,6 +52,20 @@ func User(ctx context.Context, database *mongo.Database) error {
 				}),
 		},
 
+		// idx_User_Hashtags serves follow suggestions by interest (Suggestion.addInterests), which match a
+		// User's profile hashtags without regard to case.  A query with a collation can use only an index
+		// with the same collation, so this one matches option.CaseSensitive(false).
+		"idx_User_Hashtags": mongo.IndexModel{
+			Keys: bson.D{
+				{Key: "hashtags", Value: 1},
+			},
+			Options: options.Index().
+				SetCollation(&options.Collation{Locale: "en", Strength: 2}).
+				SetPartialFilterExpression(bson.M{
+					"deleteDate": 0,
+				}),
+		},
+
 		// idx_User_Primary allows one live primary user per domain, whichever server writes it
 		"idx_User_Primary": mongo.IndexModel{
 			Keys: bson.D{

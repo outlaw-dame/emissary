@@ -3,6 +3,7 @@ package mastodon
 import (
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -42,15 +43,31 @@ type suggestionEntity struct {
 }
 
 // suggestionExtension carries the reasons Mastodon's `sources` cannot name.  A client that does not know it
-// ignores it; a value in `sources` that a client does not know can fail the whole response.
+// ignores it; a value in `sources` that a client does not know can fail the whole response.  Each list is
+// left out when empty, so an account that only publications recommend is sent exactly as before interests.
 type suggestionExtension struct {
-	RecommendedBy []object.Account `json:"recommended_by"` // The publications the User follows or subscribes to that recommend this account, at most five
-	Reason        string           `json:"reason"`         // A plain-text sentence, such as "Recommended by The Slow Hour"
+	RecommendedBy []object.Account `json:"recommended_by,omitempty"` // The publications the User follows or subscribes to that recommend this account, at most five
+	Interests     []string         `json:"interests,omitempty"`      // The hashtags the User follows that this account features, in the User's spelling, without "#" (only with include_interests=true)
+	Reason        string           `json:"reason"`                   // A plain-text sentence, such as "Recommended by The Slow Hour" or "Based on your interest in #writing"
+}
+
+// suggestionsIncludeInterests reads the "include_interests" parameter, which Qwerty's apps send to receive
+// accounts suggested only for the hashtags the User follows.  Mastodon defines no value for that reason, so a
+// client that does not ask never receives one.
+func suggestionsIncludeInterests(value string) bool {
+
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "true", "1", "on":
+		return true
+	}
+
+	return false
 }
 
 // GetSuggestionsV2 serves Mastodon's follow suggestions, each with the reasons it is suggested.  It is not in
 // toot, whose Suggestion has no `sources`, so it reads its own Bearer token through the same Authorizer and
-// requires the same scope that Mastodon does (read, or read:accounts).
+// requires the same scope that Mastodon does (read, or read:accounts).  `include_interests=true` (Emissary's
+// own parameter) adds the accounts suggested only for the hashtags the User follows, with `sources: []`.
 // https://docs.joinmastodon.org/methods/suggestions/#v2
 func GetSuggestionsV2(serverFactory *server.Factory) echo.HandlerFunc {
 
@@ -66,7 +83,8 @@ func GetSuggestionsV2(serverFactory *server.Factory) echo.HandlerFunc {
 			return answerSuggestionsRefusal(ctx, err, location)
 		}
 
-		suggestions, err := loadSuggestions(serverFactory, ctx.Request(), auth, ctx.QueryParam("offset"), ctx.QueryParam("limit"))
+		includeInterests := suggestionsIncludeInterests(ctx.QueryParam("include_interests"))
+		suggestions, err := loadSuggestions(serverFactory, ctx.Request(), auth, ctx.QueryParam("offset"), ctx.QueryParam("limit"), includeInterests)
 
 		if err != nil {
 			return derp.Wrap(err, location, "Loading suggestions")
@@ -77,6 +95,7 @@ func GetSuggestionsV2(serverFactory *server.Factory) echo.HandlerFunc {
 }
 
 // GetSuggestionsV1 serves Mastodon's deprecated v1 follow suggestions: the same accounts as v2, as a plain list.
+// It never includes an account suggested only for the User's interests, because it has no way to say why.
 // https://docs.joinmastodon.org/methods/suggestions/#v1
 func GetSuggestionsV1(serverFactory *server.Factory) echo.HandlerFunc {
 
@@ -92,7 +111,7 @@ func GetSuggestionsV1(serverFactory *server.Factory) echo.HandlerFunc {
 			return answerSuggestionsRefusal(ctx, err, location)
 		}
 
-		suggestions, err := loadSuggestions(serverFactory, ctx.Request(), auth, ctx.QueryParam("offset"), ctx.QueryParam("limit"))
+		suggestions, err := loadSuggestions(serverFactory, ctx.Request(), auth, ctx.QueryParam("offset"), ctx.QueryParam("limit"), false)
 
 		if err != nil {
 			return derp.Wrap(err, location, "Loading suggestions")
@@ -299,8 +318,9 @@ func suggestionsOffset(value string) (int, bool) {
 
 // loadSuggestions returns the authorized User's suggestions, skipping `offset` of them and returning at most
 // `limit`.  Remote accounts cost a request each to describe, so only as many candidates as the page needs are
-// described at first, and more only when some turn out to be bots.
-func loadSuggestions(serverFactory *server.Factory, request *http.Request, auth model.Authorization, offsetParam string, limitParam string) ([]suggestionEntity, error) {
+// described at first, and more only when some turn out to be bots.  Without includeInterests, no interest is
+// read and none is sent, so the answer is what it was before interests existed.
+func loadSuggestions(serverFactory *server.Factory, request *http.Request, auth model.Authorization, offsetParam string, limitParam string, includeInterests bool) ([]suggestionEntity, error) {
 
 	const location = "handler.mastodon.loadSuggestions"
 
@@ -331,11 +351,15 @@ func loadSuggestions(serverFactory *server.Factory, request *http.Request, auth 
 		return nil, derp.Wrap(err, location, "Loading User", auth.UserID)
 	}
 
-	list, err := factory.Suggestion().Query(session, &user, offset+limit+suggestionsSlack, time.Now())
+	list, err := factory.Suggestion().Query(session, &user, offset+limit+suggestionsSlack, time.Now(), includeInterests)
 
 	if err != nil {
 		return nil, derp.Wrap(err, location, "Computing suggestions", auth.UserID)
 	}
+
+	// RULE: An account suggested only for the User's interests has no value Mastodon defines, so it reaches only
+	// a client that asked for it.  Query reads no interest without the flag; this keeps that true here too.
+	list.Candidates = suggestionsForClient(list.Candidates, includeInterests)
 
 	pending := list.Candidates[min(offset, len(list.Candidates)):]
 
@@ -474,7 +498,32 @@ func buildSuggestions(candidates []model.SuggestionCandidate, accounts map[strin
 	return result
 }
 
-// suggestionExtensionFor returns the `emissary` extension for a candidate that publications recommend, or nil
+// suggestionsForClient returns the candidates a client may receive: every one when it asked for interests, and
+// otherwise every one but those suggested only for the User's interests, each without its interests
+func suggestionsForClient(candidates []model.SuggestionCandidate, includeInterests bool) []model.SuggestionCandidate {
+
+	if includeInterests {
+		return candidates
+	}
+
+	result := make([]model.SuggestionCandidate, 0, len(candidates))
+
+	for _, candidate := range candidates {
+
+		if candidate.IsInterestOnly() {
+			continue
+		}
+
+		candidate.Interests = nil
+		result = append(result, candidate)
+	}
+
+	return result
+}
+
+// suggestionExtensionFor returns the `emissary` extension for a candidate that publications recommend, or that
+// features hashtags the User follows, or nil.  A publication's pick names the reason when there is one, since a
+// person chose it; otherwise the interests do.
 func suggestionExtensionFor(candidate model.SuggestionCandidate, publications map[primitive.ObjectID]object.Account) *suggestionExtension {
 
 	recommendedBy := make([]object.Account, 0, model.SuggestionRecommendedByMax)
@@ -492,14 +541,22 @@ func suggestionExtensionFor(candidate model.SuggestionCandidate, publications ma
 		}
 	}
 
-	if len(recommendedBy) == 0 {
-		return nil
+	if len(recommendedBy) > 0 {
+		return &suggestionExtension{
+			RecommendedBy: recommendedBy,
+			Interests:     slices.Clone(candidate.Interests),
+			Reason:        model.SuggestionReason(names, len(candidate.RecommendedBy)),
+		}
 	}
 
-	return &suggestionExtension{
-		RecommendedBy: recommendedBy,
-		Reason:        model.SuggestionReason(names, len(candidate.RecommendedBy)),
+	if candidate.HasInterests() {
+		return &suggestionExtension{
+			Interests: slices.Clone(candidate.Interests),
+			Reason:    model.SuggestionInterestReason(candidate.Interests),
+		}
 	}
+
+	return nil
 }
 
 // suggestionAccountName returns the name an account is shown by

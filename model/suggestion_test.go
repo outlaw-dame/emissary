@@ -129,3 +129,64 @@ func TestSuggestionCandidate_WireSources(t *testing.T) {
 	friend := SuggestionCandidate{ActorID: "d", Sources: []string{SuggestionSourceFriendsOfFriends}}
 	require.Equal(t, []string{SuggestionSourceFriendsOfFriends}, friend.WireSources())
 }
+
+// TestSuggestionCandidate_Interests records each interest once, never as a source, and tells an interest-only
+// candidate apart
+func TestSuggestionCandidate_Interests(t *testing.T) {
+
+	candidate := SuggestionCandidate{}
+	require.False(t, candidate.HasReason())
+
+	candidate.AddInterest("Writing")
+	candidate.AddInterest("writing")
+	candidate.AddInterest(" ")
+	candidate.AddInterest("poetry")
+
+	require.Equal(t, []string{"Writing", "poetry"}, candidate.Interests)
+	require.Empty(t, candidate.Sources)
+	require.True(t, candidate.HasReason())
+	require.True(t, candidate.IsInterestOnly())
+	require.Equal(t, []string{}, candidate.WireSources(), "an interest is never a Mastodon source")
+
+	candidate.AddSource(SuggestionSourceFriendsOfFriends)
+	require.False(t, candidate.IsInterestOnly())
+
+	picked := SuggestionCandidate{Interests: []string{"books"}, RecommendedBy: []primitive.ObjectID{primitive.NewObjectID()}}
+	require.False(t, picked.IsInterestOnly())
+}
+
+// TestCompareSuggestionCandidates_Interests ranks interests after hand-picked accounts, by matched tags, then by
+// activity, and leaves the order of candidates without interests as it was
+func TestCompareSuggestionCandidates_Interests(t *testing.T) {
+
+	featured := SuggestionCandidate{ActorID: "featured", Sources: []string{SuggestionSourceFeatured}, Order: 9}
+	picked := SuggestionCandidate{ActorID: "picked", RecommendedBy: []primitive.ObjectID{primitive.NewObjectID()}, Order: 8}
+	twoTags := SuggestionCandidate{ActorID: "two", Interests: []string{"a", "b"}, ActiveUntil: 10, Order: 7}
+	oneTagActive := SuggestionCandidate{ActorID: "one-active", Interests: []string{"a"}, ActiveUntil: 30, Order: 6}
+	oneTagQuiet := SuggestionCandidate{ActorID: "one-quiet", Interests: []string{"b"}, ActiveUntil: 20, Order: 1}
+	friend := SuggestionCandidate{ActorID: "friend", Sources: []string{SuggestionSourceFriendsOfFriends}, FriendCount: 5, Order: 2}
+	popular := SuggestionCandidate{ActorID: "popular", Sources: []string{SuggestionSourceMostFollowed}, PopularRank: 1, Order: 0}
+
+	list := []SuggestionCandidate{popular, oneTagQuiet, friend, twoTags, picked, oneTagActive, featured}
+	slices.SortStableFunc(list, CompareSuggestionCandidates)
+
+	order := make([]string, 0, len(list))
+	for _, candidate := range list {
+		order = append(order, candidate.ActorID)
+	}
+
+	require.Equal(t, []string{"featured", "picked", "two", "one-active", "one-quiet", "friend", "popular"}, order)
+
+	// Without interests, the existing order holds whatever ActiveUntil says
+	a := SuggestionCandidate{Sources: []string{SuggestionSourceMostFollowed}, ActiveUntil: 1, Order: 0}
+	b := SuggestionCandidate{Sources: []string{SuggestionSourceMostFollowed}, ActiveUntil: 99, Order: 1}
+	require.Negative(t, CompareSuggestionCandidates(a, b))
+}
+
+// TestSuggestionInterestReason names one, two, or several hashtags, each with one "#"
+func TestSuggestionInterestReason(t *testing.T) {
+	require.Equal(t, "", SuggestionInterestReason(nil))
+	require.Equal(t, "Based on your interest in #Writing", SuggestionInterestReason([]string{"#Writing"}))
+	require.Equal(t, "Based on your interests in #writing and #poetry", SuggestionInterestReason([]string{"writing", " ", "poetry"}))
+	require.Equal(t, "Based on your interests in #a, #b, and #c", SuggestionInterestReason([]string{"a", "b", "c"}))
+}

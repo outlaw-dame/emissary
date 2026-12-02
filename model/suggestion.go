@@ -92,6 +92,8 @@ type SuggestionCandidate struct {
 	RecommendedBy []primitive.ObjectID // The publications the User follows or subscribes to whose Recommends lists include it, in order
 	FriendCount   int                  // How many local accounts the User follows publicly follow it
 	PopularRank   int                  // Its rank among FediDB's popular accounts (1 is first); 0 when not ranked
+	Interests     []string             // The hashtags the User follows that the account features, in the User's spelling and follow order (Emissary's extension only)
+	ActiveUntil   int64                // Unix seconds until which a remote account counts as active (RemoteProfile.ActiveUntil); 0 for a local account
 	Order         int                  // When it was first found, so that equal candidates keep a stable order
 }
 
@@ -131,6 +133,41 @@ func (candidate *SuggestionCandidate) AddSource(source string) {
 	candidate.Sources = append(candidate.Sources, source)
 }
 
+// AddInterest records a hashtag the User follows that the account features, once (compared without regard to
+// case).  It never adds a value to Sources: Mastodon has no name for this reason.
+func (candidate *SuggestionCandidate) AddInterest(name string) {
+
+	name = strings.TrimSpace(name)
+
+	if name == "" {
+		return
+	}
+
+	for _, existing := range candidate.Interests {
+		if strings.EqualFold(existing, name) {
+			return
+		}
+	}
+
+	candidate.Interests = append(candidate.Interests, name)
+}
+
+// HasInterests returns TRUE when the account features at least one hashtag the User follows
+func (candidate SuggestionCandidate) HasInterests() bool {
+	return len(candidate.Interests) > 0
+}
+
+// IsInterestOnly returns TRUE when the account's only reason is the User's interests: no Mastodon source, and no
+// publication's pick.  Such a candidate has no value Mastodon defines, so it reaches only clients that ask for it.
+func (candidate SuggestionCandidate) IsInterestOnly() bool {
+	return candidate.HasInterests() && (len(candidate.Sources) == 0) && (len(candidate.RecommendedBy) == 0)
+}
+
+// HasReason returns TRUE when the candidate carries any reason at all
+func (candidate SuggestionCandidate) HasReason() bool {
+	return (len(candidate.Sources) > 0) || (len(candidate.RecommendedBy) > 0) || candidate.HasInterests()
+}
+
 // AddRecommendedBy records a publication whose list includes the candidate, once
 func (candidate *SuggestionCandidate) AddRecommendedBy(publicationID primitive.ObjectID) {
 
@@ -142,8 +179,10 @@ func (candidate *SuggestionCandidate) AddRecommendedBy(publicationID primitive.O
 }
 
 // CompareSuggestionCandidates orders candidates as they are suggested: staff picks first, then the most
-// recommending publications, then the most friends who follow it, then FediDB's popular accounts by their
-// rank, and finally the order in which they were found.
+// recommending publications, then the most of the User's followed hashtags it features (the most recently
+// active first), then the most friends who follow it, then FediDB's popular
+// accounts by their rank, and finally the order in which they were found.  A candidate list built without
+// interests carries none, so the interest steps never separate two of its candidates.
 func CompareSuggestionCandidates(a SuggestionCandidate, b SuggestionCandidate) int {
 
 	if aFeatured, bFeatured := a.HasSource(SuggestionSourceFeatured), b.HasSource(SuggestionSourceFeatured); aFeatured != bFeatured {
@@ -155,6 +194,18 @@ func CompareSuggestionCandidates(a SuggestionCandidate, b SuggestionCandidate) i
 
 	if len(a.RecommendedBy) != len(b.RecommendedBy) {
 		return len(b.RecommendedBy) - len(a.RecommendedBy)
+	}
+
+	if len(a.Interests) != len(b.Interests) {
+		return len(b.Interests) - len(a.Interests)
+	}
+
+	// Two candidates with as many matched interests: the more recently active first
+	if a.HasInterests() && b.HasInterests() && (a.ActiveUntil != b.ActiveUntil) {
+		if a.ActiveUntil > b.ActiveUntil {
+			return -1
+		}
+		return 1
 	}
 
 	if a.FriendCount != b.FriendCount {
@@ -212,4 +263,32 @@ func SuggestionReason(names []string, total int) string {
 	}
 
 	return "Recommended by " + strings.Join(names, ", ") + ", and " + strconv.Itoa(others) + " others"
+}
+
+// SuggestionInterestReason returns the plain-text sentence that names the hashtags the User follows that an
+// account features, such as "Based on your interest in #writing" or "Based on your interests in #writing,
+// #poetry, and #books".  The names are written as given, each with one "#".
+func SuggestionInterestReason(names []string) string {
+
+	tags := make([]string, 0, len(names))
+
+	for _, name := range names {
+		if name = strings.TrimLeft(strings.TrimSpace(name), "#"); name != "" {
+			tags = append(tags, "#"+name)
+		}
+	}
+
+	switch len(tags) {
+
+	case 0:
+		return ""
+
+	case 1:
+		return "Based on your interest in " + tags[0]
+
+	case 2:
+		return "Based on your interests in " + tags[0] + " and " + tags[1]
+	}
+
+	return "Based on your interests in " + strings.Join(tags[:len(tags)-1], ", ") + ", and " + tags[len(tags)-1]
 }

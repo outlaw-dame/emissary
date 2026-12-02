@@ -343,3 +343,106 @@ func keys(value map[string]any) []string {
 	}
 	return result
 }
+
+// TestSuggestionsIncludeInterests reads Emissary's opt-in parameter, and nothing else turns it on
+func TestSuggestionsIncludeInterests(t *testing.T) {
+
+	for _, value := range []string{"true", "TRUE", " 1 ", "on"} {
+		require.True(t, suggestionsIncludeInterests(value), value)
+	}
+
+	for _, value := range []string{"", "false", "0", "yes please", "interests"} {
+		require.False(t, suggestionsIncludeInterests(value), value)
+	}
+}
+
+// interestTestCandidates returns one candidate of each kind that interests can touch
+func interestTestCandidates(paper primitive.ObjectID) ([]model.SuggestionCandidate, map[string]object.Account, map[primitive.ObjectID]object.Account) {
+
+	candidates := []model.SuggestionCandidate{
+		{ActorID: "https://remote.example/users/picked", Sources: []string{}, RecommendedBy: []primitive.ObjectID{paper}, Interests: []string{"Writing"}},
+		{ActorID: "https://remote.example/users/writer", Sources: []string{}, Interests: []string{"Writing", "poetry"}},
+		{ActorID: "https://remote.example/users/friend", Sources: []string{model.SuggestionSourceFriendsOfFriends}, Interests: []string{"poetry"}},
+		{ActorID: "https://remote.example/users/popular", Sources: []string{model.SuggestionSourceMostFollowed}},
+	}
+
+	accounts := map[string]object.Account{
+		"https://remote.example/users/picked":  {ID: "u_picked", Username: "picked"},
+		"https://remote.example/users/writer":  {ID: "u_writer", Username: "writer"},
+		"https://remote.example/users/friend":  {ID: "u_friend", Username: "friend"},
+		"https://remote.example/users/popular": {ID: "u_popular", Username: "popular"},
+	}
+
+	publications := map[primitive.ObjectID]object.Account{
+		paper: {ID: "paper", Username: "paper", DisplayName: "The Slow Hour"},
+	}
+
+	return candidates, accounts, publications
+}
+
+// TestBuildSuggestions_InterestsOptedIn sends an interest-only account with an empty `sources`, `source: global`,
+// and the matched tags in the extension; an account that also has a Mastodon source keeps it and gains them
+func TestBuildSuggestions_InterestsOptedIn(t *testing.T) {
+
+	candidates, accounts, publications := interestTestCandidates(primitive.NewObjectID())
+	result := buildSuggestions(suggestionsForClient(candidates, true), accounts, publications, 40)
+	require.Len(t, result, 4)
+
+	// A publication's pick names the publication, and still lists the interests
+	require.Equal(t, []string{"featured"}, result[0].Sources)
+	require.Equal(t, "Recommended by The Slow Hour", result[0].Emissary.Reason)
+	require.Equal(t, []string{"Writing"}, result[0].Emissary.Interests)
+
+	// Interest only: no value Mastodon does not define
+	require.Equal(t, "global", result[1].Source)
+	require.Equal(t, []string{}, result[1].Sources)
+	require.Equal(t, []string{"Writing", "poetry"}, result[1].Emissary.Interests)
+	require.Equal(t, "Based on your interests in #Writing and #poetry", result[1].Emissary.Reason)
+
+	encoded, err := json.Marshal(result[1])
+	require.NoError(t, err)
+
+	decoded := map[string]any{}
+	require.NoError(t, json.Unmarshal(encoded, &decoded))
+	require.Equal(t, []any{}, decoded["sources"], "an empty list, never null and never an invented value")
+	require.Equal(t, "global", decoded["source"])
+
+	extension := decoded["emissary"].(map[string]any)
+	require.ElementsMatch(t, []string{"interests", "reason"}, keys(extension), "no empty recommended_by")
+	require.Equal(t, []any{"Writing", "poetry"}, extension["interests"])
+
+	// A friends_of_friends account keeps its source and gains its interests
+	require.Equal(t, []string{"friends_of_friends"}, result[2].Sources)
+	require.Equal(t, "past_interactions", result[2].Source)
+	require.Equal(t, []string{"poetry"}, result[2].Emissary.Interests)
+	require.Equal(t, "Based on your interest in #poetry", result[2].Emissary.Reason)
+
+	require.Nil(t, result[3].Emissary)
+}
+
+// TestBuildSuggestions_InterestsNotRequested leaves out every interest-only account, and every interest, so a
+// client that did not ask receives what it received before interests existed
+func TestBuildSuggestions_InterestsNotRequested(t *testing.T) {
+
+	candidates, accounts, publications := interestTestCandidates(primitive.NewObjectID())
+
+	// The same candidates with no interest at all, as Query returns them without the flag
+	plain := make([]model.SuggestionCandidate, 0)
+	for _, candidate := range candidates {
+		if !candidate.IsInterestOnly() {
+			candidate.Interests = nil
+			plain = append(plain, candidate)
+		}
+	}
+
+	withInterests, err := json.Marshal(buildSuggestions(suggestionsForClient(candidates, false), accounts, publications, 40))
+	require.NoError(t, err)
+
+	without, err := json.Marshal(buildSuggestions(plain, accounts, publications, 40))
+	require.NoError(t, err)
+
+	require.Equal(t, string(without), string(withInterests), "byte-for-byte the answer without interests")
+	require.NotContains(t, string(withInterests), "interests")
+	require.NotContains(t, string(withInterests), "u_writer")
+	require.Contains(t, string(withInterests), `"recommended_by"`, "a publication's pick still names its publication")
+}
