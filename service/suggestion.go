@@ -24,6 +24,9 @@ const (
 	suggestionMinFriends           = 2     // Followers among the User's friends that make friends_of_friends
 	suggestionMaxPublications      = 100   // Publications whose Recommends lists are read
 	suggestionMaxPopular           = 200   // FediDB popular accounts read
+	suggestionMaxInterestTags      = 20    // The User's followed hashtags read for interest, newest first
+	suggestionMaxInterestProfiles  = 200   // Remote accounts read that feature one of those hashtags
+	suggestionMaxInterestUsers     = 100   // Local Users read that feature one of those hashtags
 	suggestionMaxQueuedRefreshes   = 10    // Unread remote accounts queued for a profile read per request (see RemoteProfile.QueueUnread)
 	suggestionMaxDismissals        = 2000  // Dismissals kept per User; past it, a dismissal is not recorded
 	suggestionRefreshSourceName    = "suggestions"
@@ -40,6 +43,7 @@ type Suggestion struct {
 	recommendationService *Recommendation
 	remoteProfileService  *RemoteProfile
 	ruleService           *Rule
+	tagFollowService      *TagFollow
 	host                  string
 }
 
@@ -56,6 +60,7 @@ func (service *Suggestion) Refresh(factory *Factory) {
 	service.recommendationService = factory.Recommendation()
 	service.remoteProfileService = factory.RemoteProfile()
 	service.ruleService = factory.Rule()
+	service.tagFollowService = factory.TagFollow()
 	service.host = factory.Host()
 }
 
@@ -153,8 +158,10 @@ type SuggestionList struct {
 // Query returns the accounts to suggest to a User, best first, at most maxResults of them.  Every reason on a
 // candidate is true today, and every account the User follows, has asked to follow, blocks, mutes (or whose
 // domain they or the server block), or dismissed is left out, as is every account that refused to be
-// recommended.
-func (service *Suggestion) Query(session data.Session, user *model.User, maxResults int, now time.Time) (SuggestionList, error) {
+// recommended.  With includeInterests, accounts that feature hashtags the User follows are suggested too, and
+// every candidate names the ones it matches (Interests); without it, no interest is read, and the list is
+// exactly what it would be if that source did not exist.
+func (service *Suggestion) Query(session data.Session, user *model.User, maxResults int, now time.Time, includeInterests bool) (SuggestionList, error) {
 
 	const location = "service.Suggestion.Query"
 
@@ -236,6 +243,13 @@ func (service *Suggestion) Query(session data.Session, user *model.User, maxResu
 		candidate.AddSource(model.SuggestionSourceMostFollowed)
 		candidate.PopularRank = remoteProfilePopularRank(profile)
 		result.Profiles[profile.ActorID] = profile
+	}
+
+	// 5. Interests: accounts that feature hashtags the User follows (Emissary's extension only, and only on request)
+	if includeInterests {
+		if err := service.addInterests(session, user, merger, &result, now); err != nil {
+			return result, derp.Wrap(err, location, "Reading interests", user.UserID)
+		}
 	}
 
 	// Remove everyone the User follows, and the User themself
@@ -476,6 +490,92 @@ func (service *Suggestion) addFriendsOfFriends(session data.Session, userID prim
 	return nil
 }
 
+// addInterests adds the accounts that feature at least one of the hashtags the User follows (the newest
+// suggestionMaxInterestTags of them), naming on each candidate which of the User's tags it matched.  Remote
+// accounts come from stored profiles that are recommendable today (RemoteProfile.QueryRecommendableByTags), so
+// an interest is never a reason to suggest an account never read; local Users must be public and discoverable
+// here, and pass removeRefusing's checks like every other local candidate.  Both reads are bounded.  Matching is
+// by NormalizeHashtag on both sides, so a tag's spelling (case, accents, "#") never decides it.
+func (service *Suggestion) addInterests(session data.Session, user *model.User, merger *suggestionMerger, result *SuggestionList, now time.Time) error {
+
+	const location = "service.Suggestion.addInterests"
+
+	if service.tagFollowService == nil {
+		return nil
+	}
+
+	follows, err := service.tagFollowService.QueryByUser(session, user.UserID, exp.All(), option.MaxRows(suggestionMaxInterestTags))
+
+	if err != nil {
+		return derp.Wrap(err, location, "Loading followed hashtags", user.UserID)
+	}
+
+	interests := newSuggestionInterests(follows)
+
+	if interests.isEmpty() {
+		return nil
+	}
+
+	spellings := interests.spellings()
+
+	// Local Users whose profile hashtags match, compared without regard to case (idx_User_Hashtags)
+	users, err := service.userService.Query(session,
+		exp.In("hashtags", spellings).
+			AndEqual("isPublic", true).
+			AndEqual("isDiscoverable", true).
+			AndNotEqual("noRecommend", true).
+			AndNotEqual("_id", user.UserID),
+		option.Fields("_id", "profileUrl", "hashtags"),
+		option.CaseSensitive(false),
+		option.SortAsc("_id"),
+		option.MaxRows(suggestionMaxInterestUsers),
+	)
+
+	if err != nil {
+		return derp.Wrap(err, location, "Querying local Users by hashtag")
+	}
+
+	// Remote accounts, most recently active first
+	profiles, err := service.remoteProfileService.QueryRecommendableByTags(session, spellings, now, suggestionMaxInterestProfiles)
+
+	if err != nil {
+		return derp.Wrap(err, location, "Querying RemoteProfiles by featured hashtag")
+	}
+
+	for _, localUser := range users {
+
+		if localUser.ProfileURL == "" {
+			continue
+		}
+
+		for _, name := range interests.match(localUser.FeaturedTags()) {
+			merger.get(localUser.ProfileURL).AddInterest(name)
+		}
+	}
+
+	for _, profile := range profiles {
+
+		matches := interests.match(profile.FeaturedTags)
+
+		if (len(matches) == 0) || (profile.ActorID == "") {
+			continue
+		}
+
+		candidate := merger.get(profile.ActorID)
+		candidate.ActiveUntil = profile.ActiveUntil
+
+		for _, name := range matches {
+			candidate.AddInterest(name)
+		}
+
+		if _, exists := result.Profiles[profile.ActorID]; !exists {
+			result.Profiles[profile.ActorID] = profile
+		}
+	}
+
+	return nil
+}
+
 // removeDismissedAndFiltered removes the accounts the User dismissed, and those an ACTOR or DOMAIN rule of the
 // User (or of the whole server) blocks or mutes
 func (service *Suggestion) removeDismissedAndFiltered(session data.Session, userID primitive.ObjectID, candidates []model.SuggestionCandidate, now time.Time) ([]model.SuggestionCandidate, error) {
@@ -691,12 +791,107 @@ func (merger *suggestionMerger) list() []model.SuggestionCandidate {
 		// Every ID in order was added to byActor in get(); the check keeps that invariant explicit
 		candidate, exists := merger.byActor[actorID]
 
-		if !exists || (candidate == nil) || (actorID == "") || ((len(candidate.Sources) == 0) && (len(candidate.RecommendedBy) == 0)) {
+		if !exists || (candidate == nil) || (actorID == "") || !candidate.HasReason() {
 			continue
 		}
 
 		candidate.Sources = model.SuggestionSources(candidate.Sources)
 		result = append(result, *candidate)
+	}
+
+	return result
+}
+
+// suggestionInterests is the User's followed hashtags, as interest matching reads them: each normalized value
+// mapped to the User's own spelling, in the User's follow order (newest first)
+type suggestionInterests struct {
+	names  map[string]string // NormalizeHashtag value => the User's spelling
+	order  map[string]int    // NormalizeHashtag value => its place in the User's follows
+	values []string          // NormalizeHashtag values, in the User's follow order
+}
+
+// newSuggestionInterests reads the User's TagFollows (newest first, as TagFollow.QueryByUser returns them)
+func newSuggestionInterests(follows []model.TagFollow) suggestionInterests {
+
+	result := suggestionInterests{
+		names:  make(map[string]string, len(follows)),
+		order:  make(map[string]int, len(follows)),
+		values: make([]string, 0, len(follows)),
+	}
+
+	for _, follow := range follows {
+
+		value, ok := model.NormalizeHashtag(follow.Value)
+
+		if !ok {
+			continue
+		}
+
+		if _, exists := result.names[value]; exists {
+			continue
+		}
+
+		name := strings.TrimLeft(strings.TrimSpace(follow.Name), "#＃")
+
+		if name == "" {
+			name = value
+		}
+
+		result.names[value] = name
+		result.order[value] = len(result.values)
+		result.values = append(result.values, value)
+	}
+
+	return result
+}
+
+// isEmpty returns TRUE when the User follows no hashtag that can be matched
+func (interests suggestionInterests) isEmpty() bool {
+	return len(interests.values) == 0
+}
+
+// spellings returns every spelling a stored tag may have for the User's followed hashtags: the normalized value,
+// the User's own spelling, and model.ToToken of it (which RemoteProfile.FeaturedTags and SearchTags use, and
+// which keeps hyphens that NormalizeHashtag drops).  It only widens the query; match decides.
+func (interests suggestionInterests) spellings() []string {
+
+	result := make([]string, 0, len(interests.values)*3)
+
+	for _, value := range interests.values {
+		name := interests.names[value]
+		result = append(result, value, name, model.ToToken(name))
+	}
+
+	return uniqueStrings(result)
+}
+
+// match returns the User's spelling of each followed hashtag among the provided tags, each once, in the User's
+// follow order (newest first)
+func (interests suggestionInterests) match(tags []string) []string {
+
+	found := make([]string, 0)
+
+	for _, tag := range tags {
+
+		value, ok := model.NormalizeHashtag(tag)
+
+		if !ok {
+			continue
+		}
+
+		if _, followed := interests.names[value]; followed && !slices.Contains(found, value) {
+			found = append(found, value)
+		}
+	}
+
+	slices.SortFunc(found, func(a string, b string) int {
+		return interests.order[a] - interests.order[b]
+	})
+
+	result := make([]string, 0, len(found))
+
+	for _, value := range found {
+		result = append(result, interests.names[value])
 	}
 
 	return result

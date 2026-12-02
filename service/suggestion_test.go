@@ -188,3 +188,47 @@ func TestBlockingOwners(t *testing.T) {
 
 	require.Equal(t, map[primitive.ObjectID]bool{blocker: true}, result)
 }
+
+// TestSuggestionInterests matches by NormalizeHashtag on both sides, answers in the User's spelling and follow
+// order, and widens the query to every stored spelling
+func TestSuggestionInterests(t *testing.T) {
+
+	follows := []model.TagFollow{
+		{Name: "Writing", Value: "writing"},
+		{Name: "#Café", Value: "cafe"},
+		{Name: "science-fiction", Value: "sciencefiction"},
+		{Name: "writing", Value: "writing"}, // the same tag twice
+		{Name: "", Value: "poetry"},
+		{Name: "bad", Value: "123"}, // not a hashtag
+	}
+
+	interests := newSuggestionInterests(follows)
+	require.False(t, interests.isEmpty())
+
+	require.Equal(t, []string{"Writing", "poetry"}, interests.match([]string{"poetry", "WRITING", "#writing", "books"}), "the User's spelling, in follow order, each once")
+	require.Equal(t, []string{"Café"}, interests.match([]string{"café"}))
+	require.Equal(t, []string{"science-fiction"}, interests.match([]string{"science-fiction"}), "a ToToken spelling with a hyphen still matches")
+	require.Empty(t, interests.match([]string{"books", ""}))
+
+	spellings := interests.spellings()
+	for _, value := range []string{"writing", "Writing", "cafe", "Café", "café", "sciencefiction", "science-fiction", "poetry"} {
+		require.Contains(t, spellings, value)
+	}
+
+	require.True(t, newSuggestionInterests(nil).isEmpty())
+}
+
+// TestSuggestionMerger_InterestOnly keeps an account suggested only for the User's interests, with no source
+func TestSuggestionMerger_InterestOnly(t *testing.T) {
+
+	merger := newSuggestionMerger()
+	merger.get("https://remote.example/users/a").AddSource(model.SuggestionSourceMostFollowed)
+	merger.get("https://remote.example/users/b").AddInterest("writing")
+	merger.get("https://remote.example/users/a").AddInterest("poetry")
+
+	list := merger.list()
+	require.Len(t, list, 2)
+	require.Equal(t, []string{"poetry"}, list[0].Interests)
+	require.True(t, list[1].IsInterestOnly())
+	require.Equal(t, []string{}, list[1].Sources)
+}

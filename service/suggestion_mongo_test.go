@@ -30,6 +30,7 @@ func newSuggestionTestService(domain *Domain) *Suggestion {
 		recommendationService: &Recommendation{userService: &User{}, remoteProfileService: &RemoteProfile{}, host: suggestionTestHost},
 		remoteProfileService:  &RemoteProfile{},
 		ruleService:           &Rule{},
+		tagFollowService:      &TagFollow{},
 		host:                  suggestionTestHost,
 	}
 }
@@ -184,7 +185,7 @@ func TestSuggestion_Query(t *testing.T) {
 	viewer := model.NewUser()
 	require.NoError(t, service.userService.LoadByID(session, viewerID, &viewer))
 
-	list, err := service.Query(session, &viewer, 40, now)
+	list, err := service.Query(session, &viewer, 40, now, false)
 	require.NoError(t, err)
 
 	actorIDs := make([]string, 0, len(list.Candidates))
@@ -212,11 +213,11 @@ func TestSuggestion_Query(t *testing.T) {
 	require.Len(t, session.tasks.Drain(), 1)
 
 	// Asked again, by this server or another, it is not queued again until remoteProfileRequeueAfter passes
-	_, err = service.Query(session, &viewer, 40, now)
+	_, err = service.Query(session, &viewer, 40, now, false)
 	require.NoError(t, err)
 	require.Empty(t, session.tasks.Drain())
 
-	_, err = service.Query(session, &viewer, 40, now.Add(remoteProfileRequeueAfter+time.Minute))
+	_, err = service.Query(session, &viewer, 40, now.Add(remoteProfileRequeueAfter+time.Minute), false)
 	require.NoError(t, err)
 	require.Len(t, session.tasks.Drain(), 1)
 }
@@ -302,4 +303,78 @@ func TestSuggestion_DismissalCap(t *testing.T) {
 	count, err := database.Collection("SuggestionDismissal").CountDocuments(ctx, bson.M{"userId": userID})
 	require.NoError(t, err)
 	require.Equal(t, int64(suggestionMaxDismissals), count)
+}
+
+// TestSuggestion_QueryInterests suggests accounts that feature the hashtags the User follows, only when asked,
+// and only those that consent: a recommendable remote profile and a public, discoverable local User
+func TestSuggestion_QueryInterests(t *testing.T) {
+
+	database := newDomainTestDatabase(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	insert := func(collection string, document bson.M) {
+		document["deleteDate"] = 0
+		_, err := database.Collection(collection).InsertOne(ctx, document)
+		require.NoError(t, err)
+	}
+
+	local := func(username string) string { return suggestionTestHost + "/@" + username }
+	remote := func(username string) string { return "https://remote.example/users/" + username }
+
+	addUser := func(username string, isDiscoverable bool, hashtags []string) primitive.ObjectID {
+		userID := primitive.NewObjectID()
+		insert("User", bson.M{
+			"_id": userID, "username": username, "displayName": username, "profileUrl": local(username),
+			"accountType": model.AccountTypeStandard, "isPublic": true, "isDiscoverable": isDiscoverable, "hashtags": hashtags,
+		})
+		return userID
+	}
+
+	profile := func(actorID string, activeUntil int64, tags []string) {
+		insert("RemoteProfile", bson.M{
+			"_id": primitive.NewObjectID(), "actorId": actorID, "featuredTags": tags,
+			"isBot": false, "isSuspended": false, "isMemorial": false, "movedTo": "", "isOptedOut": false, "isUnavailable": false,
+			"activeUntil": activeUntil, "fetchedDate": now.Unix(), "sources": bson.M{},
+		})
+	}
+
+	viewerID := addUser("viewer", false, []string{"Writing"})
+	addUser("local-writer", true, []string{"Writing", "Books"})
+	addUser("local-shy", false, []string{"writing"})
+
+	profile(remote("two-tags"), now.Add(time.Hour).Unix(), []string{"poetry", "writing"})
+	profile(remote("busy"), now.Add(48*time.Hour).Unix(), []string{"writing"})
+	profile(remote("quiet"), now.Add(-time.Hour).Unix(), []string{"writing"})
+	profile(remote("other"), now.Add(time.Hour).Unix(), []string{"cooking"})
+
+	insert("TagFollow", bson.M{"_id": primitive.NewObjectID(), "userId": viewerID, "name": "Writing", "value": "writing", "createDate": 2})
+	insert("TagFollow", bson.M{"_id": primitive.NewObjectID(), "userId": viewerID, "name": "poetry", "value": "poetry", "createDate": 1})
+
+	session := spoolingSession{Session: newStreamTokenSession(t, database), tasks: postcommit.NewTasks()}
+	service := newSuggestionTestService(nil)
+
+	viewer := model.NewUser()
+	require.NoError(t, service.userService.LoadByID(session, viewerID, &viewer))
+
+	// Not asked: nothing is suggested for an interest
+	list, err := service.Query(session, &viewer, 40, now, false)
+	require.NoError(t, err)
+	require.Empty(t, list.Candidates)
+
+	// Asked: two matched tags first, then one, the most recently active first; the local User has no activity date
+	list, err = service.Query(session, &viewer, 40, now, true)
+	require.NoError(t, err)
+
+	actorIDs := make([]string, 0, len(list.Candidates))
+	for _, candidate := range list.Candidates {
+		actorIDs = append(actorIDs, candidate.ActorID)
+		require.True(t, candidate.IsInterestOnly(), candidate.ActorID)
+	}
+
+	require.Equal(t, []string{remote("two-tags"), remote("busy"), local("local-writer")}, actorIDs)
+	require.Equal(t, []string{"Writing", "poetry"}, list.Candidates[0].Interests, "the User's spelling, in follow order")
+	require.Equal(t, []string{"Writing"}, list.Candidates[2].Interests)
+	require.False(t, list.Candidates[2].LocalUserID.IsZero())
+	require.Empty(t, session.tasks.Drain(), "an interest never queues a read")
 }

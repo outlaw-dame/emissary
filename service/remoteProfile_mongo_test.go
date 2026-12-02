@@ -124,7 +124,7 @@ func TestRemoteProfile_RefreshAndRecommend(t *testing.T) {
 	_, err = service.RefreshFromActor(session, remoteActor(refuser, "Poems. #NoLLMs", true), nil)
 	require.NoError(t, err)
 
-	found, err := service.QueryRecommendableByTags(session, []string{"poetry"}, 10)
+	found, err := service.QueryRecommendableByTags(session, []string{"poetry"}, time.Now(), 10)
 	require.NoError(t, err)
 	require.Len(t, found, 1, "only the account that did not refuse")
 	require.Equal(t, writer, found[0].ActorID)
@@ -162,7 +162,7 @@ func TestRemoteProfile_RefreshAndRecommend(t *testing.T) {
 	_, err = service.RefreshFromActor(session, remoteActor(writer, "Poems. NoBot", true), nil)
 	require.NoError(t, err)
 
-	found, err = service.QueryRecommendableByTags(session, []string{"poetry"}, 10)
+	found, err = service.QueryRecommendableByTags(session, []string{"poetry"}, time.Now(), 10)
 	require.NoError(t, err)
 	require.Empty(t, found)
 }
@@ -469,13 +469,13 @@ func TestRemoteProfile_UnavailableStopsRecommending(t *testing.T) {
 	_, err := service.RefreshFromActor(session, remoteActor(actorID, "Poems.", true), nil)
 	require.NoError(t, err)
 
-	found, err := service.QueryRecommendableByTags(session, []string{"poetry"}, 10)
+	found, err := service.QueryRecommendableByTags(session, []string{"poetry"}, time.Now(), 10)
 	require.NoError(t, err)
 	require.Len(t, found, 1)
 
 	require.NoError(t, service.MarkUnavailable(session, actorID, 410))
 
-	found, err = service.QueryRecommendableByTags(session, []string{"poetry"}, 10)
+	found, err = service.QueryRecommendableByTags(session, []string{"poetry"}, time.Now(), 10)
 	require.NoError(t, err)
 	require.Empty(t, found)
 

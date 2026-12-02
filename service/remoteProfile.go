@@ -461,14 +461,21 @@ func (service *RemoteProfile) QueryByActorIDs(session data.Session, actorIDs []s
 	return result, nil
 }
 
-// QueryRecommendableByTags returns recommendable accounts that feature any of the provided hashtags
-func (service *RemoteProfile) QueryRecommendableByTags(session data.Session, tags []string, maxRows int) ([]model.RemoteProfile, error) {
+// QueryRecommendableByTags returns the accounts that feature any of the provided hashtags (as stored: see
+// interestTags) and that are recommendable on the provided day, most recently active first, at most maxRows of
+// them.  idx_RemoteProfile_FeaturedTags serves the filter.  Every reader must pass the real time, because
+// activity is judged on the day of the query.
+func (service *RemoteProfile) QueryRecommendableByTags(session data.Session, tags []string, now time.Time, maxRows int) ([]model.RemoteProfile, error) {
 
 	result := make([]model.RemoteProfile, 0)
 
-	criteria := exp.In("featuredTags", tags).And(recommendableCriteria(time.Now()))
+	if len(tags) == 0 {
+		return result, nil
+	}
 
-	if err := service.collection(session).Query(&result, notDeleted(criteria), option.MaxRows(int64(maxRows))); err != nil {
+	criteria := exp.In("featuredTags", tags).And(recommendableCriteria(now))
+
+	if err := service.collection(session).Query(&result, notDeleted(criteria), option.SortDesc("activeUntil"), option.MaxRows(int64(maxRows))); err != nil {
 		return nil, derp.Wrap(err, "service.RemoteProfile.QueryRecommendableByTags", "Querying RemoteProfiles")
 	}
 
