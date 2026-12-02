@@ -308,10 +308,13 @@ func (service *Recommendation) Add(session data.Session, owner *model.User, acto
 		return result, derp.Wrap(err, location, "Saving Recommendation", owner.UserID)
 	}
 
-	// Tell a local account it was recommended.  A failed notification does not undo the recommendation.
+	// Tell a local account it was recommended.  The Notification is written in the caller's session, which
+	// for every POST is the request's transaction, so a failed write aborts that transaction and the
+	// recommendation is not saved either.  The error is returned rather than reported, so the caller learns
+	// that the add failed instead of answering as if it had succeeded.
 	if target.LocalUser != nil {
-		if err := service.notificationService.NotifyRecommend(session, target.LocalUser, owner, &result); err != nil {
-			derp.Report(derp.Wrap(err, location, "Notifying the recommended User", result.RecommendationID))
+		if err := service.notificationService.NotifyRecommend(session, target.LocalUser, owner); err != nil {
+			return result, derp.Wrap(err, location, "Notifying the recommended User", result.RecommendationID)
 		}
 		return result, nil
 	}
@@ -387,11 +390,13 @@ func (service *Recommendation) Delete(session data.Session, ownerID primitive.Ob
 		if err := service.collection(session).Delete(&recommendation, "Deleted by owner"); err != nil {
 			return derp.Wrap(err, location, "Deleting Recommendation", recommendationID)
 		}
-		return nil
+	} else if err := service.collection(session).HardDelete(exp.Equal("_id", recommendationID).AndEqual("userId", ownerID)); err != nil {
+		return derp.Wrap(err, location, "Deleting Recommendation", recommendationID)
 	}
 
-	if err := service.collection(session).HardDelete(exp.Equal("_id", recommendationID).AndEqual("userId", ownerID)); err != nil {
-		return derp.Wrap(err, location, "Deleting Recommendation", recommendationID)
+	// The list no longer includes a local account, so neither does its notification
+	if err := service.retractNotification(session, ownerID, recommendation.ActorID); err != nil {
+		return derp.Wrap(err, location, "Retracting notification", recommendationID)
 	}
 
 	return nil
@@ -420,7 +425,36 @@ func (service *Recommendation) RemoveSelf(session data.Session, user *model.User
 		return derp.Wrap(err, location, "Marking Recommendation removed", ownerID)
 	}
 
+	// The User left this list, so the notification that told them about it goes too
+	if err := service.notificationService.RetractRecommend(session, ownerID, user.UserID); err != nil {
+		return derp.Wrap(err, location, "Retracting notification", ownerID)
+	}
+
 	return nil
+}
+
+// retractNotification deletes the RECOMMEND notification an owner's list sent the local account an actor ID
+// names.  A remote account was never notified, and a local account that no longer exists has nothing left to
+// delete, so both need nothing.
+func (service *Recommendation) retractNotification(session data.Session, ownerID primitive.ObjectID, actorID string) error {
+
+	if !service.isLocal(actorID) {
+		return nil
+	}
+
+	recipientID, err := service.userService.ParseProfileURL(session, actorID)
+
+	if err != nil {
+
+		// A User who cannot be found holds no notification to delete
+		if derp.IsNotFound(err) || derp.IsBadRequest(err) {
+			return nil
+		}
+
+		return derp.Wrap(err, "service.Recommendation.retractNotification", "Finding the recommended User", ownerID)
+	}
+
+	return service.notificationService.RetractRecommend(session, ownerID, recipientID)
 }
 
 // DeleteByUserID removes a deleted User from every list: their own list, every row naming them on anyone

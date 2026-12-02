@@ -155,23 +155,37 @@ func TestRecommendation_IsLocal(t *testing.T) {
 }
 
 // TestNotifyRecommend_Notification builds the RECOMMEND notification from the publication, without reading the
-// network: the actor is the publication, the object is its profile, and the activity id is stable per row
+// network: the actor is the publication, the object is its profile, and the activity id is stable per owner
+// and recipient, so deleting and adding the same account again finds the same Notification
 func TestNotifyRecommend_Notification(t *testing.T) {
 
+	const host = "https://local.example"
+
 	owner := newRecommendTestUser("paper", model.AccountTypeWriter)
+	owner.UserID = primitive.NewObjectID()
 	owner.DisplayName = "The Paper"
 	owner.RecommendsName = "<b>Who we read</b>"
 	recipient := newRecommendTestUser("writer", model.AccountTypeJournalist)
+	recipient.UserID = primitive.NewObjectID()
 
-	recommendation := model.NewRecommendation()
-	recommendation.UserID = owner.UserID
-	recommendation.ActorID = recipient.ActivityPubURL()
-
-	activity := recommendActivity(&recipient, &owner, &recommendation)
+	activity := recommendActivity(host, &recipient, &owner)
 
 	require.Equal(t, vocab.ActivityTypeAdd, activity.Type())
 	require.Equal(t, owner.ActivityPubURL(), activity.ActorID())
-	require.Equal(t, owner.ActivityPubURL()+"/recommends/"+recommendation.RecommendationID.Hex(), activity.ID())
+	require.Equal(t, host+"/@"+owner.UserID.Hex()+"/recommends/"+recipient.UserID.Hex(), activity.ID())
+
+	// RULE: The id names the pair, never a row, and does not follow a username change
+	require.Equal(t, activity.ID(), recommendActivityID(host, owner.UserID, recipient.UserID))
+	renamed := owner
+	renamed.Username = "newspaper"
+	renamed.ProfileURL = host + "/@newspaper"
+	require.Equal(t, activity.ID(), recommendActivity(host, &recipient, &renamed).ID())
+
+	// Another recipient, or another publication, is another notification
+	other := newRecommendTestUser("other", model.AccountTypeJournalist)
+	other.UserID = primitive.NewObjectID()
+	require.NotEqual(t, activity.ID(), recommendActivity(host, &other, &owner).ID())
+	require.NotEqual(t, activity.ID(), recommendActivityID(host, recipient.UserID, owner.UserID))
 
 	// The notification is judged by the publication's rule keys, and the bare object contributes nothing
 	keys := notificationMatchKeys(activity)
