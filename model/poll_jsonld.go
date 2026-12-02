@@ -270,3 +270,20 @@ func QuestionRecipientsInclude(question streams.Document, actorURL string) bool 
 
 	return false
 }
+
+// QuestionAddressedTo returns TRUE if a Question names this address (a collection, such as its
+// author's followers) among its recipients
+func QuestionAddressedTo(question streams.Document, address string) bool {
+
+	if address == "" {
+		return false
+	}
+
+	for _, recipient := range question.Recipients() {
+		if recipient == address {
+			return true
+		}
+	}
+
+	return false
+}

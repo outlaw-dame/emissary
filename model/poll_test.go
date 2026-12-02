@@ -277,3 +277,18 @@ func TestQuestionRecipientsInclude(t *testing.T) {
 	require.False(t, QuestionRecipientsInclude(direct, "https://d.example/users/mallory"))
 	require.False(t, QuestionRecipientsInclude(direct, ""))
 }
+
+// TestQuestionAddressedTo finds a followers-only poll's followers collection among its recipients
+func TestQuestionAddressedTo(t *testing.T) {
+
+	question := streams.NewDocument(mapof.Any{
+		"type":         "Question",
+		"attributedTo": "https://a.example/users/author",
+		"to":           []any{"https://a.example/users/author/followers"},
+	})
+
+	require.False(t, QuestionRecipientsInclude(question, "https://b.example/users/follower"))
+	require.True(t, QuestionAddressedTo(question, "https://a.example/users/author/followers"))
+	require.False(t, QuestionAddressedTo(question, "https://a.example/users/other/followers"))
+	require.False(t, QuestionAddressedTo(question, ""))
+}

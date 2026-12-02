@@ -702,3 +702,9 @@ func (stream *Stream) Update(other Stream) {
 	stream.ReplyPolicy = other.ReplyPolicy
 	stream.Journal = other.Journal
 }
+
+// PollUpdateID returns a fresh ID for one Update of this Stream's poll.  Each Update needs its own,
+// because receivers drop an activity whose ID they have already seen.
+func (stream Stream) PollUpdateID() string {
+	return stream.ActivityPubURL() + "#poll-updates/" + primitive.NewObjectID().Hex()
+}

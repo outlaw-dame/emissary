@@ -39,6 +39,12 @@ func (s StepVotePoll) Post(builder Builder, _ io.Writer) PipelineBehavior {
 		return Halt().WithError(WrapInlineError(builder.response(), derp.Validation("Sign in to vote")))
 	}
 
+	// RULE: Only someone who may see the post may vote on its poll.  The poll action itself is open
+	// to everyone, so this is checked against the post's own view action.
+	if !streamBuilder.UserCan("view") {
+		return Halt().WithError(derp.Forbidden(location, "You cannot vote on this poll"))
+	}
+
 	values, err := formdata.ParseBody(builder.request())
 
 	if err != nil {

@@ -51,8 +51,15 @@ func PollClose(factory *service.Factory, session data.Session, args mapof.Any) q
 
 	if pollURL := args.GetString("pollUrl"); pollURL != "" {
 
-		if err := factory.Poll().CloseRemote(session, pollURL); err != nil {
+		wait, err := factory.Poll().CloseRemote(session, pollURL)
+
+		if err != nil {
 			return queue.Error(derp.Wrap(err, location, "Closing remote poll", pollURL))
+		}
+
+		// The author extended the poll: wait for its new end
+		if wait > 0 {
+			return queue.Requeue(time.Duration(wait) * time.Second)
 		}
 
 		return queue.Success()

@@ -1,10 +1,13 @@
 package service
 
 import (
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/EmissarySocial/emissary/model"
+	"github.com/benpate/data"
+	"github.com/benpate/derp"
 	"github.com/benpate/hannibal/streams"
 	"github.com/benpate/hannibal/vocab"
 	"github.com/benpate/rosetta/mapof"
@@ -208,4 +211,86 @@ func TestNotify_PollUpdateIsQuiet(t *testing.T) {
 	// A zero service would panic on any database call, so returning nil proves nothing was written
 	notificationService := NewNotification()
 	require.NoError(t, notificationService.notifyFromCreateOrUpdate(nil, &user, activity))
+}
+
+// TestSendStreamUpdate_IsTransient: a poll's Update is one ActivityPub send with no outbox record and
+// no email.  The Poll service holds no Outbox (the service that records, emails, and announces), so
+// the only way out is sendTransient, which this test counts.
+func TestSendStreamUpdate_IsTransient(t *testing.T) {
+
+	author := model.NewUser()
+	author.ProfileURL = "https://local.example/@author"
+
+	stream := model.NewStream()
+	stream.URL = "https://local.example/" + stream.StreamID.Hex()
+	stream.Poll = model.StreamPoll{Options: []string{"Tea", "Coffee"}, EndDate: time.Now().Unix() + 3600}
+
+	sent := make([]mapof.Any, 0)
+	cached := 0
+
+	service := Poll{
+		streamJSONLD: func(data.Session, *model.Stream) mapof.Any {
+			return mapof.Any{"id": stream.URL, "type": "Question", "to": []any{vocab.NamespaceActivityStreamsPublic}}
+		},
+		cacheDocument: func(streams.Document) error { cached++; return nil },
+		sendTransient: func(_ data.Session, activity mapof.Any) error { sent = append(sent, activity); return nil },
+		remoteVoters: func(data.Session, string) ([]string, error) {
+			return []string{"https://remote.example/users/alice"}, nil
+		},
+	}
+
+	require.NoError(t, service.sendStreamUpdate(nil, &author, &stream))
+	require.Len(t, sent, 1)
+	require.Equal(t, 1, cached)
+
+	activity := streams.NewDocument(sent[0])
+	require.Equal(t, "Update", activity.Type())
+	require.Equal(t, author.ProfileURL, activity.ActorID())
+	require.Contains(t, activity.ID(), "#poll-updates/")
+	require.ElementsMatch(t, []string{vocab.NamespaceActivityStreamsPublic, author.ProfileURL + "/pub/followers", "https://remote.example/users/alice"}, activity.Recipients())
+}
+
+// TestPollUpdateActivity_KeepsTheAudience: a Circle-only poll's Update never gains Public or the
+// followers collection; it reaches the people it named and the people who voted
+func TestPollUpdateActivity_KeepsTheAudience(t *testing.T) {
+
+	object := mapof.Any{"id": "https://local.example/1", "type": "Question", "cc": []any{"https://remote.example/users/mentioned"}}
+	voters := []string{"https://remote.example/users/alice", "https://remote.example/users/mentioned", "https://local.example/@author"}
+
+	activity := streams.NewDocument(PollUpdateActivity(object, "https://local.example/@author", "https://local.example/@author/pub/followers", voters, "https://local.example/1#poll-updates/1"))
+
+	require.False(t, activity.IsPublic())
+	require.ElementsMatch(t, []string{"https://remote.example/users/mentioned", "https://remote.example/users/alice"}, activity.Recipients())
+}
+
+// TestValidateVote_Unpublished: a draft takes no votes
+func TestValidateVote_Unpublished(t *testing.T) {
+
+	target, user, now := pollTestFixture()
+	target.Unpublished = true
+	voter := "https://remote.example/users/alice"
+
+	activity, object := voteActivity(voter, voter, voter+"#votes/1", "Tea")
+	_, reason := validateVote(target, &user, activity, object, now)
+	require.Equal(t, "poll is not published", reason)
+}
+
+// TestVote_RaceIsAlreadyVoted: when another server stores this voter's ballot between the check and
+// the insert, the vote answers 422 "already voted", never a 500
+func TestVote_RaceIsAlreadyVoted(t *testing.T) {
+
+	user := model.NewUser()
+	user.ProfileURL = "https://local.example/@voter"
+
+	stream := model.NewStream()
+	stream.PublishDate = time.Now().Unix() - 60
+	stream.Poll = model.StreamPoll{Options: []string{"Tea", "Coffee"}, EndDate: time.Now().Unix() + 3600}
+
+	service := Poll{
+		loadBallot:   func(data.Session, string, string, *model.PollVote) error { return derp.NotFound("test", "none yet") },
+		insertBallot: func(data.Session, *model.PollVote) (bool, error) { return false, nil }, // the unique index refused it
+	}
+
+	err := service.Vote(nil, &user, &stream, []int{1})
+	require.Equal(t, http.StatusUnprocessableEntity, derp.ErrorCode(err))
 }

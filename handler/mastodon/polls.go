@@ -260,7 +260,7 @@ func loadRemotePoll(factory *service.Factory, session data.Session, auth model.A
 
 	// RULE: A poll in a direct message is shown only to its author and the people it was sent to.  A
 	// cached copy can reach any client, so this is checked here, not left to the fetch.
-	if !model.QuestionRecipientsInclude(question, pollViewerURL(factory, auth)) {
+	if !factory.Poll().CanSeeQuestion(session, auth.UserID, question) {
 		return object.Poll{}, errNoSuch(location, "Poll")
 	}
 
@@ -301,7 +301,7 @@ func votePoll(factory *service.Factory, session data.Session, auth model.Authori
 	if questionURL, ok := model.DecodeRemoteStatusID(pollID); ok {
 
 		// RULE: A vote must count against the current poll, never a week-old cached copy
-		question, err := factory.ActivityStream().UserClient(auth.UserID).Load(questionURL)
+		question, err := factory.ActivityStream().UserClient(auth.UserID).Load(questionURL, ascache.WithWriteOnly(), ascache.WithMinAge(time.Minute))
 
 		if err != nil {
 			return object.Poll{}, errNoSuch(location, "Poll")
@@ -414,14 +414,4 @@ func pollBallotID(pollID string) string {
 	}
 
 	return pollID
-}
-
-// pollViewerURL returns the caller's actor URL, or "" for a caller who is not signed in
-func pollViewerURL(factory *service.Factory, auth model.Authorization) string {
-
-	if auth.UserID.IsZero() {
-		return ""
-	}
-
-	return factory.Locator().UserURL(auth.UserID)
 }

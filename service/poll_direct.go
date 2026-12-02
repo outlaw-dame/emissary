@@ -19,7 +19,7 @@ import (
 // A poll in a direct or group message is a Question stored as one of its author's Objects, like any
 // direct message, and addressed only to the conversation's participants.  Its ballots are kept under
 // the Object's URL.  Only the participants may vote (ReceiveVote checks the Object's Permissions),
-// and every Update of it goes through the author's addressed outbox (Outbox2) to the same `to` and
+// and every Update of it is sent transiently (Outbox2.Send, no outbox record) to the same `to` and
 // `cc` as the message itself, never to Public or to followers.  This is how Mastodon federates a poll
 // on a direct-visibility status.
 
@@ -128,9 +128,11 @@ func (service *Poll) PublishDirectUpdate(session data.Session, objectURL string)
 		return derp.Wrap(err, location, "Saving poll counts", objectURL)
 	}
 
+	// Transient, as every poll Update is: no outbox record, ActivityPub only, to the participants
 	activity := DirectQuestionUpdate(object.Value)
+	activity.SetProperty(vocab.PropertyID, objectURL+"#poll-updates/"+primitive.NewObjectID().Hex())
 
-	if _, err := service.outbox2Service.PutUserActivity(session, object.UserID, activity); err != nil {
+	if err := service.sendTransient(session, activity.Map()); err != nil {
 		return derp.Wrap(err, location, "Sending Update to participants", objectURL)
 	}
 

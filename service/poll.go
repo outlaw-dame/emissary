@@ -9,6 +9,7 @@ import (
 
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/queries"
+	"github.com/EmissarySocial/emissary/tools/ascache"
 	"github.com/EmissarySocial/emissary/tools/postcommit"
 	"github.com/benpate/data"
 	"github.com/benpate/derp"
@@ -43,6 +44,8 @@ const pollVotesCollection = "PollVote"
 // part of its Stream (model.StreamPoll); its ballots are in the PollVote collection.  See AGENTS.md.
 type Poll struct {
 	activityService     *ActivityStream
+	followingService    *Following
+	identityService     *Identity
 	locatorService      *Locator
 	notificationService *Notification
 	objectService       *Object
@@ -51,6 +54,16 @@ type Poll struct {
 	userService         *User
 	queue               *queue.Queue
 	hostname            string
+
+	// The three things a poll Update needs from other services, as functions so a test can see them
+	streamJSONLD  func(data.Session, *model.Stream) mapof.Any  // The Stream's object, as it federates
+	cacheDocument func(streams.Document) error                 // Saves our own object to the ActivityStream cache
+	sendTransient func(data.Session, mapof.Any) error          // Delivers an activity to its addressees, post-commit, with no outbox record
+	remoteVoters  func(data.Session, string) ([]string, error) // The remote actors who voted on a poll
+
+	// The two ballot writes every vote makes, as functions so a test can stand in for the database
+	loadBallot   func(data.Session, string, string, *model.PollVote) error // Loads one voter's ballot on one poll
+	insertBallot func(data.Session, *model.PollVote) (bool, error)         // Inserts a whole ballot, FALSE when the voter has one
 }
 
 // NewPoll returns a fully initialized Poll service
@@ -61,6 +74,8 @@ func NewPoll() Poll {
 // Refresh updates any stateful data that is cached inside this service.
 func (service *Poll) Refresh(factory *Factory) {
 	service.activityService = factory.ActivityStream()
+	service.followingService = factory.Following()
+	service.identityService = factory.Identity()
 	service.locatorService = factory.Locator()
 	service.notificationService = factory.Notification()
 	service.objectService = factory.Object()
@@ -69,6 +84,26 @@ func (service *Poll) Refresh(factory *Factory) {
 	service.userService = factory.User()
 	service.queue = factory.Queue()
 	service.hostname = factory.Hostname()
+
+	streamService := factory.Stream()
+	activityService := factory.ActivityStream()
+	outbox2Service := factory.Outbox2()
+
+	service.streamJSONLD = streamService.JSONLD
+	service.cacheDocument = activityService.Save
+	service.sendTransient = outbox2Service.Send
+
+	service.loadBallot = func(session data.Session, pollID string, voterURL string, result *model.PollVote) error {
+		return queries.PollVoteLoad(session.Context(), session.Collection(pollVotesCollection), pollID, voterURL, result)
+	}
+
+	service.insertBallot = func(session data.Session, vote *model.PollVote) (bool, error) {
+		return queries.PollVoteInsert(session.Context(), session.Collection(pollVotesCollection), vote)
+	}
+
+	service.remoteVoters = func(session data.Session, pollID string) ([]string, error) {
+		return queries.PollVoteRemoteVoters(session.Context(), session.Collection(pollVotesCollection), pollID)
+	}
 }
 
 // Close stops any background processes controlled by this service
@@ -148,7 +183,7 @@ func (service *Poll) hasBallot(session data.Session, pollID string, voterURL str
 
 	ballot := model.NewPollVote()
 
-	if err := queries.PollVoteLoad(session.Context(), service.collection(session), pollID, voterURL, &ballot); err != nil {
+	if err := service.loadBallot(session, pollID, voterURL, &ballot); err != nil {
 
 		if derp.IsNotFound(err) {
 			return false, nil
@@ -179,6 +214,12 @@ func (service *Poll) Vote(session data.Session, user *model.User, stream *model.
 		return errPollClosed(location)
 	}
 
+	// RULE: A draft, or a post taken down, takes no votes.  Whether this User may see the post is the
+	// caller's check (the Mastodon API's view gate, the web step's UserCan), as it is for every read.
+	if !stream.IsPublished() {
+		return derp.NotFound(location, "This post has no poll", stream.StreamID)
+	}
+
 	if stream.IsAuthor(user.UserID) {
 		return errAlreadyVoted(location)
 	}
@@ -201,7 +242,7 @@ func (service *Poll) Vote(session data.Session, user *model.User, stream *model.
 	vote.Choices = choices
 	vote.CreateDate = time.Now().Unix()
 
-	inserted, err := queries.PollVoteInsert(session.Context(), service.collection(session), &vote)
+	inserted, err := service.insertBallot(session, &vote)
 
 	if err != nil {
 		return derp.Wrap(err, location, "Saving ballot", stream.StreamID)
@@ -255,6 +296,13 @@ func (service *Poll) ReceiveVote(session data.Session, user *model.User, activit
 
 	choice, reason := validateVote(target, user, activity, object, time.Now())
 
+	// RULE: A Stream's poll takes votes only from someone who may see the Stream: anyone for a public
+	// post, and for a Circle-only post the actors its sharing names, as Outbox.Deliver decides who
+	// receives it in the first place
+	if (reason == "") && !target.StreamID.IsZero() && !service.identityService.HasPermissions(session, model.FollowerMethodActivityPub, activity.ActorID(), target.Permissions) {
+		reason = "voter may not view this post"
+	}
+
 	if reason != "" {
 		log.Debug().Str("location", location).Str("poll", target.PollID).Str("actor", activity.ActorID()).Msg("Dropping vote: " + reason)
 		return true, nil
@@ -274,7 +322,15 @@ func (service *Poll) ReceiveVote(session data.Session, user *model.User, activit
 	} else if voted, loadErr := service.hasBallot(session, vote.PollID, vote.VoterURL); loadErr != nil {
 		err = loadErr
 	} else if !voted {
-		changed, err = queries.PollVoteInsert(session.Context(), service.collection(session), &vote)
+
+		changed, err = service.insertBallot(session, &vote)
+
+		// RULE: Another server recorded this voter's ballot a moment ago.  Inside the inbox's
+		// transaction that duplicate key has already aborted the transaction, so answering success
+		// would fail at the commit with a 500 and a retry; the answer is "already voted" (422).
+		if (err == nil) && !changed {
+			return true, errAlreadyVoted(location)
+		}
 	}
 
 	if err != nil {
@@ -298,7 +354,9 @@ type voteTarget struct {
 	StreamID     primitive.ObjectID // The Stream that holds it, or zero for a poll in a direct message
 	OwnerID      primitive.ObjectID // The local User who wrote it
 	Poll         model.StreamPoll   // Its choices and dates
-	Participants []string           // Who may vote on a poll in a direct message.  Nil for a public Stream's poll.
+	Participants []string           // Who may vote on a poll in a direct message.  Nil for a Stream's poll.
+	Unpublished  bool               // TRUE for a Stream that is not published (a draft, or one taken down)
+	Permissions  model.Permissions  // Who may view the Stream (its defaultAllow).  Empty for a poll in a direct message.
 }
 
 // loadVoteTarget finds the local poll a URL names, and reports FALSE when it names none
@@ -313,10 +371,12 @@ func (service *Poll) loadVoteTarget(session data.Session, pollURL string) (voteT
 		}
 
 		return voteTarget{
-			PollID:   stream.StreamID.Hex(),
-			StreamID: stream.StreamID,
-			OwnerID:  stream.AttributedTo.UserID,
-			Poll:     stream.Poll,
+			PollID:      stream.StreamID.Hex(),
+			StreamID:    stream.StreamID,
+			OwnerID:     stream.AttributedTo.UserID,
+			Poll:        stream.Poll,
+			Unpublished: !stream.IsPublished(),
+			Permissions: stream.DefaultAllow,
 		}, true, nil
 
 	} else if !derp.IsNotFound(err) {
@@ -368,6 +428,11 @@ func validateVote(target voteTarget, user *model.User, activity streams.Document
 		return -1, "voter is not in the conversation"
 	}
 
+	// RULE: A draft, or a post taken down, takes no votes
+	if target.Unpublished {
+		return -1, "poll is not published"
+	}
+
 	if target.Poll.IsExpired(now) {
 		return -1, "poll has ended"
 	}
@@ -410,6 +475,18 @@ func (service *Poll) VoteRemote(session data.Session, user *model.User, question
 
 	const location = "service.Poll.VoteRemote"
 
+	// RULE: A poll on this server is voted on here, never through the network.  A local Stream's poll
+	// takes the local path, so its ballot is kept under the Stream's ID, where its tally reads it.
+	stream := model.NewStream()
+
+	if err := service.streamService.LoadByURL(session, question.ID(), &stream); err == nil {
+		if stream.Poll.NotEmpty() {
+			return service.Vote(session, user, &stream, choices)
+		}
+	} else if !derp.IsNotFound(err) {
+		return derp.Wrap(err, location, "Checking for a local poll", question.ID())
+	}
+
 	poll, ok := model.ParseRemotePoll(question)
 
 	if !ok {
@@ -420,8 +497,9 @@ func (service *Poll) VoteRemote(session data.Session, user *model.User, question
 		return errPollClosed(location)
 	}
 
-	// RULE: A poll in a direct message takes votes only from the people it was sent to
-	if !model.QuestionRecipientsInclude(question, user.ActivityPubURL()) {
+	// RULE: A poll in a direct message takes votes only from the people it was sent to, and a
+	// followers-only poll only from its author's followers
+	if !service.CanSeeQuestion(session, user.UserID, question) {
 		return derp.NotFound(location, "Poll not found", question.ID())
 	}
 
@@ -455,7 +533,7 @@ func (service *Poll) VoteRemote(session data.Session, user *model.User, question
 	vote.Choices = choices
 	vote.CreateDate = time.Now().Unix()
 
-	inserted, err := queries.PollVoteInsert(session.Context(), service.collection(session), &vote)
+	inserted, err := service.insertBallot(session, &vote)
 
 	if err != nil {
 		return derp.Wrap(err, location, "Saving ballot", poll.URL)
@@ -463,6 +541,14 @@ func (service *Poll) VoteRemote(session data.Session, user *model.User, question
 
 	if !inserted {
 		return errAlreadyVoted(location)
+	}
+
+	// A poll in one of this server's own direct messages: the author's inbox will find this ballot
+	// already counted and change nothing, so its Update to the other participants is queued here
+	if _, _, local, err := service.loadDirectPoll(session, poll.URL); err != nil {
+		return derp.Wrap(err, location, "Checking for a local direct poll", poll.URL)
+	} else if local {
+		service.scheduleObjectUpdate(session, poll.URL)
 	}
 
 	for _, choice := range choices {
@@ -595,12 +681,96 @@ func (service *Poll) PublishUpdate(session data.Session, streamID primitive.Obje
 		return derp.Wrap(err, location, "Loading poll author", stream.AttributedTo.UserID)
 	}
 
-	// An Update, never a Create: the poll has been published already
-	if err := service.streamService.publish_outbox(session, &author, &stream, true); err != nil {
-		return derp.Wrap(err, location, "Publishing Update", streamID)
+	if err := service.sendStreamUpdate(session, &author, &stream); err != nil {
+		return derp.Wrap(err, location, "Sending poll Update", streamID)
 	}
 
 	return nil
+}
+
+// sendStreamUpdate sends an Update of a Stream's Question with its counts as they are now.
+//
+// RULE: A poll's Update is transient.  It is never Outbox.Publish (publish_outbox), which writes an
+// OutboxMessage, emails every email Follower, and has a parent Stream Announce it: a busy poll would
+// email every subscriber once a minute.  It goes through Outbox2.Send instead, ActivityPub only, with
+// no record, to the post's own audience (its to and cc, and the author's followers when it is
+// public) and to every remote actor who voted on it, as Mastodon sends a poll's Updates to its voters.
+func (service *Poll) sendStreamUpdate(session data.Session, author *model.User, stream *model.Stream) error {
+
+	const location = "service.Poll.sendStreamUpdate"
+
+	voters, err := service.remoteVoters(session, stream.StreamID.Hex())
+
+	if err != nil {
+		return derp.Wrap(err, location, "Listing remote voters", stream.StreamID)
+	}
+
+	object := service.streamJSONLD(session, stream)
+
+	// Our own copy, so local readers see the new counts at once
+	if err := service.cacheDocument(streams.NewDocument(object)); err != nil {
+		derp.Report(derp.Wrap(err, location, "Caching poll", stream.StreamID))
+	}
+
+	activity := PollUpdateActivity(object, author.ActivityPubURL(), author.ActivityPubFollowersURL(), voters, stream.PollUpdateID())
+
+	if err := service.sendTransient(session, activity); err != nil {
+		return derp.Wrap(err, location, "Sending Update", stream.StreamID)
+	}
+
+	return nil
+}
+
+// PollUpdateActivity builds the transient Update of a Stream's Question: addressed as the post is
+// (its to and cc), plus the author's followers when the post is public, plus every remote voter.
+// A post that is not public never gains Public or the followers collection here, so a Circle-only
+// poll's Update reaches only the people it named and the people who voted.
+func PollUpdateActivity(object mapof.Any, actorURL string, followersURL string, voters []string, activityID string) mapof.Any {
+
+	document := streams.NewDocument(object)
+
+	to := make([]string, 0)
+	cc := make([]string, 0)
+
+	for value := range document.Get(vocab.PropertyTo).Range() {
+		if id := value.ID(); id != "" {
+			to = append(to, id)
+		}
+	}
+
+	for value := range document.Get(vocab.PropertyCC).Range() {
+		if id := value.ID(); id != "" {
+			cc = append(cc, id)
+		}
+	}
+
+	if document.IsPublic() && (followersURL != "") && !slices.Contains(cc, followersURL) {
+		cc = append(cc, followersURL)
+	}
+
+	for _, voter := range voters {
+		if (voter != "") && (voter != actorURL) && !slices.Contains(to, voter) && !slices.Contains(cc, voter) {
+			cc = append(cc, voter)
+		}
+	}
+
+	activity := mapof.Any{
+		vocab.AtContext:      vocab.ContextTypeActivityStreams,
+		vocab.PropertyID:     activityID,
+		vocab.PropertyType:   vocab.ActivityTypeUpdate,
+		vocab.PropertyActor:  actorURL,
+		vocab.PropertyObject: object,
+	}
+
+	if len(to) > 0 {
+		activity[vocab.PropertyTo] = to
+	}
+
+	if len(cc) > 0 {
+		activity[vocab.PropertyCC] = cc
+	}
+
+	return activity
 }
 
 // CloseLocal closes a local poll that has ended: it marks the poll closed, federates the final
@@ -657,10 +827,11 @@ func (service *Poll) CloseLocal(session data.Session, streamID primitive.ObjectI
 		return 0, derp.Wrap(err, location, "Loading poll author", stream.AttributedTo.UserID)
 	}
 
-	// The final Update, so every server shows the poll closed with its final counts
+	// The final Update, so every server shows the poll closed with its final counts (transient, as
+	// every poll Update is: see sendStreamUpdate)
 	if stream.IsPublished() {
-		if err := service.streamService.publish_outbox(session, &author, &stream, true); err != nil {
-			return 0, derp.Wrap(err, location, "Publishing final Update", streamID)
+		if err := service.sendStreamUpdate(session, &author, &stream); err != nil {
+			return 0, derp.Wrap(err, location, "Sending final Update", streamID)
 		}
 	}
 
@@ -679,17 +850,37 @@ func (service *Poll) CloseLocal(session data.Session, streamID primitive.ObjectI
 	return 0, nil
 }
 
-// CloseRemote tells the local Users who voted on another server's poll that it has ended
-func (service *Poll) CloseRemote(session data.Session, pollURL string) error {
+// CloseRemote tells the local Users who voted on another server's poll that it has ended.  It reads
+// the Question from its author's server, never the cache, because a cached copy can be a week old and
+// the author may have extended the poll; one that has not ended yet returns the seconds to wait.
+func (service *Poll) CloseRemote(session data.Session, pollURL string) (int, error) {
 
 	const location = "service.Poll.CloseRemote"
 
-	question, err := service.activityService.AppClient().Load(pollURL)
+	question, err := service.activityService.AppClient().Load(pollURL, ascache.WithWriteOnly(), ascache.WithMinAge(time.Minute))
 
 	if err != nil {
 		// The poll's server is gone or refusing us; the voters are told nothing rather than retried forever
 		log.Debug().Str("location", location).Str("pollUrl", pollURL).Err(err).Msg("Cannot load the closed poll")
-		return nil
+		return 0, nil
+	}
+
+	remote, ok := model.ParseRemotePoll(question)
+
+	if !ok {
+		return 0, nil
+	}
+
+	now := time.Now()
+
+	if !remote.IsExpired(now) {
+
+		// An extended poll waits for its new end; one with no end waits for the author's Update
+		if remote.EndTime.IsZero() {
+			return 0, nil
+		}
+
+		return max(60, int(remote.EndTime.Sub(now).Seconds())), nil
 	}
 
 	author := model.PersonLink{ProfileURL: question.AttributedTo().ID()}
@@ -698,7 +889,7 @@ func (service *Poll) CloseRemote(session data.Session, pollURL string) error {
 		author = actorPersonLink(actor)
 	}
 
-	return service.notifyLocalVoters(session, pollURL, author, pollURL, primitive.NilObjectID, plainText(question.Content()))
+	return 0, service.notifyLocalVoters(session, pollURL, author, pollURL, primitive.NilObjectID, plainText(question.Content()))
 }
 
 // notifyLocalVoters sends a POLL notification to every local User with a ballot on the poll
@@ -750,4 +941,48 @@ func (service *Poll) ForgetRemoteQuestion(activity streams.Document, document st
 	if err := service.activityService.Delete(document.ID()); err != nil {
 		derp.Report(derp.Wrap(err, "service.Poll.ForgetRemoteQuestion", "Removing cached poll", document.ID()))
 	}
+}
+
+// CanSeeQuestion returns TRUE if a local User (zero for a visitor who is not signed in) may see or
+// vote on a Question: anyone for a public poll; its author and the actors it names for a poll in a
+// direct message; and, for a followers-only poll, anyone who follows its author.  A followers-only
+// Question names its author's followers collection, never each follower, so a literal match alone
+// would refuse every follower.
+func (service *Poll) CanSeeQuestion(session data.Session, userID primitive.ObjectID, question streams.Document) bool {
+
+	actorURL := ""
+
+	if !userID.IsZero() {
+		actorURL = service.locatorService.UserURL(userID)
+	}
+
+	if model.QuestionRecipientsInclude(question, actorURL) {
+		return true
+	}
+
+	if actorURL == "" {
+		return false
+	}
+
+	authorURL := question.AttributedTo().ID()
+
+	if authorURL == "" {
+		return false
+	}
+
+	// The User must follow the author...
+	following := model.NewFollowing()
+
+	if err := service.followingService.LoadByURL(session, userID, authorURL, &following); err != nil {
+		return false
+	}
+
+	// ...and the Question must be addressed to the author's followers collection
+	author, err := service.activityService.UserClient(userID).Load(authorURL, ascache.WithStaleAllowed())
+
+	if err != nil {
+		return false
+	}
+
+	return model.QuestionAddressedTo(question, author.Followers().ID())
 }

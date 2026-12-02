@@ -327,3 +327,31 @@ func PollClaimCloseObject(ctx context.Context, collection data.Collection, objec
 
 	return result.ModifiedCount == 1, nil
 }
+
+// PollVoteRemoteVoters returns the remote actors who voted on a poll, so its Updates reach them
+func PollVoteRemoteVoters(ctx context.Context, collection data.Collection, pollID string) ([]string, error) {
+
+	const location = "queries.PollVoteRemoteVoters"
+
+	m := mongoCollection(collection)
+
+	if m == nil {
+		return nil, derp.Internal(location, "Invalid collection")
+	}
+
+	values, err := m.Distinct(ctx, "voterUrl", bson.M{"pollId": pollID, "userId": bson.M{"$exists": false}})
+
+	if err != nil {
+		return nil, derp.Wrap(err, location, "Listing remote voters", pollID)
+	}
+
+	result := make([]string, 0, len(values))
+
+	for _, value := range values {
+		if voterURL, ok := value.(string); ok && voterURL != "" {
+			result = append(result, voterURL)
+		}
+	}
+
+	return result, nil
+}
