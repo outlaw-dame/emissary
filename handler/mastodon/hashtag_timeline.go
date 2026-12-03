@@ -674,7 +674,7 @@ func remapRemoteStatus(status object.Status) (object.Status, bool) {
 	status.Poll = nil
 	status.Card = nil
 	status.Application = nil
-	status.Quote = nil
+	status.Quote = remapRemoteQuote(status.Quote)
 	status.QuoteApproval = nil
 
 	status.Favourited = false

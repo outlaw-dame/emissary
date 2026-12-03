@@ -276,3 +276,9 @@ func isGone(err error) bool {
 func IsQuoteAuthorizationType(value string) bool {
 	return (value == vocab.ObjectTypeQuoteAuthorization) || (value == "https://w3id.org/fep/044f#QuoteAuthorization")
 }
+
+// DocumentQuote returns the post a document quotes, the state its quote starts in before verification (pending,
+// or legacy for a property older than FEP-044f), and the FEP-044f stamp it names.  It fetches nothing.
+func DocumentQuote(document streams.Document) (string, string, string) {
+	return newsItemQuote(document)
+}
