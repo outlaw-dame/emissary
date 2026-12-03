@@ -33,36 +33,38 @@ func CrawlContext(factory *service.Factory, args mapof.Any) queue.Result {
 		return requeue(derp.Wrap(err, location, "Loading document"))
 	}
 
-	// Start first with the document's conversation collection ("contextHistory", then "context")
-	if contextID := contextCollectionID(document); contextID != "" {
+	// Start first with the document's conversation collections ("contextHistory", then "context").
+	// RULE: An unreadable contextHistory falls back to context, which is often the readable one.
+	for _, contextID := range contextCollectionIDs(document) {
 
 		// Guarantee that we have a valid URL
-		if uri.IsValidURL(contextID) {
-
-			// Load the context collection (probably from the Interweb)
-			context, err := client.Load(contextID)
-
-			switch outcome, retryAfter := classifyContext(context, err); outcome {
-
-			// A real collection is the whole point of this task
-			case contextOutcomeBackfill:
-				return backfillContext_Context(factory, args, client, context)
-
-			// A rate limit is the host's throttle, so wait out the host's own Retry-After
-			case contextOutcomeRateLimited:
-
-				log.Debug().Str("location", location).Str("context", contextID).
-					Dur("retryAfter", retryAfter).Msg("Rate limited by remote host")
-
-				return queue.Requeue(retryAfter)
-			}
-
-			// RULE: Every other outcome is the remote's own and repeats identically on every
-			// future crawl, so it is logged and never reported (BUG-150).  The InReplyTo crawl
-			// below is this task's real answer to a context it cannot read.
-			log.Debug().Str("location", location).Str("context", contextID).
-				Int("code", derp.ErrorCode(err)).Msg("Skipping unreadable context")
+		if !uri.IsValidURL(contextID) {
+			continue
 		}
+
+		// Load the context collection (probably from the Interweb)
+		context, err := client.Load(contextID)
+
+		switch outcome, retryAfter := classifyContext(context, err); outcome {
+
+		// A real collection is the whole point of this task
+		case contextOutcomeBackfill:
+			return backfillContext_Context(factory, args, client, context)
+
+		// A rate limit is the host's throttle, so wait out the host's own Retry-After
+		case contextOutcomeRateLimited:
+
+			log.Debug().Str("location", location).Str("context", contextID).
+				Dur("retryAfter", retryAfter).Msg("Rate limited by remote host")
+
+			return queue.Requeue(retryAfter)
+		}
+
+		// RULE: Every other outcome is the remote's own and repeats identically on every
+		// future crawl, so it is logged and never reported (BUG-150).  The next collection,
+		// and then the InReplyTo crawl below, are this task's real answer to it.
+		log.Debug().Str("location", location).Str("context", contextID).
+			Int("code", derp.ErrorCode(err)).Msg("Skipping unreadable context")
 	}
 
 	// Otherwise, try to crawl the InReplyTo tree.  The signature collapses concurrent
@@ -223,8 +225,17 @@ func (backfill contextBackfill) run(context streams.Document, cursor contextCurs
 	offset := 0
 	page := context
 
+	// RULE: Every page is read from the context's own origin.  The "first" and "next" links are
+	// remote data, and a context that points them at another server would have this one fetch
+	// pages there on its behalf.  Items may live anywhere; pages may not.
+	origin := context.ID()
+
 	// Resume from a page named by an earlier task
 	if cursor.Page != "" {
+
+		if !isContextPage(origin, cursor.Page) {
+			return contextCursor{}, false
+		}
 
 		loaded, err := backfill.client.Load(cursor.Page)
 
@@ -240,6 +251,11 @@ func (backfill contextBackfill) run(context streams.Document, cursor contextCurs
 	// A collection header starts at its first page.  LoadLink, because "first" may be a URL or
 	// an inline page with no id.
 	if first := page.First(); first.NotNil() {
+
+		if !isContextPage(origin, first.ID()) {
+			return contextCursor{}, false
+		}
+
 		page = first.LoadLink()
 
 		if id := page.ID(); id != "" {
@@ -278,7 +294,13 @@ func (backfill contextBackfill) run(context streams.Document, cursor contextCurs
 		}
 
 		// Move to the next page, loading it when it is a URL
-		page = page.Next().LoadLink()
+		next := page.Next()
+
+		if next.NotNil() && !isContextPage(origin, next.ID()) {
+			break
+		}
+
+		page = next.LoadLink()
 
 		// RULE: Stop at a second empty page, so a WriteFreely-style loop of empty pages ends
 		if page.Items().Len() == 0 {
@@ -352,6 +374,12 @@ func (backfill contextBackfill) item(item streams.Document) {
 	}
 }
 
+// isContextPage returns TRUE when a page of a context collection may be read: an inline page with
+// no id, or one on the same origin as the collection itself
+func isContextPage(origin string, pageID string) bool {
+	return (pageID == "") || uri.IsSameOrigin(origin, pageID)
+}
+
 // isContextActivity returns TRUE for the activities whose object is a post in the conversation
 func isContextActivity(activity streams.Document) bool {
 
@@ -363,15 +391,22 @@ func isContextActivity(activity streams.Document) bool {
 	return false
 }
 
-// contextCollectionID returns the collection that holds a document's conversation.  FEP-f228
-// reads "contextHistory" (a collection of activities) before "context" (a collection of posts).
-func contextCollectionID(document streams.Document) string {
+// contextCollectionIDs returns the collections that hold a document's conversation, in the order
+// they are read.  FEP-f228 reads "contextHistory" (a collection of activities) before "context" (a
+// collection of posts).
+func contextCollectionIDs(document streams.Document) []string {
+
+	result := make([]string, 0, 2)
 
 	if contextHistory := document.Get(propertyContextHistory).ID(); contextHistory != "" {
-		return contextHistory
+		result = append(result, contextHistory)
 	}
 
-	return document.Context()
+	if context := document.Context(); (context != "") && ((len(result) == 0) || (result[0] != context)) {
+		result = append(result, context)
+	}
+
+	return result
 }
 
 // propertyContextHistory names the collection of a conversation's activities (FEP-f228)

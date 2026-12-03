@@ -39,6 +39,9 @@ const pagedContextSize = 1200
 // pagedContextPageSize is the number of items on each page of the paged context
 const pagedContextPageSize = 100
 
+// offOriginPage is a page address on a server other than the context's
+const offOriginPage = "https://elsewhere.invalid/context/page"
+
 // contextFixture is a fake remote server, and the cache stand-in that loads from it
 type contextFixture struct {
 	server *httptest.Server
@@ -144,6 +147,28 @@ func (fixture *contextFixture) serve(w http.ResponseWriter, r *http.Request) {
 			mapof.Any{"id": base + "/activities/3", "type": "Create", "actor": base + "/users/alice", "object": noteURL(3)},
 		)
 
+	// A context whose "first" page is on another server
+	case path == "/context/offorigin-first":
+		body = mapof.Any{
+			"@context": "https://www.w3.org/ns/activitystreams",
+			"id":       base + path,
+			"type":     "OrderedCollection",
+			"first":    offOriginPage + "/0",
+		}
+
+	// A context whose first page is its own, and whose "next" page is on another server
+	case path == "/context/offorigin-next":
+		body = mapof.Any{
+			"@context": "https://www.w3.org/ns/activitystreams",
+			"id":       base + path,
+			"type":     "OrderedCollection",
+			"first": mapof.Any{
+				"type":         "OrderedCollectionPage",
+				"orderedItems": []any{noteURL(1)},
+				"next":         offOriginPage + "/1",
+			},
+		}
+
 	// A long context, served in pages
 	case path == "/context/paged":
 		body = mapof.Any{
@@ -198,7 +223,7 @@ func orderedCollection(id string, items ...any) mapof.Any {
 // cachingClient stands in for ascache: the first load of a URL reaches the network, and every
 // later load is answered from memory and marked as coming from the cache
 type cachingClient struct {
-	inner streams.Client
+	inner  streams.Client
 	mutex  sync.Mutex
 	cache  map[string]mapof.Any
 	misses map[string]int // Loads that went past the cache, by URL
@@ -365,15 +390,18 @@ func TestIntegration_ContextBackfill_Activities(t *testing.T) {
 }
 
 // "contextHistory" (a collection of activities) is read before "context"
-func TestContextCollectionID(t *testing.T) {
+func TestContextCollectionIDs(t *testing.T) {
 
 	both := streams.NewDocument(mapof.Any{"context": "https://a.example/context", "contextHistory": "https://a.example/history"})
-	require.Equal(t, "https://a.example/history", contextCollectionID(both))
+	require.Equal(t, []string{"https://a.example/history", "https://a.example/context"}, contextCollectionIDs(both))
 
 	contextOnly := streams.NewDocument(mapof.Any{"context": "https://a.example/context"})
-	require.Equal(t, "https://a.example/context", contextCollectionID(contextOnly))
+	require.Equal(t, []string{"https://a.example/context"}, contextCollectionIDs(contextOnly))
 
-	require.Equal(t, "", contextCollectionID(streams.NewDocument(mapof.Any{})))
+	same := streams.NewDocument(mapof.Any{"context": "https://a.example/context", "contextHistory": "https://a.example/context"})
+	require.Equal(t, []string{"https://a.example/context"}, contextCollectionIDs(same))
+
+	require.Empty(t, contextCollectionIDs(streams.NewDocument(mapof.Any{})))
 }
 
 // One task reads at most contextCrawlMaxItems items and contextCrawlMaxPages pages, then hands
@@ -452,4 +480,31 @@ func TestIntegration_ContextBackfill_FailedItemIsRetried(t *testing.T) {
 	require.Equal(t, []string{missing}, *retries)
 	require.Equal(t, 1, fixture.fetchCount(1))
 	require.True(t, slices.Contains(*retries, missing))
+}
+
+// A context's pages are read only from its own origin: a "first", "next", or resumed page on another
+// server is never requested, so a context cannot make this server fetch pages elsewhere for it
+func TestIntegration_ContextBackfill_PagesStayOnTheContextsOrigin(t *testing.T) {
+
+	fixture := newContextFixture(t)
+	client := newCachingClient(fixture)
+	backfill, _ := newBackfill(client)
+
+	// "first" on another server: nothing is read past the header
+	context := loadContext(t, client, fixture.url("/context/offorigin-first"))
+	_, more := backfill.run(context, contextCursor{})
+	require.False(t, more)
+	require.Zero(t, client.misses[offOriginPage+"/0"])
+
+	// "next" on another server: the context's own page is read, and the crawl stops there
+	context = loadContext(t, client, fixture.url("/context/offorigin-next"))
+	_, more = backfill.run(context, contextCursor{})
+	require.False(t, more)
+	require.Equal(t, 1, fixture.fetchCount(1))
+	require.Zero(t, client.misses[offOriginPage+"/1"])
+
+	// A resumed cursor naming a page on another server reads nothing
+	_, more = backfill.run(context, contextCursor{Page: offOriginPage + "/2", Round: 1})
+	require.False(t, more)
+	require.Zero(t, client.misses[offOriginPage+"/2"])
 }
