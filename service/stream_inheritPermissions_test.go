@@ -112,6 +112,36 @@ func TestSameSharing(t *testing.T) {
 	b = newParent()
 	b.ReplyPolicy = model.ReplyPolicyNobody
 	require.False(t, sameSharing(&a, &b), "replies closed")
+
+	b = newParent()
+	b.SearchScope = model.SearchScopeFollowers
+	require.False(t, sameSharing(&a, &b), "search narrowed (FEP-268d)")
+}
+
+// TestApplyInheritedPermissions_SearchScope pins that a child takes its parent's search scope as stored, both
+// ways, so narrowing search on a collection narrows it on its items, and "inherit" is inherited too.  The
+// cap (author's default, the child's own audience) is applied when the scope is read, never here.
+func TestApplyInheritedPermissions_SearchScope(t *testing.T) {
+
+	parent := model.NewStream()
+	parent.SearchScope = model.SearchScopeNone
+
+	child := model.NewStream()
+	child.SearchScope = model.SearchScopePublic
+	applyInheritedPermissions(&child, &parent)
+	require.Equal(t, model.SearchScopeNone, child.SearchScope)
+
+	parent.SearchScope = model.SearchScopeInherit
+	applyInheritedPermissions(&child, &parent)
+	require.Equal(t, model.SearchScopeInherit, child.SearchScope, "a parent that inherits makes its child inherit")
+
+	// Inherited "public" is still capped by the child's own audience when it is read
+	parent.SearchScope = model.SearchScopePublic
+	applyInheritedPermissions(&child, &parent)
+	author := model.NewUser()
+	author.IsIndexable = true
+	child.DefaultAllow = model.Permissions{}
+	require.Equal(t, model.SearchScopeNone, model.StreamSearchScope(&child, &author), "a private item is never searchable")
 }
 
 // TestStreamSharingChanged_SkipsWithoutAComparison pins that a new Stream, or one whose Template does not

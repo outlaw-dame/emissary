@@ -193,7 +193,14 @@ func TestRemoteProfile_CriteriaMatchIsRecommendable(t *testing.T) {
 		"followers may feature": func(a mapof.Any) {
 			a["interactionPolicy"] = mapof.Any{"canFeature": mapof.Any{"automaticApproval": []any{"https://remote.social/users/x/followers"}}}
 		},
-		"quiet for 46 days": func(a mapof.Any) { a["outbox"] = activeOutbox(time.Now().Add(-46 * 24 * time.Hour)) },
+		"quiet for 46 days":      func(a mapof.Any) { a["outbox"] = activeOutbox(time.Now().Add(-46 * 24 * time.Hour)) },
+		"searchable by anyone":   func(a mapof.Any) { a["searchableBy"] = []any{"https://www.w3.org/ns/activitystreams#Public"} },
+		"searchable by itself":   func(a mapof.Any) { a["searchableBy"] = []any{a["id"]} },
+		"robots noai":            func(a mapof.Any) { a["xRobotsTag"] = "noai, noimageai" },
+		"robots noindex":         func(a mapof.Any) { a["xRobotsTag"] = "noindex" },
+		"robots none":            func(a mapof.Any) { a["xRobotsTag"] = "none" },
+		"robots noimageai alone": func(a mapof.Any) { a["xRobotsTag"] = "noimageai" },
+		"SPC alone":              func(a mapof.Any) { a["SPC"] = 1 },
 		"one post": func(a mapof.Any) {
 			a["outbox"] = mapof.Any{"type": "OrderedCollection", "orderedItems": []any{mapof.Any{"type": "Create", "published": time.Now().Format(time.RFC3339)}}}
 		},
@@ -215,7 +222,7 @@ func TestRemoteProfile_CriteriaMatchIsRecommendable(t *testing.T) {
 		}
 	}
 
-	require.Len(t, expected, 5, "both true, both absent, each one absent, and the public allowed to feature")
+	require.Len(t, expected, 8, "both true, both absent, each one absent, the public allowed to feature, searchable by anyone, image training refused alone, and SPC alone")
 
 	// RULE: The criteria are queried alone.  A refusing profile is stored with no featured hashtags (Redact),
 	// so a query by hashtag would pass even if a criterion were missing.

@@ -39,34 +39,7 @@ func UpsertRemoteProfile(ctx context.Context, collection data.Collection, profil
 		return derp.Internal(location, "Collection is not a MongoDB collection")
 	}
 
-	set := bson.M{
-		"handle":        profile.Handle,
-		"name":          profile.Name,
-		"iconUrl":       profile.IconURL,
-		"actorType":     profile.ActorType,
-		"accountType":   profile.AccountType,
-		"isBot":         profile.IsBot,
-		"isLocked":      profile.IsLocked,
-		"isSuspended":   profile.IsSuspended,
-		"isMemorial":    profile.IsMemorial,
-		"movedTo":       profile.MovedTo,
-		"optOutMarkers": nonNil(profile.OptOutMarkers),
-		"isOptedOut":    profile.IsOptedOut,
-		"isUnavailable": false,
-		"featuredTags":  nonNil(profile.FeaturedTags),
-		"pinnedIds":     nonNil(profile.PinnedIDs),
-		"languages":     nonNil(profile.Languages),
-		"activeUntil":   profile.ActiveUntil,
-		"fetchedDate":   profile.FetchedDate,
-		"updateDate":    nowMillis,
-	}
-
-	// A consent flag the actor does not publish is removed, never stored as FALSE
-	unset := bson.M{"unavailableCode": ""}
-
-	setOptionalBool(set, unset, vocab.PropertyTootDiscoverable, profile.Discoverable)
-	setOptionalBool(set, unset, vocab.PropertyTootIndexable, profile.Indexable)
-	setOptionalBool(set, unset, "canFeature", profile.CanFeature)
+	set, unset := remoteProfileFields(profile, nowMillis)
 
 	if source != nil {
 		set[sourcePath(source)] = source
@@ -111,6 +84,54 @@ func UpsertRemoteProfile(ctx context.Context, collection data.Collection, profil
 	}
 
 	return nil
+}
+
+// remoteProfileFields returns the $set and $unset documents that store everything one read of the actor
+// says.  Every field recommendableCriteria filters on must be written here, or the query never sees it.
+func remoteProfileFields(profile *model.RemoteProfile, nowMillis int64) (bson.M, bson.M) {
+
+	set := bson.M{
+		"handle":        profile.Handle,
+		"name":          profile.Name,
+		"iconUrl":       profile.IconURL,
+		"actorType":     profile.ActorType,
+		"accountType":   profile.AccountType,
+		"isBot":         profile.IsBot,
+		"isLocked":      profile.IsLocked,
+		"isSuspended":   profile.IsSuspended,
+		"isMemorial":    profile.IsMemorial,
+		"movedTo":       profile.MovedTo,
+		"optOutMarkers": nonNil(profile.OptOutMarkers),
+		"isOptedOut":    profile.IsOptedOut,
+		"isUnavailable": false,
+		"featuredTags":  nonNil(profile.FeaturedTags),
+		"pinnedIds":     nonNil(profile.PinnedIDs),
+		"languages":     nonNil(profile.Languages),
+		"activeUntil":   profile.ActiveUntil,
+		"fetchedDate":   profile.FetchedDate,
+		"updateDate":    nowMillis,
+	}
+
+	// A consent flag the actor does not publish is removed, never stored as FALSE
+	unset := bson.M{"unavailableCode": ""}
+
+	setOptionalBool(set, unset, vocab.PropertyTootDiscoverable, profile.Discoverable)
+	setOptionalBool(set, unset, vocab.PropertyTootIndexable, profile.Indexable)
+	setOptionalBool(set, unset, "canFeature", profile.CanFeature)
+	setOptionalBool(set, unset, "searchable", profile.Searchable)
+
+	// The FEP-5e53 signals are stored only while the actor publishes them, so a profile read before they
+	// existed, or one that stopped refusing, matches recommendableCriteria's {isRobotsRefused: {$ne: true}}
+	setTrueOnly(set, unset, "isRobotsRefused", profile.IsRobotsRefused)
+	setTrueOnly(set, unset, "hasPrivacyControl", profile.HasPrivacyControl)
+
+	if len(profile.Robots) > 0 {
+		set["robots"] = profile.Robots
+	} else {
+		unset["robots"] = ""
+	}
+
+	return set, unset
 }
 
 // MarkRemoteProfileUnavailable records that an actor's server refused to serve it, on a profile that is
@@ -166,6 +187,17 @@ func setOptionalBool(set bson.M, unset bson.M, name string, value *bool) {
 	}
 
 	set[name] = *value
+}
+
+// setTrueOnly sets a flag that is stored only when TRUE, and unsets it otherwise
+func setTrueOnly(set bson.M, unset bson.M, name string, value bool) {
+
+	if value {
+		set[name] = true
+		return
+	}
+
+	unset[name] = ""
 }
 
 // nonNil returns an empty slice in place of nil, so the stored value is [] and never null

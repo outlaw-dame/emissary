@@ -13,7 +13,8 @@ const StreamNavigationProfile = "profile"
 // StreamIsSearchable reports whether a Stream may be offered to search, both in this server's own
 // search index and to search engines: it is published, anonymous visitors may view it, and, when it is
 // one of a User's own posts (StreamSearchAuthor), that User consents to search (`User.IsIndexable`,
-// published as Mastodon's `indexable`, FEP-5feb).  A nil author means no author's consent applies,
+// published as Mastodon's `indexable`, FEP-5feb) and the Stream's own search scope (FEP-268d
+// `searchableBy`, StreamSearchScopeAllowsPublic) does not narrow it.  A nil author means no author's consent applies,
 // and the Stream is judged by the first two rules alone; callers pass nil for a Stream whose
 // StreamSearchAuthor is zero.
 func StreamIsSearchable(stream *Stream, author *User) bool {
@@ -30,7 +31,7 @@ func StreamIsSearchable(stream *Stream, author *User) bool {
 		return true
 	}
 
-	return UserConsentsToSearch(author)
+	return UserConsentsToSearch(author) && StreamSearchScopeAllowsPublic(stream)
 }
 
 // StreamSearchAuthor returns the local User whose search consent governs a Stream, or a zero ID when

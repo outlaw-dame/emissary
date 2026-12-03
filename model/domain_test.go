@@ -298,3 +298,22 @@ func TestDomain_Clone_SharesNestedValues(t *testing.T) {
 
 	require.Equal(t, "edited", original.Connections["stripe"].Data["mode"])
 }
+
+// TestDomain_BlockAICrawlers edits AllowAICrawlers through its inverted, virtual toggle, and blocks by default
+func TestDomain_BlockAICrawlers(t *testing.T) {
+
+	domain := NewWritableDomain()
+
+	value, ok := domain.GetBoolOK("blockAiCrawlers")
+	require.True(t, ok)
+	require.True(t, value, "AI crawlers are blocked unless the owner allows them")
+
+	require.True(t, domain.SetBool("blockAiCrawlers", false))
+	require.True(t, domain.AllowAICrawlers)
+
+	value, _ = domain.GetBoolOK("blockAiCrawlers")
+	require.False(t, value)
+
+	require.True(t, domain.SetBool("allowAiCrawlers", false))
+	require.False(t, domain.AllowAICrawlers)
+}

@@ -359,6 +359,9 @@ func AsHTML(ctx echo.Context, factory Factory, b Builder, actionMethod ActionMet
 	// Copy status values into the Response...
 	status.Apply(ctx.Response())
 
+	// ...and the page's robots and AI-use signals, the same ones includes-head writes as a meta tag
+	setRobotsHeaders(ctx.Response().Header(), b)
+
 	// Partial page requests can be completed here.
 	if b.IsPartialRequest() || status.FullPage {
 		if err := ctx.HTML(status.GetStatusCode(), partialPage.String()); err != nil {

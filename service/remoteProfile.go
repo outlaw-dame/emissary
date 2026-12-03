@@ -540,11 +540,14 @@ func remoteProfilePopularRank(profile model.RemoteProfile) int {
 
 // recommendableCriteria is model.RemoteProfile.IsRecommendableAt(now) as a database filter.  Change both together.
 // A consent flag the actor did not publish is absent from the record, and {$ne: false} matches an absent
-// field, so only a published FALSE refuses.  Every other field is written on every save.
+// field, so only a published FALSE refuses.  isRobotsRefused is written only when TRUE, so {$ne: true} also
+// matches a profile stored before it existed.  Every other field is written on every save.
 func recommendableCriteria(now time.Time) exp.Expression {
 	return exp.NotEqual("discoverable", false).
 		AndNotEqual("indexable", false).
 		AndNotEqual("canFeature", false).
+		AndNotEqual("searchable", false).
+		AndNotEqual("isRobotsRefused", true).
 		AndEqual("isBot", false).
 		AndEqual("isSuspended", false).
 		AndEqual("isMemorial", false).

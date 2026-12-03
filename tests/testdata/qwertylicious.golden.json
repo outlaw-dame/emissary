@@ -296,6 +296,87 @@
 				}
 			}
 		},
+		"template:admin-domain/crawlers@theme=default/0:as-modal.SubSteps/1:edit": {
+			"fields": [
+				"blockAiCrawlers (toggle, schema.Boolean)"
+			],
+			"scenarios": {
+				"absent": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"empty": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"hostile": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"typical": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				}
+			}
+		},
+		"template:admin-domain/crawlers@theme=minimal/0:as-modal.SubSteps/1:edit": {
+			"fields": [
+				"blockAiCrawlers (toggle, schema.Boolean)"
+			],
+			"scenarios": {
+				"absent": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"empty": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"hostile": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"typical": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				}
+			}
+		},
+		"template:admin-domain/crawlers@theme=qwerty-theme/0:as-modal.SubSteps/1:edit": {
+			"fields": [
+				"blockAiCrawlers (toggle, schema.Boolean)"
+			],
+			"scenarios": {
+				"absent": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"empty": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"hostile": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"typical": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				}
+			}
+		},
 		"template:admin-domain/defaults@theme=default/0:as-modal.SubSteps/1:edit": {
 			"fields": [
 				"defaultAnonymous (text, schema.String)",
@@ -4860,6 +4941,7 @@
 				"data.sortType (select, schema.String)",
 				"data.tags (list, schema.Array)",
 				"label (text, schema.String)",
+				"searchScope (select, schema.String)",
 				"summary (textarea, schema.String)"
 			],
 			"scenarios": {
@@ -4874,6 +4956,7 @@
 						"data.sortType": "unreadable",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -4888,6 +4971,7 @@
 						"data.sortType": "unreadable",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -4904,6 +4988,7 @@
 						"data.sortType": "unreadable",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -4925,6 +5010,7 @@
 						"data.sortType": "string",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				}
@@ -4937,6 +5023,7 @@
 				"data.hardWraps (toggle, schema.Boolean)",
 				"data.tags (list, schema.Array)",
 				"label (text, schema.String)",
+				"searchScope (select, schema.String)",
 				"summary (textarea, schema.String)"
 			],
 			"scenarios": {
@@ -4950,6 +5037,7 @@
 						"data.hardWraps": "unreadable",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -4963,6 +5051,7 @@
 						"data.hardWraps": "unreadable",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -4978,6 +5067,7 @@
 						"data.hardWraps": "unreadable",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -4996,6 +5086,7 @@
 						"data.hardWraps": "bool",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				}
@@ -5012,6 +5103,7 @@
 				"location.formatted (place.formatted, schema.String)",
 				"location.latitude (place.latitude, schema.Number)",
 				"location.longitude (place.longitude, schema.Number)",
+				"searchScope (select, schema.String)",
 				"summary (textarea, schema.String)"
 			],
 			"scenarios": {
@@ -5029,6 +5121,7 @@
 						"location.formatted": "string",
 						"location.latitude": "float64",
 						"location.longitude": "float64",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -5046,6 +5139,7 @@
 						"location.formatted": "string",
 						"location.latitude": "float64",
 						"location.longitude": "float64",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -5066,6 +5160,7 @@
 						"location.formatted": "string",
 						"location.latitude": "float64",
 						"location.longitude": "float64",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -5092,6 +5187,7 @@
 						"location.formatted": "string",
 						"location.latitude": "float64",
 						"location.longitude": "float64",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				}
@@ -5155,6 +5251,7 @@
 				"data.sortType (select, schema.String)",
 				"data.tags (list, schema.Array)",
 				"label (text, schema.String)",
+				"searchScope (select, schema.String)",
 				"summary (textarea, schema.String)"
 			],
 			"scenarios": {
@@ -5168,6 +5265,7 @@
 						"data.sortType": "unreadable",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -5181,6 +5279,7 @@
 						"data.sortType": "unreadable",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -5196,6 +5295,7 @@
 						"data.sortType": "unreadable",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -5215,6 +5315,7 @@
 						"data.sortType": "string",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				}
@@ -5226,6 +5327,7 @@
 				"data.hardWraps (toggle, schema.Boolean)",
 				"data.sortDirection (select, schema.String)",
 				"label (text, schema.String)",
+				"searchScope (select, schema.String)",
 				"summary (textarea, schema.String)"
 			],
 			"scenarios": {
@@ -5235,6 +5337,7 @@
 						"data.hardWraps": "unreadable",
 						"data.sortDirection": "unreadable",
 						"label": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -5244,6 +5347,7 @@
 						"data.hardWraps": "unreadable",
 						"data.sortDirection": "unreadable",
 						"label": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -5256,6 +5360,7 @@
 						"data.hardWraps": "unreadable",
 						"data.sortDirection": "unreadable",
 						"label": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -5272,6 +5377,7 @@
 						"data.hardWraps": "bool",
 						"data.sortDirection": "string",
 						"label": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				}
@@ -5283,6 +5389,7 @@
 				"data.hardWraps (toggle, schema.Boolean)",
 				"data.tags (list, schema.Array)",
 				"label (text, schema.String)",
+				"searchScope (select, schema.String)",
 				"summary (textarea, schema.String)"
 			],
 			"scenarios": {
@@ -5295,6 +5402,7 @@
 						"data.hardWraps": "unreadable",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -5307,6 +5415,7 @@
 						"data.hardWraps": "unreadable",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -5321,6 +5430,7 @@
 						"data.hardWraps": "unreadable",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -5338,6 +5448,7 @@
 						"data.hardWraps": "bool",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				}
@@ -5740,47 +5851,58 @@
 		},
 		"template:qwerty-outbox/publish/0:as-modal.SubSteps/0:edit": {
 			"fields": [
+				"allowAiTraining (toggle, schema.Boolean)",
 				"allowRecommend (toggle, schema.Boolean)",
 				"isDiscoverable (toggle, schema.Boolean)",
 				"isIndexable (toggle, schema.Boolean)",
-				"isPublic (toggle, schema.Boolean)"
+				"isPublic (toggle, schema.Boolean)",
+				"privacyOptOut (toggle, schema.Boolean)"
 			],
 			"scenarios": {
 				"absent": {
 					"types": {
+						"allowAiTraining": "bool",
 						"allowRecommend": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"privacyOptOut": "bool"
 					}
 				},
 				"empty": {
 					"types": {
+						"allowAiTraining": "bool",
 						"allowRecommend": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"privacyOptOut": "bool"
 					}
 				},
 				"hostile": {
 					"types": {
+						"allowAiTraining": "bool",
 						"allowRecommend": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"privacyOptOut": "bool"
 					}
 				},
 				"typical": {
 					"changes": {
+						"allowAiTraining": "bool true",
 						"isDiscoverable": "bool true",
 						"isIndexable": "bool true",
 						"isPublic": "bool true"
 					},
 					"types": {
+						"allowAiTraining": "bool",
 						"allowRecommend": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"privacyOptOut": "bool"
 					}
 				}
 			}
@@ -9733,52 +9855,63 @@
 		},
 		"template:user-settings/visibility-form/0:edit": {
 			"fields": [
+				"allowAiTraining (toggle, schema.Boolean)",
 				"allowRecommend (toggle, schema.Boolean)",
 				"isBridgeBluesky (toggle, schema.Boolean)",
 				"isDiscoverable (toggle, schema.Boolean)",
 				"isIndexable (toggle, schema.Boolean)",
-				"isPublic (toggle, schema.Boolean)"
+				"isPublic (toggle, schema.Boolean)",
+				"privacyOptOut (toggle, schema.Boolean)"
 			],
 			"scenarios": {
 				"absent": {
 					"types": {
+						"allowAiTraining": "bool",
 						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"privacyOptOut": "bool"
 					}
 				},
 				"empty": {
 					"types": {
+						"allowAiTraining": "bool",
 						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"privacyOptOut": "bool"
 					}
 				},
 				"hostile": {
 					"types": {
+						"allowAiTraining": "bool",
 						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"privacyOptOut": "bool"
 					}
 				},
 				"typical": {
 					"changes": {
+						"allowAiTraining": "bool true",
 						"isDiscoverable": "bool true",
 						"isIndexable": "bool true",
 						"isPublic": "bool true"
 					},
 					"types": {
+						"allowAiTraining": "bool",
 						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"privacyOptOut": "bool"
 					}
 				}
 			}
