@@ -295,9 +295,30 @@ func (service *User) Save(session data.Session, user *model.User, note string) e
 		return derp.Wrap(err, location, "Applying primary user rules", user.UserID)
 	}
 
+	// RULE: Read the stored search consent before it is overwritten, but only when this save leaves it
+	// off, so a User who consents costs no read.  A User who never consented (the default) still costs
+	// one projected read by _id per save; the record in memory cannot say what is stored.
+	storedIndexable := false
+
+	if !isNew && !user.IsIndexable {
+		indexable, err := service.storedIsIndexable(session, user.UserID)
+
+		if err != nil {
+			return derp.Wrap(err, location, "Reading stored search consent", user.UserID)
+		}
+
+		storedIndexable = indexable
+	}
+
 	// Try to save the User record to the database
 	if err := service.collection(session).Save(user, note); err != nil {
 		return derp.Wrap(err, location, "Saving User", user.UserID, note)
+	}
+
+	// RULE: A User who stops consenting to search leaves the search index (FEP-5feb).  The task reads the
+	// setting when it runs, so it is correct whichever server saved last.
+	if searchConsentChanged(isNew, storedIndexable, user) {
+		service.searchResultService.PublishAuthorConsent(session, user.UserID)
 	}
 
 	// RULE: Take these actions when setting up a new user
@@ -1146,6 +1167,7 @@ func (service *User) SearchResult(user *model.User) model.SearchResult {
 	if user.IsPublic && user.IsIndexable {
 
 		result.Type = "Person"
+		result.AuthorID = user.UserID
 		result.Name = user.DisplayName
 		result.AttributedTo = "@" + user.Username
 		result.Summary = user.StatusMessage

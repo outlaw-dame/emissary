@@ -122,7 +122,7 @@ func PostStatus(serverFactory *server.Factory) func(model.Authorization, txn.Pos
 func indexStatus(factory *service.Factory, session data.Session, stream *model.Stream) {
 
 	// Reported, not returned: the post is already saved, and failing here would invite a duplicate retry
-	if err := factory.SearchResult().Sync(session, factory.Stream().SearchResult(stream)); err != nil {
+	if err := factory.SearchResult().Sync(session, factory.Stream().SearchResult(session, stream)); err != nil {
 		derp.Report(derp.Wrap(err, "handler.mastodon.indexStatus", "Syncing search index", stream.URL))
 	}
 }

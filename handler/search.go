@@ -43,7 +43,7 @@ func IndexAllStreams(ctx *steranko.Context, factory *service.Factory, session da
 		}
 
 		// Create a new SearchResult from the (updated?) Stream
-		searchResult := streamService.SearchResult(&stream)
+		searchResult := streamService.SearchResult(session, &stream)
 
 		if err := searchService.Sync(session, searchResult); err != nil {
 			derp.Report(derp.Wrap(err, location, "Saving SearchResult"))

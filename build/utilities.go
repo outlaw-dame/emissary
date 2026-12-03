@@ -426,7 +426,7 @@ func getSearchResult(builder Builder) model.SearchResult {
 
 	case Stream:
 		if streamService, isStreamService := typed.service().(*service.Stream); isStreamService {
-			return streamService.SearchResult(typed._stream)
+			return streamService.SearchResult(typed._session, typed._stream)
 		}
 
 	case User:

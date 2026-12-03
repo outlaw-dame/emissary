@@ -17,6 +17,7 @@ type SearchResult struct {
 	Type            string             `json:"type"                   bson:"type"`                   // Type is the ActivityPub object type (Person, Article, etc)
 	URL             string             `json:"url"                    bson:"url"`                    // URL is the URL of the SearchResult.
 	AttributedTo    string             `json:"attributedTo,omitempty" bson:"attributedTo,omitempty"` // AttributedTo is the name (or username) of the creator of this SearchResult.
+	AuthorID        primitive.ObjectID `json:"authorId,omitzero"      bson:"authorId,omitempty"`     // AuthorID is the local User who wrote this SearchResult (or who it describes), whose search consent governs it.  Zero on rows indexed before 2026-12-03, and on rows with no local author.
 	Name            string             `json:"name"                   bson:"name"`                   // Name is the name of the SearchResult.
 	Summary         string             `json:"summary,omitempty"      bson:"summary,omitempty"`      // Summary is a short description of the SearchResult.
 	IconURL         string             `json:"iconUrl,omitempty"      bson:"iconUrl,omitempty"`      // IconURL is the URL of the icon for the SearchResult.
@@ -67,6 +68,11 @@ func (searchResult *SearchResult) Update(other SearchResult) bool {
 
 	if searchResult.AttributedTo != other.AttributedTo {
 		searchResult.AttributedTo = other.AttributedTo
+		changed = true
+	}
+
+	if searchResult.AuthorID != other.AuthorID {
+		searchResult.AuthorID = other.AuthorID
 		changed = true
 	}
 
@@ -134,6 +140,7 @@ func (searchResult SearchResult) Fields() []string {
 		"type",
 		"url",
 		"attributedTo",
+		"authorId",
 		"name",
 		"iconUrl",
 		"summary",

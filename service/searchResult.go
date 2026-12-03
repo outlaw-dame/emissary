@@ -26,6 +26,8 @@ type SearchResult struct {
 	hostname         string
 	queue            *queue.Queue
 	searchTagService *SearchTag
+	streamService    *Stream
+	userService      *User
 }
 
 // NewSearchResult returns a fully initialized Search service
@@ -42,6 +44,8 @@ func (service *SearchResult) Refresh(factory *Factory) {
 	service.hostname = factory.Hostname()
 	service.queue = factory.Queue()
 	service.searchTagService = factory.SearchTag()
+	service.streamService = factory.Stream()
+	service.userService = factory.User()
 }
 
 // Close stops any background processes controlled by this service
