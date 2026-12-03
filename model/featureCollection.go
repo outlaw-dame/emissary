@@ -39,6 +39,9 @@ const PropertyFeaturedObject = "featuredObject"
 // PropertyFeatureAuthorization is the FeaturedItem property that names the FeatureAuthorization (a URI)
 const PropertyFeatureAuthorization = "featureAuthorization"
 
+// PropertyFeaturedCollectionTopic is the FeaturedCollection property that names its main topic: one Hashtag
+const PropertyFeaturedCollectionTopic = "topic"
+
 // PropertyInteractingObject is the FeatureAuthorization property that names the collection
 const PropertyInteractingObject = "interactingObject"
 
@@ -246,6 +249,17 @@ func (user *User) RecommendsCollectionJSONLD(items []FeaturedItem) mapof.Any {
 
 	if user.RecommendsSummary != "" {
 		result[vocab.PropertySummary] = user.RecommendsSummary
+	}
+
+	// FEP-7aa9's `topic`: one Hashtag, written as Mastodon's FeaturedCollectionSerializer writes it.  A list with
+	// no topic is published exactly as before the field existed.
+	if topic := user.RecommendsTopicName(); topic != "" {
+		result[vocab.AtContext] = []any{vocab.ContextTypeActivityStreams, ContextFeaturedCollections, ContextHashtag}
+		result[PropertyFeaturedCollectionTopic] = map[string]any{
+			vocab.PropertyType: "Hashtag",
+			vocab.PropertyName: "#" + topic,
+			vocab.PropertyHref: user.FeaturedTagURL(topic),
+		}
 	}
 
 	return result

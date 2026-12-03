@@ -252,25 +252,10 @@ func (service *Suggestion) Query(session data.Session, user *model.User, maxResu
 		}
 	}
 
-	// Remove everyone the User follows, and the User themself
-	candidates := merger.list()
-	candidates = slices.DeleteFunc(candidates, func(candidate model.SuggestionCandidate) bool {
-		return followed[candidate.ActorID] || (candidate.ActorID == user.ActivityPubURL())
-	})
+	candidates, err := service.removeExcluded(session, user, merger.list(), followed, &result, now)
 
-	// Remove what the User dismissed, and what their rules (or the server's) block or mute
-	if candidates, err = service.removeDismissedAndFiltered(session, user.UserID, candidates, now); err != nil {
-		return result, derp.Wrap(err, location, "Applying dismissals and rules", user.UserID)
-	}
-
-	// Remove accounts that refuse to be recommended
-	if candidates, err = service.removeRefusing(session, user.UserID, candidates, &result, now); err != nil {
-		return result, derp.Wrap(err, location, "Checking consent", user.UserID)
-	}
-
-	// Remove local accounts that block the User
-	if candidates, err = service.removeBlockingViewer(session, user, candidates, now); err != nil {
-		return result, derp.Wrap(err, location, "Checking candidates' blocks", user.UserID)
+	if err != nil {
+		return result, derp.Wrap(err, location, "Removing excluded accounts", user.UserID)
 	}
 
 	slices.SortStableFunc(candidates, model.CompareSuggestionCandidates)
@@ -281,6 +266,39 @@ func (service *Suggestion) Query(session data.Session, user *model.User, maxResu
 
 	result.Candidates = candidates
 	return result, nil
+}
+
+// removeExcluded removes every candidate that may not be suggested to this User: the User themself, every
+// account they follow or asked to follow (`followed`, from followedActors), what they dismissed, what their
+// rules (or the server's) block or mute, accounts that refuse to be recommended, and local accounts that block
+// the User.  Follow suggestions and starter packs both use it, so the two never disagree about who may be shown.
+func (service *Suggestion) removeExcluded(session data.Session, user *model.User, candidates []model.SuggestionCandidate, followed map[string]bool, result *SuggestionList, now time.Time) ([]model.SuggestionCandidate, error) {
+
+	const location = "service.Suggestion.removeExcluded"
+
+	// Remove everyone the User follows, and the User themself
+	candidates = slices.DeleteFunc(candidates, func(candidate model.SuggestionCandidate) bool {
+		return followed[candidate.ActorID] || (candidate.ActorID == user.ActivityPubURL())
+	})
+
+	// Remove what the User dismissed, and what their rules (or the server's) block or mute
+	candidates, err := service.removeDismissedAndFiltered(session, user.UserID, candidates, now)
+
+	if err != nil {
+		return nil, derp.Wrap(err, location, "Applying dismissals and rules", user.UserID)
+	}
+
+	// Remove accounts that refuse to be recommended
+	if candidates, err = service.removeRefusing(session, user.UserID, candidates, result, now); err != nil {
+		return nil, derp.Wrap(err, location, "Checking consent", user.UserID)
+	}
+
+	// Remove local accounts that block the User
+	if candidates, err = service.removeBlockingViewer(session, user, candidates, now); err != nil {
+		return nil, derp.Wrap(err, location, "Checking candidates' blocks", user.UserID)
+	}
+
+	return candidates, nil
 }
 
 // followedActors returns every account the User follows or has asked to follow (any Following, whatever its
@@ -585,14 +603,9 @@ func (service *Suggestion) removeDismissedAndFiltered(session data.Session, user
 	}
 
 	actorIDs := make([]string, 0, len(candidates))
-	keysByActor := make(map[string][]string, len(candidates))
-	allKeys := make([]string, 0, len(candidates)*3)
 
 	for _, candidate := range candidates {
 		actorIDs = append(actorIDs, candidate.ActorID)
-		keys := model.ActorMatchKeys(candidate.ActorID)
-		keysByActor[candidate.ActorID] = keys
-		allKeys = append(allKeys, keys...)
 	}
 
 	dismissed, err := service.dismissedActors(session, userID, actorIDs)
@@ -601,20 +614,49 @@ func (service *Suggestion) removeDismissedAndFiltered(session data.Session, user
 		return nil, derp.Wrap(err, "service.Suggestion.removeDismissedAndFiltered", "Loading dismissals")
 	}
 
-	rules, err := service.ruleService.QueryByMatchKeys(session, userID, uniqueStrings(allKeys))
+	filtered, err := service.filteredActors(session, userID, actorIDs, now)
 
 	if err != nil {
 		return nil, derp.Wrap(err, "service.Suggestion.removeDismissedAndFiltered", "Loading rules")
 	}
 
 	return slices.DeleteFunc(candidates, func(candidate model.SuggestionCandidate) bool {
-
-		if dismissed[candidate.ActorID] {
-			return true
-		}
-
-		return model.NewRuleDispositionForKeys(keysByActor[candidate.ActorID], rules, now.Unix()).IsFiltered()
+		return dismissed[candidate.ActorID] || filtered[candidate.ActorID]
 	}), nil
+}
+
+// filteredActors returns which of the provided accounts an ACTOR or DOMAIN rule of the User (or of the whole
+// server) blocks or mutes today, reading every rule in one query
+func (service *Suggestion) filteredActors(session data.Session, userID primitive.ObjectID, actorIDs []string, now time.Time) (map[string]bool, error) {
+
+	result := make(map[string]bool)
+
+	if len(actorIDs) == 0 {
+		return result, nil
+	}
+
+	keysByActor := make(map[string][]string, len(actorIDs))
+	allKeys := make([]string, 0, len(actorIDs)*3)
+
+	for _, actorID := range actorIDs {
+		keys := model.ActorMatchKeys(actorID)
+		keysByActor[actorID] = keys
+		allKeys = append(allKeys, keys...)
+	}
+
+	rules, err := service.ruleService.QueryByMatchKeys(session, userID, uniqueStrings(allKeys))
+
+	if err != nil {
+		return nil, derp.Wrap(err, "service.Suggestion.filteredActors", "Loading rules", userID)
+	}
+
+	for actorID, keys := range keysByActor {
+		if model.NewRuleDispositionForKeys(keys, rules, now.Unix()).IsFiltered() {
+			result[actorID] = true
+		}
+	}
+
+	return result, nil
 }
 
 // removeBlockingViewer removes the local candidates who block the User: an unexpired BLOCK rule that the

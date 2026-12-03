@@ -41,15 +41,6 @@ func TestNotificationRequests_BulkSucceeds(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// TestGetAccount_Collections_Empty confirms an account's collections are an empty list, not an error
-func TestGetAccount_Collections_Empty(t *testing.T) {
-
-	collections, _, err := GetAccount_Collections(nil)(model.Authorization{}, txn.GetAccount_Collections{AccountID: "abc"})
-	require.NoError(t, err)
-	require.NotNil(t, collections)
-	require.Empty(t, collections)
-}
-
 // TestPostReport_IsRefused confirms a report is refused with 422 rather than pretending it was filed
 func TestPostReport_IsRefused(t *testing.T) {
 

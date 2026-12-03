@@ -23,7 +23,6 @@ func Mastodon(serverFactory *server.Factory) toot.API[model.Authorization] {
 		GetAccount_Statuses:             mastodon.GetAccount_Statuses(serverFactory),
 		GetAccount_Lists:                mastodon.GetAccount_Lists(serverFactory),
 		PostAccount_RemoveFromFollowers: mastodon.PostAccount_RemoveFromFollowers(serverFactory),
-		GetAccount_Collections:          mastodon.GetAccount_Collections(serverFactory),
 		GetAccount_Followers:            mastodon.GetAccount_Followers(serverFactory),
 		GetAccount_Following:            mastodon.GetAccount_Following(serverFactory),
 		GetAccount_FeaturedTags:         mastodon.GetAccount_FeaturedTags(serverFactory),
@@ -222,6 +221,11 @@ func Mastodon(serverFactory *server.Factory) toot.API[model.Authorization] {
 		GetStatus_History:      mastodon.GetStatus_History(serverFactory),
 		GetStatus_Source:       mastodon.GetStatus_Source(serverFactory),
 
+		// https://docs.joinmastodon.org/methods/collections/
+		// GetCollection and GetAccount_Collections are left nil on purpose, so toot-echo registers neither: toot's
+		// Collection cannot write `tag`, `url`, `description`, or `language` as null, as Mastodon does.
+		// MastodonCollection and MastodonAccountCollections serve them (server.go).
+
 		// https://docs.joinmastodon.org/methods/suggestions/
 		// GetSuggestions and DeleteSuggestion are left nil on purpose, so toot-echo registers neither: toot's
 		// Suggestion has no `sources`, and toot's scope for a dismissal is `read` where Mastodon requires
@@ -259,6 +263,22 @@ func MastodonSuggestionsV2(serverFactory *server.Factory) echo.HandlerFunc {
 // MastodonDeleteSuggestion returns the follow-suggestion dismissal handler, which requires a write scope (not in toot)
 func MastodonDeleteSuggestion(serverFactory *server.Factory) echo.HandlerFunc {
 	return mastodon.DeleteSuggestion(serverFactory)
+}
+
+// MastodonCollection returns the handler for one Collection (a publication's Recommends list), not in toot
+func MastodonCollection(serverFactory *server.Factory) echo.HandlerFunc {
+	return mastodon.GetCollectionHandler(serverFactory)
+}
+
+// MastodonAccountCollections returns the handler for the Collections an account keeps, not in toot
+func MastodonAccountCollections(serverFactory *server.Factory) echo.HandlerFunc {
+	return mastodon.GetAccountCollectionsHandler(serverFactory)
+}
+
+// MastodonStarterPacks returns the handler for Emissary's starter packs: Recommends lists whose topics match the
+// hashtags the User follows (not in Mastodon, which has no way to list Collections by topic)
+func MastodonStarterPacks(serverFactory *server.Factory) echo.HandlerFunc {
+	return mastodon.GetStarterPacks(serverFactory)
 }
 
 // MastodonSuggestionsV1 returns the deprecated v1 follow-suggestions handler, a plain list of Accounts (not in toot)

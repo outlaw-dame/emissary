@@ -64,6 +64,7 @@ type User struct {
 	NoRecommend          bool                       `json:"noRecommend"          bson:"noRecommend,omitempty"`       // If TRUE, this user refused to be added to any publication's Recommends list (forms edit it as the inverted, virtual "allowRecommend").
 	RecommendsName       string                     `json:"recommendsName"       bson:"recommendsName,omitempty"`    // Name of this publication's Recommends list (plain text). Federated only as the name of its FeaturedCollection.
 	RecommendsSummary    string                     `json:"recommendsSummary"    bson:"recommendsSummary,omitempty"` // Description of this publication's Recommends list (plain text). Federated only as the summary of its FeaturedCollection.
+	RecommendsTopic      string                     `json:"recommendsTopic"      bson:"recommendsTopic,omitempty"`   // The one hashtag that describes this publication's Recommends list, without "#" (FEP-7aa9's `topic`, Mastodon's Collection `tag`). Empty when the owner chose none.
 
 	// HasFeaturedCollection is TRUE when this publication's Recommends list holds at least one item it may
 	// federate (FEP-7aa9).  It is never stored: the User service computes it from the Recommendation rows before

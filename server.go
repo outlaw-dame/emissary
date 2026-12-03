@@ -844,6 +844,18 @@ func makeApplicationRoutes(factory *server.Factory, e *echo.Echo) {
 	e.GET("/api/v2/suggestions", handler.MastodonSuggestionsV2(factory))
 	e.HEAD("/api/v2/suggestions", handler.MastodonSuggestionsV2(factory))
 	e.DELETE("/api/v1/suggestions/:account_id", handler.MastodonDeleteSuggestion(factory))
+
+	// Not in toot: Mastodon 4.6's Collections reads, whose Collection writes null where toot's cannot (see
+	// handler/mastodon/collections.go).  The toot API leaves both nil; these come after toot-echo all the same.
+	e.GET("/api/v1/collections/:id", handler.MastodonCollection(factory))
+	e.HEAD("/api/v1/collections/:id", handler.MastodonCollection(factory))
+	e.GET("/api/v1/accounts/:id/collections", handler.MastodonAccountCollections(factory))
+	e.HEAD("/api/v1/accounts/:id/collections", handler.MastodonAccountCollections(factory))
+
+	// Not in Mastodon: starter packs, Recommends lists whose topics match the hashtags the User follows.  The
+	// path is Emissary's own, so a stock client never meets it (handler/mastodon/starter_packs.go)
+	e.GET("/api/v1/emissary/starter_packs", handler.MastodonStarterPacks(factory))
+	e.HEAD("/api/v1/emissary/starter_packs", handler.MastodonStarterPacks(factory))
 }
 
 // refuseHead answers 405 Method Not Allowed, naming GET as the method this route serves.
