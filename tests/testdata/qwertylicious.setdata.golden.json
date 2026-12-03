@@ -3386,6 +3386,45 @@
 				"POST/typical": {}
 			}
 		},
+		"template:qwerty-outbox/settings-recommends-form/1:set-data": {
+			"fields": [
+				"recommendsTopic (from-form, schema.String)"
+			],
+			"results": {
+				"GET/empty": {},
+				"GET/hostile": {},
+				"GET/literal": {},
+				"GET/prefilled": {},
+				"GET/typical": {},
+				"POST/empty": {
+					"types": {
+						"recommendsTopic": "string"
+					}
+				},
+				"POST/hostile": {
+					"error": ": recommendsTopic: Must be one hashtag, such as #poetry.",
+					"types": {
+						"recommendsTopic": "string"
+					}
+				},
+				"POST/literal": {
+					"types": {
+						"recommendsTopic": "string"
+					}
+				},
+				"POST/prefilled": {
+					"types": {
+						"recommendsTopic": "string"
+					}
+				},
+				"POST/typical": {
+					"error": ": recommendsTopic: Must be one hashtag, such as #poetry.",
+					"types": {
+						"recommendsTopic": "string"
+					}
+				}
+			}
+		},
 		"template:qwerty-outbox/settings-stylesheet-form/1:set-data": {
 			"fields": [
 				"data.stylesheet (from-form, schema.String)"

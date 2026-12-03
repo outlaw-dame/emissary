@@ -6520,19 +6520,22 @@
 		"template:qwerty-outbox/settings-recommends-form/0:edit": {
 			"fields": [
 				"recommendsName (text, schema.String)",
-				"recommendsSummary (textarea, schema.String)"
+				"recommendsSummary (textarea, schema.String)",
+				"recommendsTopic (text, schema.String)"
 			],
 			"scenarios": {
 				"absent": {
 					"types": {
 						"recommendsName": "string",
-						"recommendsSummary": "string"
+						"recommendsSummary": "string",
+						"recommendsTopic": "string"
 					}
 				},
 				"empty": {
 					"types": {
 						"recommendsName": "string",
-						"recommendsSummary": "string"
+						"recommendsSummary": "string",
+						"recommendsTopic": "string"
 					}
 				},
 				"hostile": {
@@ -6542,7 +6545,8 @@
 					},
 					"types": {
 						"recommendsName": "string",
-						"recommendsSummary": "string"
+						"recommendsSummary": "string",
+						"recommendsTopic": "string"
 					}
 				},
 				"typical": {
@@ -6552,7 +6556,8 @@
 					},
 					"types": {
 						"recommendsName": "string",
-						"recommendsSummary": "string"
+						"recommendsSummary": "string",
+						"recommendsTopic": "string"
 					}
 				}
 			}
