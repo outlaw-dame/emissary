@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -240,4 +241,54 @@ func TestFediDevs_RobotsRefuse(t *testing.T) {
 
 	require.Empty(t, discoverFediDevs(client, time.Now()))
 	require.Equal(t, []string{"/robots.txt"}, *requested)
+}
+
+// TestFediDevs_QueueIsBounded keeps a run's member reads to discoveryPacksMaxQueued: 30 packs of
+// RemotePackMaxMembers fit, each member is planned once under the first pack that names it, and a member whose
+// profile was read lately is not planned at all
+func TestFediDevs_QueueIsBounded(t *testing.T) {
+
+	require.LessOrEqual(t, discoveryFediDevsMaxPacks*model.RemotePackMaxMembers, discoveryPacksMaxQueued, "a full run fits the bound")
+
+	packs := make([]model.RemotePack, 0, discoveryFediDevsMaxPacks)
+
+	for packIndex := range discoveryFediDevsMaxPacks {
+		pack := model.NewRemotePack()
+		pack.Source = model.DiscoverySourceFediDevs
+		pack.Rank = packIndex + 1
+		for memberIndex := range 200 { // more than any parsed pack holds
+			pack.Members = append(pack.Members, "@user"+strconv.Itoa(packIndex*1000+memberIndex)+"@example.social")
+		}
+		packs = append(packs, pack)
+	}
+
+	// The first pack shares one member with the second, and one member was read lately
+	packs[1].Members[0] = packs[0].Members[0]
+	fresh := map[string]bool{packs[0].Members[1]: true}
+
+	plans := planPackQueue(packs, fresh)
+	require.Len(t, plans, discoveryFediDevsMaxPacks)
+
+	total := 0
+	seen := make(map[string]bool)
+
+	for index, plan := range plans {
+		require.Equal(t, index+1, plan.rank)
+		require.Equal(t, model.DiscoverySourceFediDevs, plan.source)
+		require.LessOrEqual(t, len(plan.members), model.RemotePackMaxMembers)
+
+		for _, member := range plan.members {
+			require.False(t, seen[member], "each member once")
+			seen[member] = true
+		}
+
+		total += len(plan.members)
+	}
+
+	require.False(t, seen[packs[0].Members[1]], "a member read lately is not queued")
+	require.Len(t, plans[1].members, model.RemotePackMaxMembers-1, "a member the first pack named is queued under it alone")
+	require.LessOrEqual(t, total, discoveryPacksMaxQueued)
+
+	// The packs' members, each once, for the freshness query
+	require.Len(t, packMembers(packs[:2]), 399)
 }

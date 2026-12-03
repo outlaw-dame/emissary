@@ -291,15 +291,19 @@ func (service *RemoteProfile) remotePacks(session data.Session) data.Collection 
 	return session.Collection("RemotePack")
 }
 
+// discoveryPacksMaxQueued bounds the member reads one run of a pack source queues, whatever the packs hold
+const discoveryPacksMaxQueued = 1000
+
 // discoverPacks runs a source that publishes starter packs: it stores each pack (one upsert, guarded by its
-// read date), queues a read of every member, and purges the source's packs not listed for
-// model.RemotePackRetention.  It returns how many members it queued.
+// read date), queues a read of its members, and purges the source's packs not listed for
+// model.RemotePackRetention.  A member is queued at most once per run, never when its stored profile was read
+// within remoteProfileRequeueAfter (by any source), and never when any server queued it within that window
+// (QueueUnread's claim), and the run queues at most discoveryPacksMaxQueued.  It returns how many it queued.
 func (service *RemoteProfile) discoverPacks(session data.Session, packs []model.RemotePack, now time.Time) int {
 
 	const location = "service.RemoteProfile.discoverPacks"
 
-	count := 0
-	queued := make(map[string]bool)
+	stored := make([]model.RemotePack, 0, len(packs))
 
 	for index := range packs {
 
@@ -310,15 +314,31 @@ func (service *RemoteProfile) discoverPacks(session data.Session, packs []model.
 			continue
 		}
 
-		for _, member := range pack.Members {
+		stored = append(stored, *pack)
+	}
 
-			if queued[member] {
-				continue
-			}
+	fresh, err := service.fetchedSince(session, packMembers(stored), now.Add(-remoteProfileRequeueAfter))
 
-			queued[member] = true
-			service.Queue(session, member, model.RemoteProfileSource{Name: pack.Source, Reason: DiscoveryReasonStarterPack, Rank: pack.Rank})
-			count++
+	if err != nil {
+		derp.Report(derp.Wrap(err, location, "Reading members' profiles"))
+		fresh = make(map[string]bool)
+	}
+
+	count := 0
+
+	for _, plan := range planPackQueue(stored, fresh) {
+
+		if count >= discoveryPacksMaxQueued {
+			break
+		}
+
+		source := model.RemoteProfileSource{Name: plan.source, Reason: DiscoveryReasonStarterPack, Rank: plan.rank}
+		queued, err := service.QueueUnread(session, plan.members, source, discoveryPacksMaxQueued-count, now)
+		count += queued
+
+		if err != nil {
+			derp.Report(derp.Wrap(err, location, "Queueing members"))
+			break
 		}
 	}
 
@@ -327,6 +347,85 @@ func (service *RemoteProfile) discoverPacks(session data.Session, packs []model.
 	}
 
 	return count
+}
+
+// packQueue is one pack's members to queue for a read, with the source and rank their reads are recorded under
+type packQueue struct {
+	source  string
+	rank    int
+	members []string
+}
+
+// packMembers returns every member of the packs, each once, in the packs' order
+func packMembers(packs []model.RemotePack) []string {
+
+	result := make([]string, 0)
+	seen := make(map[string]bool)
+
+	for _, pack := range packs {
+		for _, member := range pack.Members {
+			if !seen[member] {
+				seen[member] = true
+				result = append(result, member)
+			}
+		}
+	}
+
+	return result
+}
+
+// planPackQueue returns, pack by pack in their order, the members to queue for a read: each member once (under
+// the first pack that names it), at most model.RemotePackMaxMembers per pack, and none whose profile is fresh.
+// It reads nothing.
+func planPackQueue(packs []model.RemotePack, fresh map[string]bool) []packQueue {
+
+	result := make([]packQueue, 0, len(packs))
+	seen := make(map[string]bool)
+
+	for _, pack := range packs {
+
+		plan := packQueue{source: pack.Source, rank: pack.Rank, members: make([]string, 0, len(pack.Members))}
+
+		for _, member := range pack.Members[:min(len(pack.Members), model.RemotePackMaxMembers)] {
+
+			if seen[member] || fresh[member] {
+				continue
+			}
+
+			seen[member] = true
+			plan.members = append(plan.members, member)
+		}
+
+		if len(plan.members) > 0 {
+			result = append(result, plan)
+		}
+	}
+
+	return result
+}
+
+// fetchedSince returns which of these WebFinger handles name a stored profile read at or after `since`, in one
+// query (idx_RemoteProfile_Handle)
+func (service *RemoteProfile) fetchedSince(session data.Session, handles []string, since time.Time) (map[string]bool, error) {
+
+	result := make(map[string]bool)
+
+	if len(handles) == 0 {
+		return result, nil
+	}
+
+	profiles := make([]model.RemoteProfile, 0)
+	criteria := exp.In("handle", handles).AndGreaterOrEqual("fetchedDate", since.Unix())
+
+	if err := service.collection(session).Query(&profiles, notDeleted(criteria), option.Fields("handle")); err != nil {
+		return nil, derp.Wrap(err, "service.RemoteProfile.fetchedSince", "Querying RemoteProfiles")
+	}
+
+	for _, profile := range profiles {
+		result[profile.Handle] = true
+	}
+
+	return result, nil
 }
 
 // QueryRemotePacks returns the packs a source listed within model.RemotePackMaxAge, in the source's order, at

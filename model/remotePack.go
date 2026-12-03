@@ -29,7 +29,7 @@ type RemotePack struct {
 
 // Bounds on what one RemotePack holds, and how long one is offered after its source last listed it
 const (
-	RemotePackMaxMembers        = 150 // FEP-7aa9 proposes 150 items for a FeaturedCollection
+	RemotePackMaxMembers        = 30 // Every member is queued for a read daily, so 30 packs of 30 keep a run under service's discoveryPacksMaxQueued (FEP-7aa9 allows 150)
 	RemotePackMaxNameLength     = 100
 	RemotePackMaxDescriptionLen = 500
 	RemotePackMaxAge            = 3 * 24 * time.Hour // Discovery reads daily, so three days survives two failed runs
