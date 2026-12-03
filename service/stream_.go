@@ -689,7 +689,7 @@ func (service *Stream) Delete(session data.Session, stream *model.Stream, note s
 	// RULE: A Stream that started its conversation deletes the whole context; a reply only
 	// inherited the context's URL, so it removes its own item and leaves the thread intact.
 	if err := service.collectionService.RemoveFromContext(session, stream.Context, stream.StreamID, stream.ActivityPubURL()); err != nil {
-		derp.Report(derp.Wrap(err, location, "Removing Stream from its context collection", stream, note))
+		derp.Report(derp.Wrap(err, location, "Removing Stream from its context collection", "streamId: "+stream.StreamID.Hex(), note))
 	}
 
 	// RULE: If this Stream is a reply, remove it from its parent's Replies collection (and refresh the count).
