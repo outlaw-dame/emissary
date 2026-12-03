@@ -960,12 +960,14 @@ func (interests suggestionInterests) matchWeighted(tags []string) ([]string, []s
 
 	for _, tag := range tags {
 
-		if model.CanonicalTopic(tag) == "" {
+		topic := model.CanonicalTopic(tag)
+
+		if topic == "" {
 			continue
 		}
 
 		for _, value := range interests.values {
-			weight[value] = max(weight[value], model.TopicMatchWeight(tag, value))
+			weight[value] = max(weight[value], model.TopicWeight(topic, interests.topicOf[value]))
 		}
 	}
 

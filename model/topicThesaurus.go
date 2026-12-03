@@ -178,7 +178,12 @@ func CanonicalTopic(tag string) string {
 // synonym), TopicMatchRelated for related topics, and TopicMatchNone otherwise
 func TopicMatchWeight(a string, b string) int {
 
-	topicA, topicB := CanonicalTopic(a), CanonicalTopic(b)
+	return TopicWeight(CanonicalTopic(a), CanonicalTopic(b))
+}
+
+// TopicWeight is TopicMatchWeight for two values that are already topics (CanonicalTopic), so a caller that
+// compares many pairs normalizes each value once
+func TopicWeight(topicA string, topicB string) int {
 
 	switch {
 
