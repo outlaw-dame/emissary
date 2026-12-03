@@ -144,6 +144,14 @@ func TestStreamConsentSignalsJSONLD(t *testing.T) {
 	signals = StreamConsentSignalsJSONLD(&stream, &author)
 	require.Equal(t, []string{author.ActivityPubFollowersURL()}, signals[PropertySearchableBy])
 	require.Equal(t, 1, signals[PropertySPC])
+	require.Equal(t, "noindex", signals[PropertyXRobotsTag], "a narrowed post says noindex, as its page does")
+
+	// A post that is not public says noindex, whatever its author's default
+	stream.SearchScope = SearchScopeInherit
+	stream.DefaultAllow = Permissions{}
+	require.Equal(t, "noindex", StreamConsentSignalsJSONLD(&stream, &author)[PropertyXRobotsTag])
+	_, stream = searchScopeFixture()
+	stream.SearchScope = SearchScopeFollowers
 
 	// An author who is not searchable adds noindex
 	author.IsIndexable = false

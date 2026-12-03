@@ -206,7 +206,9 @@ func StreamConsentSignalsJSONLD(stream *Stream, author *User) mapof.Any {
 		return result
 	}
 
-	if directives := author.RobotsDirectives(); directives != "" {
+	// The same rule as the post's page (build.streamRobots): "noindex" whenever the post may not be
+	// offered to search, whether by its author's default, its own narrower scope, or its audience
+	if directives := RobotsDirectives(StreamIsSearchable(stream, author), author.AllowAITraining); directives != "" {
 		result[PropertyXRobotsTag] = directives
 	}
 
