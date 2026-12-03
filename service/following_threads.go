@@ -98,6 +98,13 @@ func (service *Following) SaveNewsItem(session data.Session, following *model.Fo
 		return derp.Wrap(err, location, "Saving newsItem", newsItem)
 	}
 
+	// RULE: A quote is verified in a task, because verifying reads the quoted post and its stamp from other
+	// servers.  It runs when the item is new or changed, or the document was just fetched (an edit can
+	// change the stamp), and never on a poll that re-reads the same cached post.
+	if service.shouldVerifyQuote(newsItem, save, document) {
+		service.queueVerifyQuote(session, following.UserID, newsItem)
+	}
+
 	// An Article of the account's own makes it a publication in the User's Newsfeed
 	if err := service.noteArticle(session, following, original, originType); err != nil {
 		return derp.Wrap(err, location, "Noting long-form publisher", following.FollowingID)
@@ -167,6 +174,23 @@ func (w *primaryPostWalk) primaryPost(document streams.Document, originType stri
 			return streams.NilDocument(), "", true, nil
 		}
 
+		// RULE: An Announce with commentary is an FEP-dd4b quote post: the Announce itself is the post, and it
+		// quotes its object.  It is filtered like any post, its quoted object included (quoteFiltered).
+		if IsQuoteAnnounce(document) {
+
+			filtered, err := w.objectFiltered(document)
+
+			if err != nil {
+				return streams.NilDocument(), "", false, err
+			}
+
+			if filtered {
+				return streams.NilDocument(), "", true, nil
+			}
+
+			return document, model.OriginTypePrimary, false, nil
+		}
+
 		return w.primaryPost(document.Object().LoadLink(), model.OriginTypeAnnounce, depth+1)
 
 	case vocab.ActivityTypeDislike:
@@ -215,8 +239,44 @@ func getNewsItem(userID primitive.ObjectID, document streams.Document) model.New
 	result.URL = document.ID()
 	result.InReplyTo = document.InReplyTo().ID()
 	result.PublishDate = document.Published().Unix()
+	result.Quote, result.QuoteState, result.QuoteAuthorization = newsItemQuote(document)
 
 	return result
+}
+
+// quotedURLs returns every post a document quotes: QuoteURLs, and an FEP-dd4b quote's object
+func quotedURLs(document streams.Document) []string {
+
+	result := QuoteURLs(document)
+
+	if IsQuoteAnnounce(document) {
+		if objectID := document.Object().ID(); objectID != "" {
+			result = append(result, objectID)
+		}
+	}
+
+	return result
+}
+
+// newsItemQuote returns the post a document quotes, the state its quote starts in, and the FEP-044f stamp it
+// names.  A FEP-044f quote (`quote`) or an FEP-dd4b quote starts "pending" until VerifyQuote checks it, and a
+// quote named only by an older property starts (and stays) "legacy", because nothing there can be verified.
+// Nothing is fetched here.
+func newsItemQuote(document streams.Document) (string, string, string) {
+
+	if IsQuoteAnnounce(document) {
+		return document.Object().ID(), model.QuoteStatePending, ""
+	}
+
+	if quote := document.Get(vocab.PropertyQuote).ID(); quote != "" {
+		return quote, model.QuoteStatePending, document.QuoteAuthorization().ID()
+	}
+
+	if urls := QuoteURLs(document); len(urls) > 0 {
+		return urls[0], model.QuoteStateLegacy, ""
+	}
+
+	return "", "", ""
 }
 
 // saveUniqueNewsItem adds a NewsItem, or merges it into the stored NewsItem with the same URL.
@@ -448,7 +508,7 @@ func (w *primaryPostWalk) documentFiltered(document streams.Document) (bool, err
 // unresolvable quote fails open (a broken quote must not drop an allowed post).
 func (w *primaryPostWalk) quoteFiltered(document streams.Document) (bool, error) {
 
-	for _, url := range QuoteURLs(document) {
+	for _, url := range quotedURLs(document) {
 
 		// Pre-fetch host check: a quote of a blocked DOMAIN drops the item without a fetch.
 		hostFiltered, err := w.hostFiltered(url)

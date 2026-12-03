@@ -10,16 +10,19 @@ import (
 func NewsItemSchema() schema.Element {
 	return schema.Object{
 		Properties: schema.ElementMap{
-			"newsItemId":  schema.String{Format: "objectId"},
-			"userId":      schema.String{Format: "objectId"},
-			"followingId": schema.String{Format: "objectId"},
-			"folderId":    schema.String{Format: "objectId"},
-			"socialRole":  schema.String{MaxLength: 64},
-			"origin":      OriginLinkSchema(),
-			"references":  schema.Array{Items: OriginLinkSchema()},
-			"matchedTags": schema.Array{Items: schema.String{Format: "unsafe-any", MaxLength: 512}, MaxLength: 64},
-			"url":         schema.String{Format: "url"},
-			"inReplyTo":   schema.String{Format: "url"},
+			"newsItemId":         schema.String{Format: "objectId"},
+			"userId":             schema.String{Format: "objectId"},
+			"followingId":        schema.String{Format: "objectId"},
+			"folderId":           schema.String{Format: "objectId"},
+			"socialRole":         schema.String{MaxLength: 64},
+			"origin":             OriginLinkSchema(),
+			"references":         schema.Array{Items: OriginLinkSchema()},
+			"matchedTags":        schema.Array{Items: schema.String{Format: "unsafe-any", MaxLength: 512}, MaxLength: 64},
+			"url":                schema.String{Format: "url"},
+			"inReplyTo":          schema.String{Format: "url"},
+			"quote":              schema.String{Format: "url"},
+			"quoteState":         schema.String{Enum: []string{"", QuoteStatePending, QuoteStateAccepted, QuoteStateRejected, QuoteStateRevoked, QuoteStateDeleted, QuoteStateLegacy}},
+			"quoteAuthorization": schema.String{Format: "url"},
 			"response": schema.Object{
 				Properties: schema.ElementMap{
 					vocab.ActivityTypeAnnounce: schema.String{Format: "objectId"},
@@ -60,6 +63,15 @@ func (newsItem *NewsItem) GetPointer(name string) (any, bool) {
 
 	case "inReplyTo":
 		return &newsItem.InReplyTo, true
+
+	case "quote":
+		return &newsItem.Quote, true
+
+	case "quoteState":
+		return &newsItem.QuoteState, true
+
+	case "quoteAuthorization":
+		return &newsItem.QuoteAuthorization, true
 
 	case "response":
 		return &newsItem.Response, true

@@ -32,6 +32,7 @@ type reactionDeps interface {
 	AddResponseCollectionItem(objectID string, activityType string, activityID string) error
 	LoadFollowing(userID primitive.ObjectID, followingID primitive.ObjectID, following *model.Following) error
 	SaveNewsItem(following *model.Following, document streams.Document, originType string) error
+	ReceiveQuoteAnnounce(user *model.User, announce streams.Document, quoted streams.Document) (bool, error)
 }
 
 // processInboxReaction is ProcessInboxReaction's body
@@ -67,10 +68,49 @@ func processInboxReaction(deps reactionDeps, user *model.User, args mapof.Any) q
 		return queue.Error(derp.Wrap(err, location, "Loading reacted-to document", objectID))
 	}
 
+	// An FEP-dd4b quote (an Announce with commentary) is the Announce itself: its own post in the newsfeed,
+	// quoting the object.  The Announce was cached by the inbox, so loading it is a database read.
+	newsDocument := document
+	originType := args.GetString("originType")
+	recorded := false
+
+	if args.GetBool("quote") {
+
+		announce, err := deps.LoadDocument(user.UserID, activityID)
+
+		if err != nil {
+
+			if isTooMany, delay := derp.IsTooManyRequests(err); isTooMany {
+				return queue.Requeue(delay)
+			}
+
+			if !derp.IsClientError(err) {
+				return queue.Error(derp.Wrap(err, location, "Loading quote Announce", activityID))
+			}
+
+			log.Debug().Str("location", location).Str("activity", activityID).Err(err).Msg("Reading a quote Announce as a boost, because it cannot be loaded")
+
+		} else {
+
+			// A quote of this User's own post is recorded in its shares only when its policy approves it
+			recorded, err = deps.ReceiveQuoteAnnounce(user, announce, document)
+
+			if err != nil {
+				return queue.Error(derp.Wrap(err, location, "Deciding quote of a local post", activityID))
+			}
+
+			newsDocument = announce
+			originType = model.OriginTypePrimary
+		}
+	}
+
 	// Project the reaction into the reacted-to object's response collection.  This funnel is the SOLE
-	// writer of response CollectionItems (D6); it is a no-op for remote and non-Stream objects.
-	if err := deps.AddResponseCollectionItem(document.ID(), args.GetString("activityType"), activityID); err != nil {
-		return queue.Error(derp.Wrap(err, location, "Projecting response into collection", activityID))
+	// writer of response CollectionItems (D6); it is a no-op for remote and non-Stream objects.  A quote of a
+	// local post was recorded (or refused) above, by its policy.
+	if !recorded {
+		if err := deps.AddResponseCollectionItem(document.ID(), args.GetString("activityType"), activityID); err != nil {
+			return queue.Error(derp.Wrap(err, location, "Projecting response into collection", activityID))
+		}
 	}
 
 	// Only a reaction from a followed, unmuted actor carries a followingId
@@ -92,7 +132,7 @@ func processInboxReaction(deps reactionDeps, user *model.User, args mapof.Any) q
 		return queue.Error(derp.Wrap(err, location, "Loading Following", followingID))
 	}
 
-	if err := deps.SaveNewsItem(&following, document, args.GetString("originType")); err != nil {
+	if err := deps.SaveNewsItem(&following, newsDocument, originType); err != nil {
 		return queue.Error(derp.Wrap(err, location, "Saving news item", user.UserID, activityID))
 	}
 
@@ -115,6 +155,10 @@ func (deps reactionFactory) AddResponseCollectionItem(objectID string, activityT
 
 func (deps reactionFactory) LoadFollowing(userID primitive.ObjectID, followingID primitive.ObjectID, following *model.Following) error {
 	return deps.factory.Following().LoadByID(deps.session, userID, followingID, following)
+}
+
+func (deps reactionFactory) ReceiveQuoteAnnounce(user *model.User, announce streams.Document, quoted streams.Document) (bool, error) {
+	return deps.factory.QuoteAuthorization().ReceiveQuoteAnnounce(deps.session, user, announce, quoted)
 }
 
 func (deps reactionFactory) SaveNewsItem(following *model.Following, document streams.Document, originType string) error {
