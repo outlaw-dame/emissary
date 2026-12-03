@@ -276,6 +276,19 @@ func (service *CollectionItem) HardDeleteByURI(session data.Session, URI string)
 	return nil
 }
 
+// HardDeleteByURIAndType permanently deletes every CollectionItem of the provided type that lists
+// the provided URI, in any collection.  Served by idx_CollectionItem_URI_Type.
+func (service *CollectionItem) HardDeleteByURIAndType(session data.Session, URI string, collectionType string) error {
+
+	criteria := exp.Equal("uri", URI).AndEqual("collectionType", collectionType)
+
+	if err := service.collection(session).HardDelete(criteria); err != nil {
+		return derp.Wrap(err, "service.CollectionItem.HardDeleteByURIAndType", "Deleting CollectionItems", "uri: "+URI, "type: "+collectionType)
+	}
+
+	return nil
+}
+
 // DeleteByCollection deletes all CollectionItems in the (parentID, collectionID) collection.
 func (service *CollectionItem) DeleteByCollection(session data.Session, parentID primitive.ObjectID, collectionID primitive.ObjectID, note string) error {
 
@@ -373,30 +386,62 @@ func (service *CollectionItem) CollectionCount(session data.Session, parentID pr
 	}
 }
 
-// CollectionIterator returns the iterator function for this collection
+// CollectionIterator returns the iterator function for this collection, newest item first.
+// A conversation context is served oldest first instead: see CollectionIteratorFor.
 func (service *CollectionItem) CollectionIterator(session data.Session, parentID primitive.ObjectID, collectionID primitive.ObjectID, criteria exp.Expression) collection.IteratorFunc {
+	return service.collectionIterator(session, parentID, collectionID, criteria, false)
+}
+
+// CollectionIteratorFor returns the iterator function that serves the provided Collection in its
+// published order.  A conversation context (FEP-f228) is chronological, oldest first, so the
+// top-level post comes first and every reply follows the post it answers: NodeBB and other
+// consumers read a context in order and drop a reply whose parent they have not seen yet.  Every
+// other collection keeps ActivityPub's reverse-chronological order.
+func (service *CollectionItem) CollectionIteratorFor(session data.Session, record *model.Collection, criteria exp.Expression) collection.IteratorFunc {
+	oldestFirst := (record.CollectionType == model.CollectionTypeContext)
+	return service.collectionIterator(session, record.ParentID, record.CollectionID, criteria, oldestFirst)
+}
+
+// collectionIterator pages through a collection by "_id", in either direction.  The cursor
+// (startAfter) is the URI of the last item on the previous page, which hannibal's collection.Serve
+// writes into the "next" link; it is resolved to that item's "_id", and the next page holds the
+// items past it in the same direction.
+func (service *CollectionItem) collectionIterator(session data.Session, parentID primitive.ObjectID, collectionID primitive.ObjectID, criteria exp.Expression, oldestFirst bool) collection.IteratorFunc {
 
 	const location = "service.CollectionItem.CollectionIterator"
 
 	return func(startAfter string) (iter.Seq[mapof.Any], error) {
 
+		// RULE: Each page builds its own criteria.  Assigning to the captured one would carry
+		// one page's cursor into every later call of this iterator.
+		pageCriteria := criteria
+		sortOrder := option.SortDesc("_id")
+
+		if oldestFirst {
+			sortOrder = option.SortAsc("_id")
+		}
+
 		// Add the "startAfter" criteria (if applicable)
 		if startAfter != "" {
 			marker := model.NewCollectionItem()
 			if err := service.LoadByURI(session, collectionID, startAfter, &marker); err == nil {
-				criteria = criteria.AndLessThan("_id", marker.CollectionItemID)
+				if oldestFirst {
+					pageCriteria = pageCriteria.AndGreaterThan("_id", marker.CollectionItemID)
+				} else {
+					pageCriteria = pageCriteria.AndLessThan("_id", marker.CollectionItemID)
+				}
 			}
 		}
 
-		// Get Replies for this CollectionItem (sorted by insertion date). The projection
-		// must include "uri" because the mapper below reads it; "_id" drives the sort/paging.
+		// The projection must include "uri" because the mapper below reads it; "_id" drives the
+		// sort and the paging, and is a creation-ordered ObjectID.
 		result, err := service.RangeByCollection(
 			session,
 			parentID,
 			collectionID,
-			criteria,
+			pageCriteria,
 			option.Fields("_id", "uri"),
-			option.SortDesc("_id"),
+			sortOrder,
 		)
 
 		if err != nil {

@@ -59,7 +59,19 @@ func getResponseCollection(ctx *steranko.Context, factory *service.Factory, sess
 
 	if publishDateString == "" {
 		result := activitypub.Collection(baseRequestURL)
-		result.TotalItems = collection.TotalItems
+
+		// RULE: totalItems is counted here, never read from the stored Collection, which no
+		// longer keeps it (see service.Collection.CountItems).
+		if collectionExists {
+			count, err := collectionService.CountItems(session, &collection)
+
+			if err != nil {
+				return derp.Wrap(err, location, "Counting response collection", collectionType)
+			}
+
+			result.TotalItems = int(count)
+		}
+
 		ctx.Response().Header().Set("Content-Type", model.MimeTypeActivityPub)
 		return ctx.JSON(http.StatusOK, result)
 	}
