@@ -29,7 +29,8 @@ import (
 
 // itemStore is an in-memory data.Collection of CollectionItems, used by the tests in this file
 type itemStore struct {
-	records []*model.CollectionItem
+	records         []*model.CollectionItem
+	collectionSaves int // Saves of a *model.Collection, which this store otherwise ignores
 }
 
 // Context implements the interface, returning a background context
@@ -73,9 +74,10 @@ func (c *itemStore) Load(criteria exp.Expression, target data.Object, _ ...optio
 // Save implements the data.Collection interface, backed by this stub's in-memory records
 func (c *itemStore) Save(object data.Object, _ string) error {
 
-	// AddItem/RemoveItem refresh the parent Collection's totalItems by Saving the Collection
-	// (D9). This fake only tracks CollectionItems, so a Collection Save is an accepted no-op.
+	// This fake only tracks CollectionItems.  A Collection Save is counted, so a test can show
+	// that adding or removing an item never rewrites the whole Collection document.
 	if _, ok := object.(*model.Collection); ok {
+		c.collectionSaves++
 		return nil
 	}
 

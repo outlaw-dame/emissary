@@ -40,13 +40,21 @@ func GetCollection(ctx *steranko.Context, factory *service.Factory, session data
 		return derp.Forbidden(location, "Actor does not have permission to view this collection", "actor", *actorID, "collectionId", collectionID.Hex())
 	}
 
-	// Serve "the collection", which is the full reply chain that matches this collection url
+	// Serve "the collection", which is the full reply chain that matches this collection url.
+	// RULE: Items carry their Collection's ParentID, never the UserID: a conversation context's
+	// items belong to the Stream that started it, so a query keyed on the UserID served every
+	// context empty.  A Collection with no parent (one created through C2S) keeps the UserID.
 	collectionItemService := factory.CollectionItem()
+	itemRecord := record
+
+	if itemRecord.ParentID.IsZero() {
+		itemRecord.ParentID = user.UserID
+	}
 
 	return collection.Serve(ctx,
 		collectionURL,
-		collectionItemService.CollectionCount(session, user.UserID, collectionID, exp.All()),
-		collectionItemService.CollectionIterator(session, user.UserID, collectionID, exp.All()),
+		collectionItemService.CollectionCount(session, itemRecord.ParentID, collectionID, exp.All()),
+		collectionItemService.CollectionIteratorFor(session, &itemRecord, exp.All()),
 		collection.WithAttributedTo(userActivityPubURL),
 	)
 }

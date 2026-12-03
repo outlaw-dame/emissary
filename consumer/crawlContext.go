@@ -1,13 +1,13 @@
 package consumer
 
 import (
+	"strconv"
 	"time"
 
 	"github.com/EmissarySocial/emissary/service"
-	"github.com/EmissarySocial/emissary/tools/ascache"
 	"github.com/benpate/derp"
-	"github.com/benpate/hannibal/collections"
 	"github.com/benpate/hannibal/streams"
+	"github.com/benpate/hannibal/vocab"
 	"github.com/benpate/rosetta/mapof"
 	"github.com/benpate/turbine/queue"
 	"github.com/benpate/uri"
@@ -33,8 +33,8 @@ func CrawlContext(factory *service.Factory, args mapof.Any) queue.Result {
 		return requeue(derp.Wrap(err, location, "Loading document"))
 	}
 
-	// Start first with the document's Context property
-	if contextID := document.Context(); contextID != "" {
+	// Start first with the document's conversation collection ("contextHistory", then "context")
+	if contextID := contextCollectionID(document); contextID != "" {
 
 		// Guarantee that we have a valid URL
 		if uri.IsValidURL(contextID) {
@@ -46,7 +46,7 @@ func CrawlContext(factory *service.Factory, args mapof.Any) queue.Result {
 
 			// A real collection is the whole point of this task
 			case contextOutcomeBackfill:
-				return backfillContext_Context(factory, context)
+				return backfillContext_Context(factory, args, client, context)
 
 			// A rate limit is the host's throttle, so wait out the host's own Retry-After
 			case contextOutcomeRateLimited:
@@ -124,38 +124,255 @@ func classifyContext(context streams.Document, err error) (contextOutcome, time.
 	return contextOutcomeBackfill, 0
 }
 
-// backfillContext_Context indexes every document in the collection that we haven't already seen
-func backfillContext_Context(factory *service.Factory, context streams.Document) queue.Result {
+// backfillContext_Context backfills one task's share of a context collection, and queues the
+// next CrawlContext task with a cursor when the collection holds more than one task may read
+func backfillContext_Context(factory *service.Factory, args mapof.Any, client streams.Client, context streams.Document) queue.Result {
 
-	// Scan all documents in the collection until we find one we've already seen...
-	for document := range collections.RangeDocuments(context) {
+	cursor := contextCursorFromArgs(args)
 
-		// Try to load the complete document from the Interweb
-		document, err := context.Load(document.ID())
-
-		// If there was an error loading a specific document...
-		if err != nil {
-
-			// Retry (using queue this time) in one hour
+	backfill := contextBackfill{
+		client: client,
+		retry: func(url string) {
 			factory.Queue().NewTask(
 				"ReindexActivityStream",
-				mapof.Any{
-					"hostname": factory.Hostname(),
-					"url":      document.ID(),
-				},
+				mapof.Any{"hostname": factory.Hostname(), "url": url},
 				queue.WithDelayHours(1),
 			)
+		},
+	}
 
-			// ... but don't stop processing the rest of the documents in the context
-			continue
+	next, more := backfill.run(context, cursor)
+
+	// RULE: The chain of continuations is bounded too, because the "next" links are remote data
+	if !more || (next.Round >= contextCrawlMaxRounds) {
+		return queue.Success()
+	}
+
+	// The cursor is part of the signature, so a continuation never collides with the task that
+	// queued it, while two crawls of the same thread reaching the same cursor still collapse.
+	url := args.GetString("url")
+	factory.Queue().NewTask(
+		"CrawlContext",
+		next.args(factory.Hostname(), url),
+		queue.WithSignature("CrawlContext:"+factory.Hostname()+":"+url+":"+next.Page+":"+strconv.Itoa(next.Skip)),
+	)
+
+	return queue.Success()
+}
+
+/******************************************
+ * Context Backfill
+ ******************************************/
+
+// contextCrawlMaxItems bounds the items one CrawlContext task reads from a context collection
+const contextCrawlMaxItems = 500
+
+// contextCrawlMaxPages bounds the pages one CrawlContext task reads from a context collection
+const contextCrawlMaxPages = 10
+
+// contextCrawlMaxRounds bounds the chain of CrawlContext continuations for one document, so a
+// collection that never ends (or "next" links that cycle) cannot breed tasks forever
+const contextCrawlMaxRounds = 20
+
+// contextCursor says where a context backfill resumes: the page to load ("" is the context
+// collection itself), the number of items on it already read, and how many tasks came before
+type contextCursor struct {
+	Page  string
+	Skip  int
+	Round int
+}
+
+// contextCursorFromArgs reads a cursor from a CrawlContext task's arguments
+func contextCursorFromArgs(args mapof.Any) contextCursor {
+	return contextCursor{
+		Page:  args.GetString("contextPage"),
+		Skip:  max(args.GetInt("contextSkip"), 0),
+		Round: max(args.GetInt("contextRound"), 0),
+	}
+}
+
+// args writes this cursor into the arguments of the CrawlContext task that resumes from it
+func (cursor contextCursor) args(hostname string, url string) mapof.Any {
+	return mapof.Any{
+		"hostname":     hostname,
+		"url":          url,
+		"contextPage":  cursor.Page,
+		"contextSkip":  cursor.Skip,
+		"contextRound": cursor.Round,
+	}
+}
+
+// contextBackfill reads the items of a context collection into the cache
+type contextBackfill struct {
+	client streams.Client   // Loads (and caches) each item
+	retry  func(url string) // Schedules a later retry of an item that failed to load
+}
+
+// run backfills the context collection from the cursor, and reports the cursor to resume from
+// when it stopped at a limit before the end of the collection.
+//
+// The read is order-agnostic.  FEP-f228 makes a context chronological, oldest first, so its
+// top-level post (usually cached already) comes first, while older servers serve newest first.
+// An item already in the cache costs one database read and is passed over; nothing stops at it.
+func (backfill contextBackfill) run(context streams.Document, cursor contextCursor) (contextCursor, bool) {
+
+	const location = "consumer.contextBackfill.run"
+
+	// Where the next task would resume: the last page with an id, and the items read since it
+	anchor := ""
+	offset := 0
+	page := context
+
+	// Resume from a page named by an earlier task
+	if cursor.Page != "" {
+
+		loaded, err := backfill.client.Load(cursor.Page)
+
+		if err != nil {
+			log.Debug().Str("location", location).Str("page", cursor.Page).Err(err).Msg("Skipping unreadable context page")
+			return contextCursor{}, false
 		}
 
-		// If we have already cached this document, then we are up to date; exit
-		if ascache.FromCache(document) {
-			break
+		page = loaded
+		anchor = cursor.Page
+	}
+
+	// A collection header starts at its first page.  LoadLink, because "first" may be a URL or
+	// an inline page with no id.
+	if first := page.First(); first.NotNil() {
+		page = first.LoadLink()
+
+		if id := page.ID(); id != "" {
+			anchor = id
 		}
 	}
 
-	// Woot.
-	return queue.Success()
+	skip := cursor.Skip
+	itemCount := 0
+	sawEmptyPage := false
+
+	for pageCount := 0; page.NotNil(); pageCount++ {
+
+		// RULE: Bound the pages one task reads, and resume at the start of this one
+		if pageCount >= contextCrawlMaxPages {
+			return contextCursor{Page: anchor, Skip: offset, Round: cursor.Round + 1}, true
+		}
+
+		for items := page.Items(); items.NotNil(); items = items.Tail() {
+
+			// Items an earlier task already read
+			if skip > 0 {
+				skip--
+				offset++
+				continue
+			}
+
+			// RULE: Bound the items one task reads, and resume at this item
+			if itemCount >= contextCrawlMaxItems {
+				return contextCursor{Page: anchor, Skip: offset, Round: cursor.Round + 1}, true
+			}
+
+			backfill.item(items.Head())
+			itemCount++
+			offset++
+		}
+
+		// Move to the next page, loading it when it is a URL
+		page = page.Next().LoadLink()
+
+		// RULE: Stop at a second empty page, so a WriteFreely-style loop of empty pages ends
+		if page.Items().Len() == 0 {
+
+			if sawEmptyPage {
+				break
+			}
+
+			sawEmptyPage = true
+		}
+
+		// A page with an id is a place to resume from.  An inline page without one keeps
+		// counting from the last page that had one.
+		if id := page.ID(); id != "" {
+			anchor = id
+			offset = 0
+		}
+	}
+
+	return contextCursor{}, false
 }
+
+// item loads one context item into the cache.  An item may be a post (a collection of posts) or a
+// Create or Update of one (FEP-f228's collection of activities, used by Streams, Hubzilla, and
+// Forte, and named by "contextHistory"); for an activity, the post is what is loaded, by its own
+// id, so its own server answers for it rather than the embedded copy.
+func (backfill contextBackfill) item(item streams.Document) {
+
+	target := item
+
+	// An embedded activity names its object directly
+	if item.IsMap() && item.IsActivity() {
+
+		if !isContextActivity(item) {
+			return
+		}
+
+		target = item.Object()
+	}
+
+	targetID := target.ID()
+
+	if targetID == "" {
+		return
+	}
+
+	// Load the item, from the cache when it is there
+	document, err := backfill.client.Load(targetID)
+
+	if err != nil {
+		backfill.retry(targetID)
+		return
+	}
+
+	// A bare link that turned out to be an activity: load its object as well
+	if document.IsActivity() {
+
+		if !isContextActivity(document) {
+			return
+		}
+
+		objectID := document.Object().ID()
+
+		if (objectID == "") || (objectID == targetID) {
+			return
+		}
+
+		if _, err := backfill.client.Load(objectID); err != nil {
+			backfill.retry(objectID)
+		}
+	}
+}
+
+// isContextActivity returns TRUE for the activities whose object is a post in the conversation
+func isContextActivity(activity streams.Document) bool {
+
+	switch activity.Type() {
+	case vocab.ActivityTypeCreate, vocab.ActivityTypeUpdate:
+		return true
+	}
+
+	return false
+}
+
+// contextCollectionID returns the collection that holds a document's conversation.  FEP-f228
+// reads "contextHistory" (a collection of activities) before "context" (a collection of posts).
+func contextCollectionID(document streams.Document) string {
+
+	if contextHistory := document.Get(propertyContextHistory).ID(); contextHistory != "" {
+		return contextHistory
+	}
+
+	return document.Context()
+}
+
+// propertyContextHistory names the collection of a conversation's activities (FEP-f228)
+const propertyContextHistory = "contextHistory"

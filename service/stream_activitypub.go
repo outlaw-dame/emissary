@@ -330,9 +330,19 @@ func (service *Stream) CalcContext(session data.Session, stream *model.Stream) e
 				return derp.Wrap(err, location, "Loading InReplyTo document", inReplyTo)
 			}
 
-			// If this document has a context then use it and exit
+			// If this document has a context then use it, join it, and exit
 			if context := document.Context(); context != "" {
 				stream.Context = context
+
+				// RULE: A reply joins its thread's context when that context lives on this
+				// server.  A remote reply joins through the inbox (AddToCollection); a local
+				// reply joins here, because nothing guarantees it reaches a local inbox, and
+				// until this it was left out of its own thread.  AddToContext is idempotent
+				// (one item per URI, by the unique index), and ignores a remote or missing context.
+				if err := service.collectionService.AddToContext(session, context, stream.ActivityPubURL(), stream.InReplyTo); err != nil {
+					return derp.Wrap(err, location, "Adding reply to its context collection", "context: "+context)
+				}
+
 				return nil
 			}
 

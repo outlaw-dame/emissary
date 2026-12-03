@@ -241,33 +241,6 @@ func (service *Collection) RangeByUserID(session data.Session, userID primitive.
 	return service.Range(session, criteria)
 }
 
-// DeleteByURL marks the Collection at the provided URL as deleted, ignoring URLs that are not local
-func (service *Collection) DeleteByURL(session data.Session, url string) error {
-
-	// Try to parse the Collection URL as a local collection
-	userID, collectionID, err := service.locatorService.ParseCollection(url)
-
-	// If it doesn't parse, then it's not a local collection
-	if err != nil {
-		return nil
-	}
-
-	// Try to load the Collection from the database
-	collection := model.NewCollection()
-
-	if err := service.LoadByID(session, userID, collectionID, &collection); err != nil {
-		return derp.Wrap(err, "service.Collection.DeleteByURL", "Loading collection", "url: "+url)
-	}
-
-	// Delete the Collection
-	if err := service.Delete(session, &collection, "Deleted by URL"); err != nil {
-		return derp.Wrap(err, "service.Collection.DeleteByURL", "Deleting collection", "url: "+url)
-	}
-
-	// Success.
-	return nil
-}
-
 // DeleteByUserID deletes all CollectionItems owned by the provided UserID
 func (service *Collection) DeleteByUserID(session data.Session, userID primitive.ObjectID, note string) error {
 
@@ -396,14 +369,11 @@ func (service *Collection) AddItem(session data.Session, collection *model.Colle
 	collectionItem.CollectionType = collection.CollectionType
 	collectionItem.URI = itemURI
 
-	// Save the CollectionItem to the database
+	// Save the CollectionItem to the database.  The unique (collectionId, uri) index makes this
+	// idempotent across servers.  `totalItems` is counted when the collection is served, never
+	// stored here: see CountItems.
 	if err := service.collectionItemService.SaveUnique(session, &collectionItem, ""); err != nil {
 		return derp.Wrap(err, location, "Saving collection item", collectionItem)
-	}
-
-	// Keep the W3C-required `totalItems` accurate (D9).
-	if err := service.refreshTotalItems(session, collection); err != nil {
-		return derp.Wrap(err, location, "Refreshing collection totalItems", collection.CollectionID.Hex())
 	}
 
 	// Success
@@ -493,40 +463,128 @@ func (service *Collection) RemoveItem(session data.Session, collection *model.Co
 		return derp.Wrap(err, location, "Deleting CollectionItem", collectionItem)
 	}
 
-	// Keep the W3C-required `totalItems` accurate (D9).
-	if err := service.refreshTotalItems(session, collection); err != nil {
-		return derp.Wrap(err, location, "Refreshing collection totalItems", collection.CollectionID.Hex())
-	}
-
 	return nil
 }
 
-// CountItems returns the number of (live) CollectionItems in the provided Collection.
+// CountItems returns the number of (live) CollectionItems in the provided Collection.  This is the
+// only source of a collection's `totalItems`: every reader counts when it serves the collection.
+// The stored `Collection.TotalItems` field is no longer written (it was a whole-document save after
+// a count, which two servers adding at once could leave stale, and which overwrote any concurrent
+// change to the Collection), so nothing may read it.
 func (service *Collection) CountItems(session data.Session, collection *model.Collection) (int64, error) {
 	// CountByCollection filters on parentId, which items inherit from collection.ParentID (NOT UserID) via AddItem.
 	return service.collectionItemService.CountByCollection(session, collection.ParentID, collection.CollectionID, exp.All())
 }
 
-// refreshTotalItems recomputes the Collection's `totalItems` from the live CollectionItem rows and
-// Saves it (D9). Uses recompute-and-Save (never increment) because there is no atomic $inc — a stale
-// overwrite self-heals on the next add/remove (D4). The in-memory `collection.TotalItems` is updated
-// too, so callers holding the pointer see the fresh value. `totalItems` is part of the W3C collection
-// definition and MUST stay accurate for every add/remove on every collection type.
-func (service *Collection) refreshTotalItems(session data.Session, collection *model.Collection) error {
+/******************************************
+ * Conversation Contexts (FEP-7888, FEP-f228)
+ ******************************************/
 
-	const location = "service.Collection.refreshTotalItems"
+// LoadLocalByURL loads the Collection published at the provided URL.  A URL that does not name a
+// Collection on this server is a NotFound, so callers can treat "remote" and "gone" alike.
+func (service *Collection) LoadLocalByURL(session data.Session, url string, collection *model.Collection) error {
 
-	count, err := service.CountItems(session, collection)
+	const location = "service.Collection.LoadLocalByURL"
+
+	userID, collectionID, err := service.locatorService.ParseCollection(url)
 
 	if err != nil {
-		return derp.Wrap(err, location, "Counting CollectionItems", collection.CollectionID.Hex())
+		return derp.NotFound(location, "Not a local collection", "url: "+url)
 	}
 
-	collection.TotalItems = int(count)
-
-	if err := service.Save(session, collection, "Refresh totalItems"); err != nil {
-		return derp.Wrap(err, location, "Saving Collection", collection.CollectionID.Hex())
+	if err := service.LoadByID(session, userID, collectionID, collection); err != nil {
+		return derp.Wrap(err, location, "Loading collection", "url: "+url)
 	}
 
 	return nil
+}
+
+// AddToContext adds itemURI to the local conversation context published at contextURL.  It does
+// nothing when the context is on another server, no longer exists, or is not a context.  Adding is
+// idempotent (SaveUnique, behind the unique (collectionId, uri) index), so a reply that also
+// arrives through an inbox is still listed once.
+func (service *Collection) AddToContext(session data.Session, contextURL string, itemURI string, inReplyTo string) error {
+
+	const location = "service.Collection.AddToContext"
+
+	if contextURL == "" || itemURI == "" {
+		return nil
+	}
+
+	collection := model.NewCollection()
+
+	if err := service.LoadLocalByURL(session, contextURL, &collection); err != nil {
+
+		if derp.IsNotFound(err) {
+			return nil
+		}
+
+		return derp.Wrap(err, location, "Loading context collection", "context: "+contextURL)
+	}
+
+	// RULE: Only a conversation context takes items through this path
+	if collection.CollectionType != model.CollectionTypeContext {
+		return nil
+	}
+
+	if err := service.AddItem(session, &collection, itemURI, inReplyTo); err != nil {
+		return derp.Wrap(err, location, "Adding item to context", "context: "+contextURL, "item: "+itemURI)
+	}
+
+	return nil
+}
+
+// RemoveFromContext takes a deleted Stream out of the local conversation context published at
+// contextURL.  A Stream that started the conversation owns its context, so the whole context goes
+// with it (FEP-7888: deleting a context MAY delete what is in it).  Any other Stream only inherited
+// the context URL from an ancestor, and removes nothing but its own item: deleting a reply must
+// never delete the thread.  A context on another server, or one already gone, is left alone.
+func (service *Collection) RemoveFromContext(session data.Session, contextURL string, streamID primitive.ObjectID, itemURI string) error {
+
+	const location = "service.Collection.RemoveFromContext"
+
+	if contextURL == "" {
+		return nil
+	}
+
+	collection := model.NewCollection()
+
+	if err := service.LoadLocalByURL(session, contextURL, &collection); err != nil {
+
+		if derp.IsNotFound(err) {
+			return nil
+		}
+
+		return derp.Wrap(err, location, "Loading context collection", "context: "+contextURL)
+	}
+
+	// The Stream that started the conversation takes its context with it
+	if collection.IsContextOwnedBy(streamID) {
+
+		if err := service.Delete(session, &collection, "Context owner deleted"); err != nil {
+			return derp.Wrap(err, location, "Deleting context collection", "context: "+contextURL)
+		}
+
+		return nil
+	}
+
+	// Every other Stream leaves the thread intact, and removes only its own item
+	if err := service.RemoveItem(session, &collection, itemURI); err != nil {
+		return derp.Wrap(err, location, "Removing item from context", "context: "+contextURL, "item: "+itemURI)
+	}
+
+	return nil
+}
+
+// RemoveFromAllContexts removes itemURI from every conversation context on this server.  It is
+// used when a post's own server deletes it: the item leaves the threads that listed it, and its
+// replies stay (FEP-f228 lets sub-replies remain).  The caller must already have checked that the
+// Delete came from the post's own origin.
+func (service *Collection) RemoveFromAllContexts(session data.Session, itemURI string) error {
+
+	if itemURI == "" {
+		return nil
+	}
+
+	return service.collectionItemService.HardDeleteByURIAndType(session, itemURI, model.CollectionTypeContext)
 }

@@ -39,7 +39,7 @@ func serveCollection(ctx *steranko.Context, factory *service.Factory, session da
 		ctx,
 		collectionURL,
 		collectionItemService.CollectionCount(session, stream.StreamID, record.CollectionID, exp.All()),
-		collectionItemService.CollectionIterator(session, stream.StreamID, record.CollectionID, exp.All()),
+		collectionItemService.CollectionIteratorFor(session, &record, exp.All()),
 	)
 }
 

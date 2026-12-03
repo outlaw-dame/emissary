@@ -30,6 +30,13 @@ func init() {
 		// If the activity is gone, then it will be removed from the cache.
 		_ = client.Delete(activity.Object().ID())
 
+		// RULE: A post its own server deleted leaves every conversation context on this server.
+		// The same-origin check above is what authorizes it, and nothing is fetched: the item is
+		// found by its id alone.  Replies to it stay in their threads (FEP-f228 allows it).
+		if err := context.factory.Collection().RemoveFromAllContexts(context.session, activity.Object().ID()); err != nil {
+			return derp.Wrap(err, location, "Removing deleted object from context collections", activity.Object().ID())
+		}
+
 		// Who let the dogs out?
 		return nil
 	})
