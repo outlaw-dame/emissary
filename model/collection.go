@@ -112,6 +112,15 @@ func (collection Collection) IsWritable(actorID string) bool {
 	return collection.Write.ContainsAny(actorID, vocab.NamespacePublic)
 }
 
+// IsContextOwnedBy returns TRUE if this Collection is the conversation context that the provided
+// Stream started.  A reply carries its thread's context URL too, but never owns it.
+func (collection Collection) IsContextOwnedBy(streamID primitive.ObjectID) bool {
+	return !streamID.IsZero() &&
+		(collection.CollectionType == CollectionTypeContext) &&
+		(collection.ParentType == CollectionParentTypeStream) &&
+		(collection.ParentID == streamID)
+}
+
 // NotWritable returns TRUE if the provided actor is NOT allowed to write to this Collection
 func (collection Collection) NotWritable(actorID string) bool {
 	return !collection.IsWritable(actorID)

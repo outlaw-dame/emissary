@@ -34,6 +34,16 @@ func CollectionItem(ctx context.Context, database *mongo.Database) error {
 			}),
 		},
 
+		// Serves RemoveFromAllContexts: when a post's own server deletes it, every
+		// context on this server that lists it drops the item, found by its uri.
+		// Not unique, so it builds over any existing data.
+		"idx_CollectionItem_URI_Type": mongo.IndexModel{
+			Keys: bson.D{
+				{Key: "uri", Value: 1},
+				{Key: "collectionType", Value: 1},
+			},
+		},
+
 		// Serves the reply list reader: items looked up by inReplyTo, ordered by
 		// createDate (QueryByInReplyTo / ReplyLinksAfter).
 		"idx_CollectionItem_InReplyTo": mongo.IndexModel{

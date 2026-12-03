@@ -198,7 +198,7 @@ func ruleCleanup_notifications(factory *service.Factory, session data.Session, u
 // ruleCleanup_collectionItems removes this User's response-collection entries that the rule
 // covers. An entry stores only its URI, so DOMAIN rules match on the URI's host and ACTOR rules
 // attribute through the local AS cache; unattributable entries are left for the render-time
-// overlay backstop (D7). Removal goes through Collection.RemoveItem so totalItems stays accurate.
+// overlay backstop (D7). Removal goes through Collection.RemoveItem; totalItems is counted on read.
 func ruleCleanup_collectionItems(factory *service.Factory, session data.Session, userID primitive.ObjectID, matchKey string) error {
 
 	const location = "consumer.ruleCleanup_collectionItems"
@@ -228,7 +228,7 @@ func ruleCleanup_collectionItems(factory *service.Factory, session data.Session,
 			}
 		}
 
-		// Remove through the Collection so `totalItems` is refreshed alongside the row
+		// Remove through the Collection, which owns the item's removal
 		collection := model.NewCollection()
 
 		if err := collectionService.Load(session, exp.Equal("_id", item.CollectionID), &collection); err != nil {
