@@ -84,7 +84,15 @@ func (service *SearchResult) FilterConsenting(session data.Session, rows []model
 
 	// RULE: A post whose own search scope (FEP-268d) is narrower than public leaves search, whatever its
 	// author's default.  The Stream is the arbiter, so this is read now, not copied onto the row.
-	narrowed, err := service.narrowedStreamURLs(session, consenting, "")
+	urls := make([]string, 0, len(rows))
+
+	for index := range rows {
+		if !rows[index].AuthorID.IsZero() && (rows[index].URL != "") {
+			urls = append(urls, rows[index].URL)
+		}
+	}
+
+	narrowed, err := service.narrowedStreamURLs(session, consenting, urls)
 
 	if err != nil {
 		return nil, derp.Wrap(err, "service.SearchResult.FilterConsenting", "Reading search scopes", len(consenting))
@@ -93,12 +101,12 @@ func (service *SearchResult) FilterConsenting(session data.Session, rows []model
 	return dropNarrowedRows(rows, narrowed), nil
 }
 
-// narrowedStreamURLs returns the URLs of the provided authors' own posts whose search scope is narrower
-// than public (FEP-268d), optionally only the one with the provided URL.  It is one query, served by the
-// partial idx_Stream_AttributedTo (which is why it names `deleteDate: 0`), and it returns nothing for
-// nearly every author, because a scope is set only by an author who narrows it.  A website page is not
+// narrowedStreamURLs returns which of the provided URLs are the provided authors' own posts whose search
+// scope is narrower than public (FEP-268d).  It is one query, served by the partial idx_Stream_AttributedTo
+// (which is why it names `deleteDate: 0`), and it reads only the posts on the page, so an author who
+// narrowed a whole Artifact of thousands of posts costs no more than one who narrowed none.  A website page is not
 // held to its author's settings (model.StreamIsOutboxContent), so its URL is never returned.
-func (service *SearchResult) narrowedStreamURLs(session data.Session, authors map[primitive.ObjectID]bool, url string) (map[string]bool, error) {
+func (service *SearchResult) narrowedStreamURLs(session data.Session, authors map[primitive.ObjectID]bool, urls []string) (map[string]bool, error) {
 
 	result := make(map[string]bool)
 
@@ -110,17 +118,14 @@ func (service *SearchResult) narrowedStreamURLs(session data.Session, authors ma
 		}
 	}
 
-	if len(authorIDs) == 0 {
+	if (len(authorIDs) == 0) || (len(urls) == 0) {
 		return result, nil
 	}
 
 	criteria := exp.In("attributedTo.userId", authorIDs).
 		AndEqual("deleteDate", 0).
-		AndIn("searchScope", model.SearchScopesNarrowerThanPublic())
-
-	if url != "" {
-		criteria = criteria.AndEqual("url", url)
-	}
+		AndIn("searchScope", model.SearchScopesNarrowerThanPublic()).
+		AndIn("url", urls)
 
 	fields := append(model.StreamOutboxContentFields(), "searchScope")
 	streams, err := service.streamService.Range(session, criteria, option.Fields(fields...))
@@ -293,7 +298,7 @@ func (service *SearchResult) AuthorConsents(session data.Session, searchResult *
 	}
 
 	// RULE: A post whose own search scope is narrower than public is not offered (FEP-268d)
-	narrowed, err := service.narrowedStreamURLs(session, consenting, searchResult.URL)
+	narrowed, err := service.narrowedStreamURLs(session, consenting, []string{searchResult.URL})
 
 	if err != nil {
 		return false, derp.Wrap(err, location, "Reading the post's search scope", authorID)
