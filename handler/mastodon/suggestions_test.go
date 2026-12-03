@@ -408,7 +408,8 @@ func TestBuildSuggestions_InterestsOptedIn(t *testing.T) {
 	require.Equal(t, "global", decoded["source"])
 
 	extension := decoded["emissary"].(map[string]any)
-	require.ElementsMatch(t, []string{"interests", "reason"}, keys(extension), "no empty recommended_by")
+	require.ElementsMatch(t, []string{"interests", "topics", "reason"}, keys(extension), "no empty recommended_by or related_interests")
+	require.Equal(t, []any{"writing", "poetry"}, extension["topics"], "each matched hashtag through its topic")
 	require.Equal(t, []any{"Writing", "poetry"}, extension["interests"])
 
 	// A friends_of_friends account keeps its source and gains its interests

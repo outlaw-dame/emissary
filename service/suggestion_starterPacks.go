@@ -309,12 +309,12 @@ func (service *Suggestion) remoteStarterPacks(session data.Session, interests su
 			starterPack.TopicsInferred = true
 		}
 
-		starterPack.MatchedTags = interests.match(starterPack.Topics)
+		starterPack.MatchedTags, starterPack.RelatedTags = interests.matchWeighted(starterPack.Topics)
 
 		switch {
 
-		// A pack whose topics match is offered
-		case len(starterPack.MatchedTags) > 0:
+		// A pack whose topics match, in full or through a related topic, is offered
+		case (len(starterPack.MatchedTags) > 0) || (len(starterPack.RelatedTags) > 0):
 
 		// A pack with no topic at all is offered only on request, after every match
 		case includeUntopiced && (len(starterPack.Topics) == 0):
@@ -388,13 +388,13 @@ func (service *Suggestion) starterPackOwners(session data.Session, user *model.U
 		}
 
 		topics := owner.StarterPackTopics()
-		matched := interests.match(topics)
+		matched, related := interests.matchWeighted(topics)
 
-		if len(matched) == 0 {
+		if (len(matched) == 0) && (len(related) == 0) {
 			continue
 		}
 
-		packs = append(packs, model.StarterPack{Owner: owner, Topics: topics, MatchedTags: matched})
+		packs = append(packs, model.StarterPack{Owner: owner, Topics: topics, MatchedTags: matched, RelatedTags: related})
 	}
 
 	if len(packs) == 0 {

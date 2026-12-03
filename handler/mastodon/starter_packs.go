@@ -37,7 +37,9 @@ type starterPackEntity struct {
 	Topics         []string           `json:"topics"`                    // The pack's topics, without "#"
 	TopicsDerived  bool               `json:"topics_derived,omitempty"`  // TRUE when the topics were derived from a remote pack's name and description, because its source sets none
 	TopicsInferred bool               `json:"topics_inferred,omitempty"` // TRUE when the topics were inferred from the members' featured hashtags, because nothing else names any
-	MatchedTags    []string           `json:"matched_tags"`              // The hashtags the User follows that the topics match, in the User's spelling, without "#"
+	MatchedTags    []string           `json:"matched_tags"`              // The hashtags the User follows whose topic is one of the pack's (the same tag or a synonym), in the User's spelling, without "#"
+	MatchedTopics  []string           `json:"matched_topics,omitempty"`  // The topics through which matched_tags matched, such as "ai" for a followed #MachineLearning
+	RelatedTags    []string           `json:"related_tags,omitempty"`    // The hashtags the User follows whose topic is only related to one of the pack's
 	Reason         string             `json:"reason"`                    // A plain-text sentence, such as "Based on your interest in #Writing"
 	MemberCount    int                `json:"members_count"`             // How many accounts follow (the length of `accounts`)
 	Accounts       []object.Account   `json:"accounts"`                  // The accounts on the pack that may be suggested to the User, in the pack's order
@@ -129,7 +131,9 @@ func buildStarterPacks(host string, list service.StarterPackList) []starterPackE
 			TopicsDerived:  pack.TopicsDerived,
 			TopicsInferred: pack.TopicsInferred,
 			MatchedTags:    slices.Clone(pack.MatchedTags),
-			Reason:         model.StarterPackReason(pack.MatchedTags),
+			MatchedTopics:  pack.MatchedTopics(),
+			RelatedTags:    slices.Clone(pack.RelatedTags),
+			Reason:         starterPackReason(pack),
 			MemberCount:    len(accounts),
 			Accounts:       accounts,
 		}
@@ -159,6 +163,17 @@ func buildStarterPacks(host string, list service.StarterPackList) []starterPackE
 	}
 
 	return result
+}
+
+// starterPackReason names why a pack is offered: the hashtags it matches in full, or else those it matches
+// through a related topic
+func starterPackReason(pack model.StarterPack) string {
+
+	if len(pack.MatchedTags) > 0 {
+		return model.StarterPackReason(pack.MatchedTags)
+	}
+
+	return model.StarterPackRelatedReason(pack.RelatedTags)
 }
 
 // starterPackAccount describes one member, or returns FALSE when there is nothing to describe it from, or it is

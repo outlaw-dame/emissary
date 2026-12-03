@@ -54,7 +54,8 @@ type StarterPack struct {
 	Topics         []string              // The list's topics, without "#" (StarterPackTopics, or a remote pack's inferred ones)
 	TopicsDerived  bool                  // TRUE when the topics were derived from the pack's name and description (model.DeriveTopics)
 	TopicsInferred bool                  // TRUE when the topics were inferred from the members' featured hashtags, because nothing else names any
-	MatchedTags    []string              // The User's followed hashtags that the topics match, in the User's spelling and follow order
+	MatchedTags    []string              // The User's followed hashtags whose topic is one of the pack's (the same tag or a synonym), in the User's spelling and follow order
+	RelatedTags    []string              // The User's followed hashtags whose topic is only related to one of the pack's, and not also in MatchedTags
 	Members        []SuggestionCandidate // The accounts on the list that may be suggested to this User, in the list's order
 }
 
@@ -98,13 +99,18 @@ func (pack StarterPack) Name() string {
 	return "Recommends"
 }
 
-// CompareStarterPacks orders starter packs best first: the most of the User's followed hashtags matched, then
-// the most members, then by name (without regard to case), then by ID, so the order never depends on the
-// order the database returned them in
+// CompareStarterPacks orders starter packs best first: the most of the User's followed hashtags matched in full
+// (the same topic or a synonym), then the most matched only through a related topic, then the most members,
+// then by name (without regard to case), then by ID, so the order never depends on the order the database
+// returned them in
 func CompareStarterPacks(a StarterPack, b StarterPack) int {
 
 	if len(a.MatchedTags) != len(b.MatchedTags) {
 		return len(b.MatchedTags) - len(a.MatchedTags)
+	}
+
+	if len(a.RelatedTags) != len(b.RelatedTags) {
+		return len(b.RelatedTags) - len(a.RelatedTags)
 	}
 
 	if len(a.Members) != len(b.Members) {
@@ -116,6 +122,27 @@ func CompareStarterPacks(a StarterPack, b StarterPack) int {
 	}
 
 	return strings.Compare(a.ID(), b.ID())
+}
+
+// MatchedTopics returns the topics (CanonicalTopic) through which the User's hashtags matched in full, each once,
+// in order, such as "ai" for a followed #MachineLearning
+func (pack StarterPack) MatchedTopics() []string {
+
+	result := make([]string, 0, len(pack.MatchedTags))
+
+	for _, tag := range pack.MatchedTags {
+		if topic := CanonicalTopic(tag); (topic != "") && !slices.Contains(result, topic) {
+			result = append(result, topic)
+		}
+	}
+
+	return result
+}
+
+// StarterPackRelatedReason returns the plain-text sentence for a pack whose topics are only related to the
+// hashtags the User follows
+func StarterPackRelatedReason(relatedTags []string) string {
+	return SuggestionRelatedInterestReason(relatedTags)
 }
 
 // StarterPackReason returns a plain-text sentence saying why a pack is offered, naming the first matched hashtag
