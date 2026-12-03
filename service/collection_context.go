@@ -26,7 +26,26 @@ type contextOwner struct {
 
 	// senderFiltered returns TRUE when the context owner's rules block or mute the sender
 	senderFiltered func(session data.Session, ownerID primitive.ObjectID, actorID string) (bool, error)
+
+	// cachedContext returns the "context" that the cached copy of a document names, and whether a
+	// copy is cached.  It reads the cache only, and never the network.
+	cachedContext func(session data.Session, documentURL string) (string, bool)
 }
+
+// ContextAdmission is what AdmitToContext decided about one candidate item
+type ContextAdmission int
+
+const (
+	// ContextRefused means the item does not belong in the context, and never will
+	ContextRefused ContextAdmission = iota
+
+	// ContextAdmitted means the item is (now) in the context
+	ContextAdmitted
+
+	// ContextParentPending means everything about the item is acceptable except that its parent
+	// is not in the context YET (out-of-order delivery), so asking again later may admit it
+	ContextParentPending
+)
 
 // AdmitToContext adds itemURI to a local conversation context only when the context's owner would
 // accept it, and reports whether it did.  A document that names a context has only CLAIMED to
@@ -39,8 +58,12 @@ type contextOwner struct {
 //     when that parent is a local Stream.
 //   - The sender is neither blocked nor muted by the context's owner.
 //
-// A refusal is not an error: the item is simply left out.  Adding is idempotent (SaveUnique).
-func (service *Collection) AdmitToContext(session data.Session, collection *model.Collection, itemURI string, inReplyTo string, actorID string, owner contextOwner) (bool, error) {
+// The membership check runs last, so ContextParentPending is returned only for an item that every
+// other rule accepts.  A parent whose cached copy names a DIFFERENT context is an unrelated claim
+// and is refused at once; a parent that is not cached, or names no context or this one, may
+// simply not have arrived yet.  A refusal is not an error: the item is simply left out.  Adding is
+// idempotent (SaveUnique).
+func (service *Collection) AdmitToContext(session data.Session, collection *model.Collection, itemURI string, inReplyTo string, actorID string, owner contextOwner) (ContextAdmission, error) {
 
 	const location = "service.Collection.AdmitToContext"
 
@@ -48,13 +71,13 @@ func (service *Collection) AdmitToContext(session data.Session, collection *mode
 	if (collection.CollectionType != model.CollectionTypeContext) ||
 		(collection.ParentType != model.CollectionParentTypeStream) ||
 		collection.ParentID.IsZero() {
-		return false, nil
+		return ContextRefused, nil
 	}
 
 	// RULE: Only a reply, from a known sender, can join a thread.  The top-level post is added
 	// when the context is created, and never through here.
 	if (itemURI == "") || (inReplyTo == "") || (itemURI == inReplyTo) || (actorID == "") {
-		return false, nil
+		return ContextRefused, nil
 	}
 
 	// The Stream that started the context, whose policy and author decide
@@ -63,15 +86,37 @@ func (service *Collection) AdmitToContext(session data.Session, collection *mode
 	if err := owner.loadRoot(session, collection.ParentID, &root); err != nil {
 
 		if derp.IsNotFound(err) {
-			return false, nil
+			return ContextRefused, nil
 		}
 
-		return false, derp.Wrap(err, location, "Loading the Stream that started the context", "streamId: "+collection.ParentID.Hex())
+		return ContextRefused, derp.Wrap(err, location, "Loading the Stream that started the context", "streamId: "+collection.ParentID.Hex())
 	}
 
 	// RULE: A thread whose top-level post no longer accepts replies takes none
 	if !root.AcceptsReplies() {
-		return false, nil
+		return ContextRefused, nil
+	}
+
+	// RULE: A local parent that refuses replies keeps them out of the thread too
+	refused, err := owner.refusesReply(session, inReplyTo)
+
+	if err != nil {
+		return ContextRefused, derp.Wrap(err, location, "Checking the parent's reply policy", "inReplyTo: "+inReplyTo)
+	}
+
+	if refused {
+		return ContextRefused, nil
+	}
+
+	// RULE: The context's owner decides who may join their thread
+	filtered, err := owner.senderFiltered(session, collection.UserID, actorID)
+
+	if err != nil {
+		return ContextRefused, derp.Wrap(err, location, "Checking the owner's rules", "actorId: "+actorID)
+	}
+
+	if filtered {
+		return ContextRefused, nil
 	}
 
 	// RULE: The item must reply to something already in this thread
@@ -80,51 +125,38 @@ func (service *Collection) AdmitToContext(session data.Session, collection *mode
 		isMember, err := service.HasItem(session, collection, inReplyTo)
 
 		if err != nil {
-			return false, derp.Wrap(err, location, "Checking that the parent is in the context", "collectionId: "+collection.CollectionID.Hex())
+			return ContextRefused, derp.Wrap(err, location, "Checking that the parent is in the context", "collectionId: "+collection.CollectionID.Hex())
 		}
 
 		if !isMember {
-			return false, nil
+
+			// A parent whose own server places it in another conversation is an unrelated claim
+			contextURL := service.ActivityPubURL(collection.UserID, collection.CollectionID)
+
+			if parentContext, isCached := owner.cachedContext(session, inReplyTo); isCached && (parentContext != "") && (parentContext != contextURL) {
+				return ContextRefused, nil
+			}
+
+			// Otherwise the parent may not have arrived yet
+			return ContextParentPending, nil
 		}
 	}
 
-	// RULE: A local parent that refuses replies keeps them out of the thread too
-	refused, err := owner.refusesReply(session, inReplyTo)
-
-	if err != nil {
-		return false, derp.Wrap(err, location, "Checking the parent's reply policy", "inReplyTo: "+inReplyTo)
-	}
-
-	if refused {
-		return false, nil
-	}
-
-	// RULE: The context's owner decides who may join their thread
-	filtered, err := owner.senderFiltered(session, collection.UserID, actorID)
-
-	if err != nil {
-		return false, derp.Wrap(err, location, "Checking the owner's rules", "actorId: "+actorID)
-	}
-
-	if filtered {
-		return false, nil
-	}
-
 	if err := service.AddItem(session, collection, itemURI, inReplyTo); err != nil {
-		return false, derp.Wrap(err, location, "Adding item to context", "collectionId: "+collection.CollectionID.Hex(), "item: "+itemURI)
+		return ContextRefused, derp.Wrap(err, location, "Adding item to context", "collectionId: "+collection.CollectionID.Hex(), "item: "+itemURI)
 	}
 
-	return true, nil
+	return ContextAdmitted, nil
 }
 
 // AdmitToContextURL is AdmitToContext for the context published at contextURL.  A context on
 // another server, one that no longer exists, or a collection that is not a context, admits nothing.
-func (service *Collection) AdmitToContextURL(session data.Session, contextURL string, itemURI string, inReplyTo string, actorID string, owner contextOwner) (bool, error) {
+func (service *Collection) AdmitToContextURL(session data.Session, contextURL string, itemURI string, inReplyTo string, actorID string, owner contextOwner) (ContextAdmission, error) {
 
 	const location = "service.Collection.AdmitToContextURL"
 
 	if contextURL == "" {
-		return false, nil
+		return ContextRefused, nil
 	}
 
 	collection := model.NewCollection()
@@ -132,10 +164,10 @@ func (service *Collection) AdmitToContextURL(session data.Session, contextURL st
 	if err := service.LoadLocalByURL(session, contextURL, &collection); err != nil {
 
 		if derp.IsNotFound(err) {
-			return false, nil
+			return ContextRefused, nil
 		}
 
-		return false, derp.Wrap(err, location, "Loading context collection", "context: "+contextURL)
+		return ContextRefused, derp.Wrap(err, location, "Loading context collection", "context: "+contextURL)
 	}
 
 	return service.AdmitToContext(session, &collection, itemURI, inReplyTo, actorID, owner)
@@ -178,11 +210,22 @@ func (service *Stream) contextOwner() contextOwner {
 
 			return disposition.IsFiltered(), nil
 		},
+		cachedContext: func(session data.Session, documentURL string) (string, bool) {
+
+			// RULE: The cache only.  Nothing is fetched to decide this.
+			document, isCached := service.activityService.LoadCachedByURLs(session.Context(), []string{documentURL})[documentURL]
+
+			if !isCached {
+				return "", false
+			}
+
+			return document.Context(), true
+		},
 	}
 }
 
 // AdmitToContext adds itemURI to a local conversation context when its owner would accept it.
 // See Collection.AdmitToContext for the rules.
-func (service *Stream) AdmitToContext(session data.Session, collection *model.Collection, itemURI string, inReplyTo string, actorID string) (bool, error) {
+func (service *Stream) AdmitToContext(session data.Session, collection *model.Collection, itemURI string, inReplyTo string, actorID string) (ContextAdmission, error) {
 	return service.collectionService.AdmitToContext(session, collection, itemURI, inReplyTo, actorID, service.contextOwner())
 }

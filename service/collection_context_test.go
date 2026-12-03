@@ -620,8 +620,9 @@ type admissionFixture struct {
 	record     model.Collection
 	root       model.Stream
 	contextURL string
-	closed     map[string]bool // Local parents that refuse replies, by URL
-	blocked    map[string]bool // Actors the owner's rules filter
+	closed     map[string]bool   // Local parents that refuse replies, by URL
+	blocked    map[string]bool   // Actors the owner's rules filter
+	cached     map[string]string // The "context" each cached document names, by URL
 }
 
 const (
@@ -654,6 +655,7 @@ func newAdmissionFixture(t *testing.T) *admissionFixture {
 		contextURL: service.ActivityPubURL(record.UserID, record.CollectionID),
 		closed:     map[string]bool{},
 		blocked:    map[string]bool{},
+		cached:     map[string]string{},
 	}
 }
 
@@ -676,11 +678,15 @@ func (fixture *admissionFixture) owner() contextOwner {
 			}
 			return fixture.blocked[actorID], nil
 		},
+		cachedContext: func(_ data.Session, documentURL string) (string, bool) {
+			context, isCached := fixture.cached[documentURL]
+			return context, isCached
+		},
 	}
 }
 
 // admit offers an item through the inbox path (a loaded Collection)
-func (fixture *admissionFixture) admit(t *testing.T, itemURI string, inReplyTo string, actorID string) bool {
+func (fixture *admissionFixture) admit(t *testing.T, itemURI string, inReplyTo string, actorID string) ContextAdmission {
 	t.Helper()
 	admitted, err := fixture.service.AdmitToContext(fixture.session, &fixture.record, itemURI, inReplyTo, actorID, fixture.owner())
 	require.NoError(t, err)
@@ -688,7 +694,7 @@ func (fixture *admissionFixture) admit(t *testing.T, itemURI string, inReplyTo s
 }
 
 // admitURL offers an item through the local path (CalcContext names the context by URL)
-func (fixture *admissionFixture) admitURL(t *testing.T, itemURI string, inReplyTo string, actorID string) bool {
+func (fixture *admissionFixture) admitURL(t *testing.T, itemURI string, inReplyTo string, actorID string) ContextAdmission {
 	t.Helper()
 	admitted, err := fixture.service.AdmitToContextURL(fixture.session, fixture.contextURL, itemURI, inReplyTo, actorID, fixture.owner())
 	require.NoError(t, err)
@@ -707,12 +713,12 @@ func TestContext_Admit_ReplyToAnItemInTheContext(t *testing.T) {
 
 	fixture := newAdmissionFixture(t)
 
-	require.True(t, fixture.admit(t, admissionReplyURL, admissionRootURL, admissionAlice))
-	require.True(t, fixture.admit(t, admissionReplyURL, admissionRootURL, admissionAlice), "a redelivery is idempotent")
-	require.True(t, fixture.admit(t, "https://other.example/notes/2", admissionReplyURL, "https://other.example/users/bob"), "a reply to a reply in the thread")
+	require.Equal(t, ContextAdmitted, fixture.admit(t, admissionReplyURL, admissionRootURL, admissionAlice))
+	require.Equal(t, ContextAdmitted, fixture.admit(t, admissionReplyURL, admissionRootURL, admissionAlice), "a redelivery is idempotent")
+	require.Equal(t, ContextAdmitted, fixture.admit(t, "https://other.example/notes/2", admissionReplyURL, "https://other.example/users/bob"), "a reply to a reply in the thread")
 
 	// The local path, for a local reply
-	require.True(t, fixture.admitURL(t, "https://local.example/reply", "https://other.example/notes/2", "https://local.example/@carol"))
+	require.Equal(t, ContextAdmitted, fixture.admitURL(t, "https://local.example/reply", "https://other.example/notes/2", "https://local.example/@carol"))
 
 	require.Equal(t, []string{admissionRootURL, admissionReplyURL, "https://other.example/notes/2", "https://local.example/reply"}, fixture.session.items.uris(fixture.record.CollectionID))
 
@@ -728,20 +734,52 @@ func TestContext_Admit_UnrelatedClaimIsRefused(t *testing.T) {
 	fixture := newAdmissionFixture(t)
 
 	// A top-level post that merely names the context
-	require.False(t, fixture.admit(t, "https://evil.example/notes/spam", "", admissionMallory))
+	require.Equal(t, ContextRefused, fixture.admit(t, "https://evil.example/notes/spam", "", admissionMallory))
 
-	// A reply to something outside the thread
-	require.False(t, fixture.admit(t, "https://evil.example/notes/spam", "https://evil.example/notes/0", admissionMallory))
-	require.False(t, fixture.admitURL(t, "https://local.example/reply", "https://elsewhere.example/notes/9", "https://local.example/@carol"))
+	// A reply to a post whose own server places it in another thread
+	fixture.cached["https://evil.example/notes/0"] = "https://evil.example/contexts/0"
+	fixture.cached["https://elsewhere.example/notes/9"] = "https://elsewhere.example/contexts/9"
+	require.Equal(t, ContextRefused, fixture.admit(t, "https://evil.example/notes/spam", "https://evil.example/notes/0", admissionMallory))
+	require.Equal(t, ContextRefused, fixture.admitURL(t, "https://local.example/reply", "https://elsewhere.example/notes/9", "https://local.example/@carol"))
 
 	// An item that names itself as its own parent
-	require.False(t, fixture.admit(t, admissionRootURL, admissionRootURL, admissionMallory))
+	require.Equal(t, ContextRefused, fixture.admit(t, admissionRootURL, admissionRootURL, admissionMallory))
 
 	// No sender at all
-	require.False(t, fixture.admit(t, admissionReplyURL, admissionRootURL, ""))
+	require.Equal(t, ContextRefused, fixture.admit(t, admissionReplyURL, admissionRootURL, ""))
 
 	require.False(t, fixture.listed(t, "https://evil.example/notes/spam"))
 	require.Equal(t, []string{admissionRootURL}, fixture.session.items.uris(fixture.record.CollectionID))
+}
+
+// A reply whose parent has not joined the context yet is pending, never refused, unless the parent
+// is known to belong to another conversation; it is admitted once the parent arrives
+func TestContext_Admit_OutOfOrderReplyIsPending(t *testing.T) {
+
+	fixture := newAdmissionFixture(t)
+	const child = "https://other.example/notes/2"
+
+	// Not cached at all, cached with no context, and cached naming this very context: all pending
+	require.Equal(t, ContextParentPending, fixture.admit(t, child, admissionReplyURL, "https://other.example/users/bob"))
+
+	fixture.cached[admissionReplyURL] = ""
+	require.Equal(t, ContextParentPending, fixture.admit(t, child, admissionReplyURL, "https://other.example/users/bob"))
+
+	fixture.cached[admissionReplyURL] = fixture.contextURL
+	require.Equal(t, ContextParentPending, fixture.admit(t, child, admissionReplyURL, "https://other.example/users/bob"))
+	require.False(t, fixture.listed(t, child), "nothing is added while the parent is missing")
+
+	// The parent arrives, and the retry admits the reply
+	require.Equal(t, ContextAdmitted, fixture.admit(t, admissionReplyURL, admissionRootURL, admissionAlice))
+	require.Equal(t, ContextAdmitted, fixture.admit(t, child, admissionReplyURL, "https://other.example/users/bob"))
+	require.True(t, fixture.listed(t, child))
+
+	// Pending is only ever the LAST answer: a blocked sender or a closed thread is refused at once
+	fixture.blocked[admissionMallory] = true
+	require.Equal(t, ContextRefused, fixture.admit(t, "https://evil.example/notes/1", "https://elsewhere.example/notes/unknown", admissionMallory))
+
+	fixture.root.ReplyPolicy = model.ReplyPolicyNobody
+	require.Equal(t, ContextRefused, fixture.admit(t, "https://other.example/notes/5", "https://elsewhere.example/notes/unknown", "https://other.example/users/bob"))
 }
 
 // A thread whose top-level post is closed to replies takes none, from a remote or a local author;
@@ -749,22 +787,22 @@ func TestContext_Admit_UnrelatedClaimIsRefused(t *testing.T) {
 func TestContext_Admit_ClosedReplyPolicyIsRefused(t *testing.T) {
 
 	fixture := newAdmissionFixture(t)
-	require.True(t, fixture.admit(t, admissionReplyURL, admissionRootURL, admissionAlice))
+	require.Equal(t, ContextAdmitted, fixture.admit(t, admissionReplyURL, admissionRootURL, admissionAlice))
 
 	// A local parent inside the thread that refuses replies
 	fixture.closed[admissionReplyURL] = true
-	require.False(t, fixture.admit(t, "https://other.example/notes/2", admissionReplyURL, "https://other.example/users/bob"))
-	require.False(t, fixture.admitURL(t, "https://local.example/reply-1", admissionReplyURL, "https://local.example/@carol"))
+	require.Equal(t, ContextRefused, fixture.admit(t, "https://other.example/notes/2", admissionReplyURL, "https://other.example/users/bob"))
+	require.Equal(t, ContextRefused, fixture.admitURL(t, "https://local.example/reply-1", admissionReplyURL, "https://local.example/@carol"))
 
 	// The whole thread closed at its top-level post
 	fixture.root.ReplyPolicy = model.ReplyPolicyNobody
-	require.False(t, fixture.admit(t, "https://other.example/notes/3", admissionRootURL, "https://other.example/users/bob"), "remote")
-	require.False(t, fixture.admitURL(t, "https://local.example/reply-2", admissionRootURL, "https://local.example/@carol"), "local")
+	require.Equal(t, ContextRefused, fixture.admit(t, "https://other.example/notes/3", admissionRootURL, "https://other.example/users/bob"), "remote")
+	require.Equal(t, ContextRefused, fixture.admitURL(t, "https://local.example/reply-2", admissionRootURL, "https://local.example/@carol"), "local")
 
 	// A top-level post that is no longer public accepts no replies either
 	fixture.root.ReplyPolicy = ""
 	fixture.root.DefaultAllow = model.Permissions{}
-	require.False(t, fixture.admit(t, "https://other.example/notes/4", admissionRootURL, "https://other.example/users/bob"))
+	require.Equal(t, ContextRefused, fixture.admit(t, "https://other.example/notes/4", admissionRootURL, "https://other.example/users/bob"))
 
 	require.Equal(t, []string{admissionRootURL, admissionReplyURL}, fixture.session.items.uris(fixture.record.CollectionID))
 }
@@ -775,8 +813,8 @@ func TestContext_Admit_BlockedActorIsRefused(t *testing.T) {
 	fixture := newAdmissionFixture(t)
 	fixture.blocked[admissionMallory] = true
 
-	require.False(t, fixture.admit(t, "https://evil.example/notes/1", admissionRootURL, admissionMallory))
-	require.True(t, fixture.admit(t, admissionReplyURL, admissionRootURL, admissionAlice), "others still join")
+	require.Equal(t, ContextRefused, fixture.admit(t, "https://evil.example/notes/1", admissionRootURL, admissionMallory))
+	require.Equal(t, ContextAdmitted, fixture.admit(t, admissionReplyURL, admissionRootURL, admissionAlice), "others still join")
 	require.False(t, fixture.listed(t, "https://evil.example/notes/1"))
 }
 
@@ -789,7 +827,7 @@ func TestContext_Admit_OnlyLocalContexts(t *testing.T) {
 	for _, contextURL := range []string{"", "https://remote.example/contexts/1", fixture.service.ActivityPubURL(primitive.NewObjectID(), primitive.NewObjectID())} {
 		admitted, err := fixture.service.AdmitToContextURL(fixture.session, contextURL, admissionReplyURL, admissionRootURL, admissionAlice, fixture.owner())
 		require.NoError(t, err)
-		require.False(t, admitted, contextURL)
+		require.Equal(t, ContextRefused, admitted, contextURL)
 	}
 
 	// The Stream that started the context is gone
@@ -797,14 +835,14 @@ func TestContext_Admit_OnlyLocalContexts(t *testing.T) {
 	gone.ParentID = primitive.NewObjectID()
 	admitted, err := fixture.service.AdmitToContext(fixture.session, &gone, admissionReplyURL, admissionRootURL, admissionAlice, fixture.owner())
 	require.NoError(t, err)
-	require.False(t, admitted)
+	require.Equal(t, ContextRefused, admitted)
 
 	// A collection of another type
 	replies, _ := newTestContext(t, fixture.service, fixture.session)
 	replies.CollectionType = model.CollectionTypeReplies
 	admitted, err = fixture.service.AdmitToContext(fixture.session, &replies, admissionReplyURL, admissionRootURL, admissionAlice, fixture.owner())
 	require.NoError(t, err)
-	require.False(t, admitted)
+	require.Equal(t, ContextRefused, admitted)
 	require.Empty(t, fixture.session.items.uris(replies.CollectionID))
 }
 

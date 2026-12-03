@@ -1,13 +1,17 @@
 package consumer
 
 import (
+	"strconv"
+
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/service"
+	"github.com/EmissarySocial/emissary/tools/postcommit"
 	"github.com/benpate/data"
 	"github.com/benpate/derp"
 	"github.com/benpate/hannibal/streams"
 	"github.com/benpate/rosetta/mapof"
 	"github.com/benpate/turbine/queue"
+	"github.com/rs/zerolog/log"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
@@ -25,7 +29,6 @@ func AddToCollection(factory *service.Factory, session data.Session, args mapof.
 
 	// Parse the target URL to MAYBE add to a collection
 	objectID := args.GetString("url")
-	actorID := args.GetString("actorId")
 
 	// Load/cache the document being added to the collection
 	activityService := factory.ActivityStream()
@@ -45,12 +48,12 @@ func AddToCollection(factory *service.Factory, session data.Session, args mapof.
 	}
 
 	// Try to use the document's `context` to add it to a Collection.
-	if result := addToCollection_Context(factory, session, actorID, document); result.NotNil() {
+	if result := addToCollection_Context(factory, session, args, document); result.NotNil() {
 		return result
 	}
 
 	// Try to use the document's `inReplyTo` to add it to a Collection.
-	if result := addToCollection_InReplyTo(factory, session, actorID, document); result.NotNil() {
+	if result := addToCollection_InReplyTo(factory, session, args, document); result.NotNil() {
 		return result
 	}
 
@@ -62,7 +65,7 @@ func AddToCollection(factory *service.Factory, session data.Session, args mapof.
 }
 
 // addToCollection_Context adds a document to the Collection named by its own "context" property
-func addToCollection_Context(factory *service.Factory, session data.Session, actorID string, document streams.Document) queue.Result {
+func addToCollection_Context(factory *service.Factory, session data.Session, args mapof.Any, document streams.Document) queue.Result {
 
 	// Get the context defined in the document.
 	context := document.Context()
@@ -71,11 +74,11 @@ func addToCollection_Context(factory *service.Factory, session data.Session, act
 		return queue.Result{}
 	}
 
-	return addToCollection_Continue(factory, session, actorID, context, document.ID(), document.InReplyTo().String())
+	return addToCollection_Continue(factory, session, args, context, document.ID(), document.InReplyTo().String())
 }
 
 // addToCollection_InReplyTo adds a document to the Collection named by the nearest ancestor that has a "context"
-func addToCollection_InReplyTo(factory *service.Factory, session data.Session, actorID string, document streams.Document) queue.Result {
+func addToCollection_InReplyTo(factory *service.Factory, session data.Session, args mapof.Any, document streams.Document) queue.Result {
 
 	// Traverse the reply tree to find the closest ancestor with a `context`
 	context, err := findRootContext(document, 5)
@@ -90,13 +93,15 @@ func addToCollection_InReplyTo(factory *service.Factory, session data.Session, a
 		return queue.Result{}
 	}
 
-	return addToCollection_Continue(factory, session, actorID, context, document.ID(), document.InReplyTo().String())
+	return addToCollection_Continue(factory, session, args, context, document.ID(), document.InReplyTo().String())
 }
 
 // addToCollection_Continue resolves a context URL into a local Collection, then adds the document to it
-func addToCollection_Continue(factory *service.Factory, session data.Session, actorID string, contextID string, url string, inReplyTo string) queue.Result {
+func addToCollection_Continue(factory *service.Factory, session data.Session, args mapof.Any, contextID string, url string, inReplyTo string) queue.Result {
 
 	const location = "consumer.addToCollection_Continue"
+
+	actorID := args.GetString("actorId")
 
 	// RULE: If the context is empty, then there's nothing to do.
 	if contextID == "" {
@@ -135,8 +140,31 @@ func addToCollection_Continue(factory *service.Factory, session data.Session, ac
 	// covered whatever its stored Write policy.  A refusal is permanent and not an error.
 	if collection.CollectionType == model.CollectionTypeContext {
 
-		if _, err := factory.Stream().AdmitToContext(session, &collection, url, inReplyTo, actorID); err != nil {
+		admission, err := factory.Stream().AdmitToContext(session, &collection, url, inReplyTo, actorID)
+
+		if err != nil {
 			return queue.Error(derp.Wrap(err, location, "Adding item to context", collectionID.Hex(), url))
+		}
+
+		// RULE: A reply whose parent has not arrived yet (out-of-order delivery) is asked about
+		// again later, a bounded number of times, and then given up on
+		if admission == service.ContextParentPending {
+
+			if next, delayMinutes, retry := nextContextRetry(admission, args); retry {
+
+				postcommit.Publish(
+					session,
+					factory.Queue(),
+					"AddToCollection",
+					next,
+					queue.WithDelayMinutes(delayMinutes),
+					queue.WithSignature(contextRetrySignature(next)),
+				)
+
+				return queue.Success()
+			}
+
+			log.Debug().Str("location", location).Str("url", url).Str("inReplyTo", inReplyTo).Msg("Parent never joined the context; giving up")
 		}
 
 		return queue.Success()
@@ -149,6 +177,45 @@ func addToCollection_Continue(factory *service.Factory, session data.Session, ac
 
 	// Woot.
 	return queue.Success()
+}
+
+// contextRetryDelays is how long each retry of a reply whose parent is not yet in its context
+// waits, in minutes.  Its length is the number of retries.
+var contextRetryDelays = []int{1, 10, 60}
+
+// nextContextRetry returns the arguments and delay of the next retry of an AddToCollection task
+// whose reply's parent has not joined its context yet, or FALSE when the retries are used up or
+// the item was refused for any other reason.
+// Only the arguments the task reads are carried, with the retry counter.
+func nextContextRetry(admission service.ContextAdmission, args mapof.Any) (mapof.Any, int, bool) {
+
+	// RULE: Only a parent that may still arrive is worth waiting for.  A refusal (an unrelated
+	// claim, a closed thread, a blocked sender) is final.
+	if admission != service.ContextParentPending {
+		return nil, 0, false
+	}
+
+	attempt := max(args.GetInt("contextRetry"), 0)
+
+	if attempt >= len(contextRetryDelays) {
+		return nil, 0, false
+	}
+
+	next := mapof.Any{
+		"hostname":     args.GetString("hostname"),
+		"userId":       args.GetString("userId"),
+		"actorId":      args.GetString("actorId"),
+		"url":          args.GetString("url"),
+		"contextRetry": attempt + 1,
+	}
+
+	return next, contextRetryDelays[attempt], true
+}
+
+// contextRetrySignature signs a retry by its document and its counter, so a retry never collides
+// with the task that queued it, while the same retry reached by several recipients runs once
+func contextRetrySignature(args mapof.Any) string {
+	return "AddToCollection:" + args.GetString("hostname") + ":" + args.GetString("url") + ":retry:" + strconv.Itoa(args.GetInt("contextRetry"))
 }
 
 // findRootContext walks up the reply tree looking for a "context", giving up after "count" more hops
