@@ -1,6 +1,7 @@
 package model
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/benpate/hannibal/streams"
@@ -61,6 +62,33 @@ func TestParseAcceptLanguage(t *testing.T) {
 	require.Equal(t, []string{"en", "fr"}, ParseAcceptLanguage("en, fr, de, it", 2))
 
 	require.Empty(t, ParseAcceptLanguage("", 5))
+
+	// A quality that is not a number from 0 to 1 is refused, NaN and infinities included
+	require.Equal(t, []string{"cy"}, ParseAcceptLanguage("en;q=NaN, fr;q=inf, de;q=-Inf, cy", 5))
+
+	// A header cut at its bound drops its last, partial range: "kok" cut to "ko" would name Korean
+	header := "en," + strings.Repeat(" ", acceptLanguageMaxLength-5) + "kok"
+	require.Equal(t, []string{"en"}, ParseAcceptLanguage(header, 5))
+}
+
+// FuzzParseAcceptLanguage never panics, and never returns more than it was asked for or anything not normalized
+func FuzzParseAcceptLanguage(f *testing.F) {
+
+	f.Add("en-US,en;q=0.9,fr;q=0.8")
+	f.Add("*;q=0.1, x-klingon, i-enochian;q=NaN")
+	f.Add(strings.Repeat("en;q=0.5,", 200))
+
+	f.Fuzz(func(t *testing.T, header string) {
+
+		languages := ParseAcceptLanguage(header, UserLanguagesDefaultMax)
+		require.LessOrEqual(t, len(languages), UserLanguagesDefaultMax)
+
+		for _, language := range languages {
+			normalized, ok := NormalizeLanguage(language)
+			require.True(t, ok)
+			require.Equal(t, normalized, language)
+		}
+	})
 }
 
 func TestTopLanguages(t *testing.T) {

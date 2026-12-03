@@ -1,6 +1,7 @@
 package model
 
 import (
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -378,8 +379,13 @@ const (
 // ranges are read, so a long header costs nothing more.
 func ParseAcceptLanguage(header string, maxLanguages int) []string {
 
+	// RULE: A cut header drops its last, partial range, so "kok" cut to "ko" never names another language
 	if len(header) > acceptLanguageMaxLength {
 		header = header[:acceptLanguageMaxLength]
+
+		if last := strings.LastIndex(header, ","); last >= 0 {
+			header = header[:last]
+		}
 	}
 
 	type weighted struct {
@@ -402,7 +408,8 @@ func ParseAcceptLanguage(header string, maxLanguages int) []string {
 
 			parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
 
-			if (err != nil) || (parsed < 0) || (parsed > 1) {
+			// RULE: A quality is a number from 0 to 1; NaN compares false with both bounds, so it is refused by name
+			if (err != nil) || math.IsNaN(parsed) || (parsed < 0) || (parsed > 1) {
 				continue
 			}
 
