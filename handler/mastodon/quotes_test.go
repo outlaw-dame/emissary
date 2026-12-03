@@ -16,10 +16,10 @@ func TestQuoteEntity_Shape(t *testing.T) {
 	const quoted = "https://remote.example/statuses/1"
 
 	loaded := 0
-	loader := func(url string) (object.Status, bool) {
+	loader := func(url string) (object.Status, string) {
 		loaded++
 		nested := &object.Quote{State: "accepted"}
-		return object.Status{ID: "q1", URI: url, Content: "<p>Quoted</p>", Quote: nested}, true
+		return object.Status{ID: "q1", URI: url, Content: "<p>Quoted</p>", Quote: nested}, model.QuoteStateAccepted
 	}
 
 	encode := func(quote *object.Quote) string {
@@ -41,8 +41,11 @@ func TestQuoteEntity_Shape(t *testing.T) {
 	require.Equal(t, quoted, accepted.QuotedStatus.URI)
 	require.Nil(t, accepted.QuotedStatus.Quote, "the quoted status is shallow")
 
-	gone := quoteEntity(quoted, model.QuoteStateAccepted, func(string) (object.Status, bool) { return object.Status{}, false })
+	gone := quoteEntity(quoted, model.QuoteStateAccepted, func(string) (object.Status, string) { return object.Status{}, model.QuoteStateDeleted })
 	require.JSONEq(t, `{"state":"deleted"}`, encode(gone))
+
+	private := quoteEntity(quoted, model.QuoteStateAccepted, func(string) (object.Status, string) { return object.Status{}, quoteStateUnauthorized })
+	require.JSONEq(t, `{"state":"unauthorized"}`, encode(private), "a quoted post that is not public is never embedded")
 }
 
 // TestRemapRemoteQuote remaps a remote server's quoted status one level deep, as the status itself is remapped

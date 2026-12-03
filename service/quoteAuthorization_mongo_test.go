@@ -10,6 +10,7 @@ import (
 	"github.com/EmissarySocial/emissary/tools/postcommit"
 	"github.com/benpate/derp"
 	"github.com/benpate/hannibal/sender"
+	"github.com/benpate/hannibal/streams"
 	"github.com/benpate/hannibal/vocab"
 	"github.com/benpate/rosetta/mapof"
 	"github.com/stretchr/testify/require"
@@ -18,6 +19,11 @@ import (
 )
 
 // These tests run against the local replica set and skip without it.
+
+// quotePostDocument returns a public quote post with the given id, as Grant receives it once loaded
+func quotePostDocument(id string) streams.Document {
+	return streams.NewDocument(mapof.Any{"id": id, "visibility": "public"})
+}
 
 // TestQuoteAuthorization_ConcurrentRequestsMakeOneStamp answers the same QuoteRequest on several servers at once:
 // one stamp, every answer names it, and the quote is counted once
@@ -47,7 +53,7 @@ func TestQuoteAuthorization_ConcurrentRequestsMakeOneStamp(t *testing.T) {
 			session := spoolingSession{Session: newStreamTokenSession(t, database), tasks: postcommit.NewTasks()}
 			service := QuoteAuthorization{outboxService: &Outbox{}}
 
-			authorization, inserted, err := service.Grant(session, &user, &stream, quotePost, quoter, quotePost+"/quote", model.QuoteKindFEP044f)
+			authorization, inserted, err := service.Grant(session, &user, &stream, quotePostDocument(quotePost), quoter, quotePost+"/quote", model.QuoteKindFEP044f)
 			require.NoError(t, err)
 
 			lock.Lock()
@@ -95,7 +101,7 @@ func TestQuoteAuthorization_RevokeOnce(t *testing.T) {
 
 	grantSession := spoolingSession{Session: newStreamTokenSession(t, database), tasks: postcommit.NewTasks()}
 	granter := QuoteAuthorization{outboxService: &Outbox{}, host: "https://local.example"}
-	first, inserted, err := granter.Grant(grantSession, &user, &stream, quotePost, quoter, quotePost+"/quote", model.QuoteKindFEP044f)
+	first, inserted, err := granter.Grant(grantSession, &user, &stream, quotePostDocument(quotePost), quoter, quotePost+"/quote", model.QuoteKindFEP044f)
 	require.NoError(t, err)
 	require.True(t, inserted)
 
@@ -141,7 +147,7 @@ func TestQuoteAuthorization_RevokeOnce(t *testing.T) {
 	err = granter.LoadLive(grantSession, user.UserID, first.QuoteAuthorizationID, &model.QuoteAuthorization{})
 	require.True(t, derp.IsNotFound(err))
 
-	second, inserted, err := granter.Grant(grantSession, &user, &stream, quotePost, quoter, quotePost+"/quote2", model.QuoteKindFEP044f)
+	second, inserted, err := granter.Grant(grantSession, &user, &stream, quotePostDocument(quotePost), quoter, quotePost+"/quote2", model.QuoteKindFEP044f)
 	require.NoError(t, err)
 	require.True(t, inserted)
 	require.NotEqual(t, first.QuoteAuthorizationID, second.QuoteAuthorizationID)

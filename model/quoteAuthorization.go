@@ -28,6 +28,7 @@ type QuoteAuthorization struct {
 	QuoterActorID        string             `json:"quoterActorId"        bson:"quoterActorId"`  // The quote post's author, who asked, and who is told about a revocation
 	QuoterOrigin         string             `json:"quoterOrigin"         bson:"quoterOrigin"`   // The quoter's host (uri.Host), which a DOMAIN block revokes by
 	RequestID            string             `json:"requestId"            bson:"requestId"`      // The id of the QuoteRequest that created this stamp (empty for a dd4b share)
+	QuoteIsPublic        bool               `json:"quoteIsPublic"        bson:"quoteIsPublic"`  // The quote post was public or unlisted when it was approved, so anyone who can see the Stream may see it listed.  FALSE hides it from everyone but the author (build.Stream.Quotes).
 	Kind                 string             `json:"kind"                 bson:"kind,omitempty"` // QuoteKindFEP044f (a stamp, served and revoked with a Delete) or QuoteKindFEP_dd4b (an Announce with commentary, consented to by its place in the Stream's shares collection)
 
 	journal.Journal `json:"-" bson:",inline"`
@@ -51,7 +52,7 @@ func NewQuoteAuthorization() QuoteAuthorization {
 
 // QuoteAuthorizationFields returns the database fields required to populate a QuoteAuthorization
 func QuoteAuthorizationFields() []string {
-	return []string{"_id", "userId", "streamId", "targetUrl", "quoteUri", "quoterActorId", "quoterOrigin", "requestId", "kind", "createDate", "deleteDate"}
+	return []string{"_id", "userId", "streamId", "targetUrl", "quoteUri", "quoterActorId", "quoterOrigin", "requestId", "quoteIsPublic", "kind", "createDate", "deleteDate"}
 }
 
 // Fields returns the database fields required to populate a QuoteAuthorization

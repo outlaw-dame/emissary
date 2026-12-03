@@ -1,6 +1,8 @@
 package build
 
 import (
+	"slices"
+
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/benpate/derp"
 )
@@ -47,6 +49,10 @@ func (w Stream) InteractionSummary() string {
 // recorded the same way), newest first.  Each row's QuoteURI is the quote post, which a template loads through
 // .ActivityStream, and its QuoteAuthorizationID is what `detach-quote` posts.  Only the Stream's author and
 // those who can view it reach this, because the builder already checked the action.
+//
+// RULE: A quote that was itself followers-only or direct is listed to the Stream's author alone.  The quote
+// post was loaded through the author's client into the shared document cache, so any other viewer's
+// .ActivityStream would read it back from there and show a post its own author never showed them.
 func (w Stream) Quotes() []model.QuoteAuthorization {
 
 	result, err := w._factory.QuoteAuthorization().QueryLiveByStream(w._session, w._stream.StreamID, quoteListMaxRows)
@@ -56,5 +62,11 @@ func (w Stream) Quotes() []model.QuoteAuthorization {
 		return make([]model.QuoteAuthorization, 0)
 	}
 
-	return result
+	if w.IsAuthor() {
+		return result
+	}
+
+	return slices.DeleteFunc(result, func(authorization model.QuoteAuthorization) bool {
+		return !authorization.QuoteIsPublic
+	})
 }

@@ -274,7 +274,9 @@ func QuoteRejectJSONLD(actorURL string, request QuoteRequest) mapof.Any {
 
 // SendQuoteAuthorizationDelete queues the Delete that revokes a stamp (FEP-044f), with the stamp embedded as its
 // object, as Mastodon sends it.  The stamp names the quote and the quoted post by id only, so nothing either one
-// says is sent.  It is addressed to the quoter, who must forward it to the quote post's audience.
+// says is sent.  It is addressed to the quoter, who must forward it to the quote post's audience, and to the
+// quoted author's own followers, whose servers are the likeliest to have shown the quote: a server that holds
+// the quote revokes it on a Delete from the quoted author, whoever it was addressed to.
 func (service *Outbox) SendQuoteAuthorizationDelete(session data.Session, actorURL string, authorization mapof.Any, quoterActorID string) {
 	postcommit.Publish(session, service.queue, sender.OutboxSendToAllRecipients, QuoteAuthorizationDeleteJSONLD(actorURL, authorization, quoterActorID))
 }
@@ -300,7 +302,7 @@ func QuoteAuthorizationDeleteJSONLD(actorURL string, authorization mapof.Any, qu
 		vocab.PropertyTo:        []string{quoterActorID},
 
 		// Public, as Mastodon addresses it, so a receiver that acts only on a public Delete still revokes
-		// the stamp.  The sender delivers to the quoter alone.
-		vocab.PropertyCC: []string{vocab.NamespacePublic},
+		// the stamp; the sender skips it.  The author's followers are delivered to.
+		vocab.PropertyCC: []string{vocab.NamespacePublic, actorURL + "/pub/followers"},
 	}
 }

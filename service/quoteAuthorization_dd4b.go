@@ -60,7 +60,7 @@ func (service *QuoteAuthorization) ReceiveQuoteAnnounce(session data.Session, us
 		return true, nil
 	}
 
-	_, inserted, err := service.Grant(session, user, &stream, announce.ID(), quoterActorID, "", model.QuoteKindFEP_dd4b)
+	_, inserted, err := service.Grant(session, user, &stream, announce, quoterActorID, "", model.QuoteKindFEP_dd4b)
 
 	if err != nil {
 		return true, derp.Wrap(err, location, "Recording dd4b quote", stream.StreamID)

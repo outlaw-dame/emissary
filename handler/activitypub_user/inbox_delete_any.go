@@ -31,6 +31,15 @@ func init() {
 			return nil
 		}
 
+		// RULE: A Delete may also name a stamp by its URL alone, with no type to recognize it by.  Every item
+		// that relies on a stamp with that URL, on the sender's own origin, is revoked: one indexed update that
+		// matches nothing for any other Delete, and nothing is fetched.  The Delete then goes on as usual.
+		if object := activity.Get(vocab.PropertyObject); object.IsString() && activitypub.IsSameOrigin(activity.ActorID(), object.ID()) {
+			if err := context.factory.NewsFeed().RevokeQuoteAuthorization(context.session, context.user.UserID, object.ID()); err != nil {
+				return derp.Wrap(err, location, "Revoking quotes", object.ID())
+			}
+		}
+
 		// RULE: No further processing required for non-public activities
 		if activity.NotPublic() {
 			return nil

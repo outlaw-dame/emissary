@@ -37,6 +37,7 @@ const quoteAuthorizationMaxPages = 1000
 type QuoteAuthorization struct {
 	activityService     *ActivityStream
 	followerService     *Follower
+	newsFeedService     *NewsFeed
 	notificationService *Notification
 	outboxService       *Outbox
 	ruleService         *Rule
@@ -59,6 +60,7 @@ func NewQuoteAuthorization() QuoteAuthorization {
 func (service *QuoteAuthorization) Refresh(factory *Factory) {
 	service.activityService = factory.ActivityStream()
 	service.followerService = factory.Follower()
+	service.newsFeedService = factory.NewsFeed()
 	service.notificationService = factory.Notification()
 	service.outboxService = factory.Outbox()
 	service.ruleService = factory.Rule()
@@ -425,7 +427,7 @@ func (service *QuoteAuthorization) ProcessRequest(session data.Session, user *mo
 		return nil
 	}
 
-	authorization, inserted, err := service.Grant(session, user, &stream, quotePost.ID(), request.QuoterActorID, request.ID, model.QuoteKindFEP044f)
+	authorization, inserted, err := service.Grant(session, user, &stream, quotePost, request.QuoterActorID, request.ID, model.QuoteKindFEP044f)
 
 	if err != nil {
 		return derp.Wrap(err, location, "Granting QuoteAuthorization", stream.StreamID)
@@ -494,7 +496,10 @@ func isTooManyRequests(err error) bool {
 // Grant returns the live stamp for one quote of a Stream, creating it when there is none, and reports whether
 // this call created it.  It is one atomic upsert, so a repeated or concurrent request for the same quote
 // returns the same stamp, and only one caller sees it created; only that caller counts it on the Stream.
-func (service *QuoteAuthorization) Grant(session data.Session, user *model.User, stream *model.Stream, quoteURI string, quoterActorID string, requestID string, kind string) (model.QuoteAuthorization, bool, error) {
+//
+// `quotePost` is the quote post as loaded (or the dd4b Announce).  Whether it is public is recorded on the
+// stamp, so a quote that was itself followers-only or direct is never listed to anyone but the author.
+func (service *QuoteAuthorization) Grant(session data.Session, user *model.User, stream *model.Stream, quotePost streams.Document, quoterActorID string, requestID string, kind string) (model.QuoteAuthorization, bool, error) {
 
 	const location = "service.QuoteAuthorization.Grant"
 
@@ -502,9 +507,10 @@ func (service *QuoteAuthorization) Grant(session data.Session, user *model.User,
 		UserID:        user.UserID,
 		StreamID:      stream.StreamID,
 		TargetURL:     stream.ActivityPubURL(),
-		QuoteURI:      quoteURI,
+		QuoteURI:      quotePost.ID(),
 		QuoterActorID: quoterActorID,
 		RequestID:     requestID,
+		QuoteIsPublic: IsPubliclyVisible(quotePost),
 		Kind:          kind,
 	}
 
@@ -675,14 +681,39 @@ func (service *QuoteAuthorization) revoke(session data.Session, authorization *m
 		if err := service.streamService.RemoveResponseCollectionItem(session, authorization.TargetURL, vocab.ActivityTypeAnnounce, authorization.QuoteURI); err != nil {
 			return derp.Wrap(err, location, "Removing the Announce from shares", authorization.StreamID)
 		}
+
+		// RULE: This server's own readers stop seeing the quote as approved now, not when it is next verified
+		if service.newsFeedService != nil {
+			if err := service.newsFeedService.RevokeQuoteAnnounceForAll(session, authorization.QuoteURI, authorization.TargetURL); err != nil {
+				return derp.Wrap(err, location, "Revoking local newsfeed quotes", authorization.StreamID)
+			}
+		}
+
 		return nil
+	}
+
+	actorURL := service.authorActorURL(authorization.UserID)
+	stampURL := authorization.URL(actorURL)
+
+	// RULE: This server's own readers stop seeing the quote as approved now.  The Delete below reaches only
+	// other servers, and a copy of the stamp in the shared document cache would verify again for up to a
+	// week, so it is evicted too.
+	if service.newsFeedService != nil {
+		if err := service.newsFeedService.RevokeQuoteAuthorizationForAll(session, stampURL); err != nil {
+			return derp.Wrap(err, location, "Revoking local newsfeed quotes", authorization.StreamID)
+		}
+	}
+
+	if service.activityService != nil {
+		if err := service.activityService.Delete(stampURL); err != nil {
+			derp.Report(derp.Wrap(err, location, "Evicting the cached stamp", stampURL))
+		}
 	}
 
 	if authorization.QuoterActorID == "" {
 		return nil
 	}
 
-	actorURL := service.authorActorURL(authorization.UserID)
 	service.outboxService.SendQuoteAuthorizationDelete(session, actorURL, authorization.JSONLD(actorURL), authorization.QuoterActorID)
 	return nil
 }

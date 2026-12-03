@@ -58,12 +58,13 @@ func NewsFeed(ctx context.Context, database *mongo.Database) error {
 				SetPartialFilterExpression(bson.M{"deleteDate": 0, "matchedTags": bson.M{"$exists": true}}),
 		},
 
-		// NewsItems that rely on one FEP-044f stamp, so a Delete of the stamp marks them revoked without a scan.
-		// Partial on the field existing, so the many items that quote nothing add nothing to it.
-		"idx_NewsFeed_User_QuoteAuthorization": mongo.IndexModel{
+		// NewsItems that rely on one FEP-044f stamp, so a Delete of the stamp marks them revoked without a scan:
+		// one User's items when the Delete reaches their inbox, and every User's when a local author revokes
+		// their own stamp.  Partial on the field existing, so the many items that quote nothing add nothing.
+		"idx_NewsFeed_QuoteAuthorization": mongo.IndexModel{
 			Keys: bson.D{
-				{Key: "userId", Value: 1},
 				{Key: "quoteAuthorization", Value: 1},
+				{Key: "userId", Value: 1},
 			},
 			Options: options.Index().
 				SetPartialFilterExpression(bson.M{"deleteDate": 0, "quoteAuthorization": bson.M{"$exists": true}}),

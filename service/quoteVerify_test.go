@@ -77,7 +77,12 @@ func TestVerifyQuoteState(t *testing.T) {
 	check(model.QuoteStateRejected, fakeQuoteLoader(quotedPost, stamp(mapof.Any{"id": "https://quoting.example/stamps/1"})), elsewhere)
 
 	// A self-quote needs no stamp
-	check(model.QuoteStateAccepted, fakeQuoteLoader(quotedPost), post(mapof.Any{"attributedTo": alice}))
+	check(model.QuoteStateAccepted, fakeQuoteLoader(quotedPost), post(mapof.Any{"id": "https://quoted.example/statuses/5", "attributedTo": alice}))
+
+	// A post on another origin that merely claims the quoted author is no self-quote: it needs a stamp like any quote
+	check(model.QuoteStatePending, fakeQuoteLoader(quotedPost), post(mapof.Any{"attributedTo": alice}))
+	spoofedAnnounce := streams.NewDocument(mapof.Any{"id": "https://quoting.example/announces/9", "type": "Announce", "actor": alice, "object": quoted, "content": "<p>Me again</p>"})
+	check(model.QuoteStatePending, fakeQuoteLoader(quotedPost), spoofedAnnounce)
 
 	// FEP-dd4b: accepted only when the quoted author's shares list the Announce
 	const announce = "https://quoting.example/announces/1"

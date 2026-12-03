@@ -172,6 +172,8 @@ func TestQuoteAnswers_WireShape(t *testing.T) {
 	require.Equal(t, "Delete", remove.GetString("type"))
 	require.Equal(t, stampURL+"#delete", remove.GetString("id"))
 	require.NotContains(t, remove["object"], "@context")
+	require.Equal(t, []string{alice}, remove["to"])
+	require.Equal(t, []string{vocab.NamespacePublic, author + "/pub/followers"}, remove["cc"], "the quoted author's followers hear of the revocation too")
 
 	// Nothing any of them carries is a document: every reference is a string
 	for _, document := range []mapof.Any{stampJSON, accept, reject, remove} {

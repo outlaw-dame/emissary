@@ -4,6 +4,7 @@ import (
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/queries"
 	"github.com/EmissarySocial/emissary/tools/ascache"
+	"github.com/EmissarySocial/emissary/tools/asnormalizer"
 	"github.com/EmissarySocial/emissary/tools/postcommit"
 	"github.com/benpate/data"
 	"github.com/benpate/derp"
@@ -112,11 +113,47 @@ func (service *NewsFeed) RevokeQuoteAuthorization(session data.Session, userID p
 	return nil
 }
 
+// RevokeQuoteAuthorizationForAll marks every User's newsfeed items that rely on one stamp as revoked.  A local
+// author's revocation calls it, because the Delete it sends reaches only other servers, and this server's own
+// readers would otherwise keep showing the quote as approved until their item is verified again.
+func (service *NewsFeed) RevokeQuoteAuthorizationForAll(session data.Session, stamp string) error {
+
+	if stamp == "" {
+		return nil
+	}
+
+	criteria := exp.Equal("quoteAuthorization", stamp).AndEqual("deleteDate", 0)
+
+	if err := queries.RawUpdate(session.Context(), service.collection(session), criteria, bson.M{"$set": bson.M{"quoteState": model.QuoteStateRevoked}}); err != nil {
+		return derp.Wrap(err, "service.NewsFeed.RevokeQuoteAuthorizationForAll", "Revoking quotes", stamp)
+	}
+
+	return nil
+}
+
+// RevokeQuoteAnnounceForAll marks every User's newsfeed item for one FEP-dd4b quote (an Announce with
+// commentary) of `quoted` as revoked, because the quoted author, on this server, took it out of the shares
+// collection that was its consent
+func (service *NewsFeed) RevokeQuoteAnnounceForAll(session data.Session, announceURL string, quoted string) error {
+
+	if (announceURL == "") || (quoted == "") {
+		return nil
+	}
+
+	criteria := exp.Equal("url", announceURL).AndEqual("quote", quoted).AndEqual("deleteDate", 0)
+
+	if err := queries.RawUpdate(session.Context(), service.collection(session), criteria, bson.M{"$set": bson.M{"quoteState": model.QuoteStateRevoked}}); err != nil {
+		return derp.Wrap(err, "service.NewsFeed.RevokeQuoteAnnounceForAll", "Revoking quotes", announceURL)
+	}
+
+	return nil
+}
+
 // VerifyQuoteState returns whether the author of the post a quoting post names consented to the quote, as
 // FEP-044f says to verify a third party's quote:
 //
 //   - the quoted post is gone (404 or 410): "deleted"
-//   - the two posts have the same author (a self-quote): "accepted"
+//   - the two posts have the same author, each on that author's own origin (a self-quote): "accepted"
 //   - FEP-dd4b: the quoted author's `shares` collection lists the Announce: "accepted"; otherwise "pending"
 //   - FEP-044f with no `quoteAuthorization`: "pending"
 //   - the stamp is gone (404 or 410): "revoked"
@@ -153,8 +190,9 @@ func VerifyQuoteState(load func(url string, options ...any) (streams.Document, e
 		quoterID = post.ActorID()
 	}
 
-	// A self-quote needs no consent
-	if (quotedAuthor != "") && (quotedAuthor == quoterID) {
+	// A self-quote needs no consent.  RULE: Both posts must be on their author's own origin, or any server
+	// could publish a "quote" whose attributedTo names the quoted author and have it shown as approved.
+	if (quotedAuthor != "") && (quotedAuthor == quoterID) && sameOrigin(post.ID(), quoterID) && sameOrigin(quoted.ID(), quotedAuthor) {
 		return model.QuoteStateAccepted, nil
 	}
 
@@ -264,6 +302,26 @@ func dd4bConsent(load func(url string, options ...any) (streams.Document, error)
 	}
 
 	return model.QuoteStatePending
+}
+
+// IsPubliclyVisible returns TRUE when a loaded post is public or unlisted, so it may be shown to anyone: its
+// `visibility` word (asnormalizer keeps only that on a post loaded through the client stack), or else its own
+// addressing.  A post that names no audience at all is NOT public here, unlike the Mastodon API's display
+// default, because this decides whether one viewer may see what another viewer loaded into the shared cache.
+func IsPubliclyVisible(document streams.Document) bool {
+
+	visibility := document.Get("visibility").String()
+
+	if visibility == "" {
+		visibility = asnormalizer.Visibility(document, "")
+	}
+
+	switch visibility {
+	case "public", "unlisted":
+		return true
+	}
+
+	return false
 }
 
 // isGone returns TRUE when a load failed because the document no longer exists

@@ -21,6 +21,7 @@ type QuoteAuthorizationGrant struct {
 	QuoteURI      string             // The quote post's id
 	QuoterActorID string             // The quote post's author
 	RequestID     string             // The QuoteRequest's id (empty for a dd4b share)
+	QuoteIsPublic bool               // The quote post is public or unlisted, so it may be listed to anyone who can see the Stream
 	Kind          string             // model.QuoteKindFEP044f or model.QuoteKindFEP_dd4b
 }
 
@@ -55,6 +56,7 @@ func UpsertQuoteAuthorization(ctx context.Context, collection data.Collection, g
 			"quoterActorId": grant.QuoterActorID,
 			"quoterOrigin":  uri.Host(grant.QuoterActorID),
 			"requestId":     grant.RequestID,
+			"quoteIsPublic": grant.QuoteIsPublic,
 			"kind":          grant.Kind,
 			"createDate":    nowMillis,
 			"updateDate":    nowMillis,
