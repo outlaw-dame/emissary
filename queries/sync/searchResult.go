@@ -34,6 +34,8 @@ func searchResultIndexes() indexer.IndexSet {
 			Options: options.Index().SetUnique(true),
 		},
 
+		SearchResultAuthorIndexName: SearchResultAuthorIndex(),
+
 		"idx_SearchResult_Notified": mongo.IndexModel{
 			Keys: bson.D{
 				{Key: "notifiedDate", Value: 1},
@@ -84,5 +86,23 @@ func searchResultIndexes() indexer.IndexSet {
 			},
 			Options: options.Index().SetSphereVersion(3),
 		},
+	}
+}
+
+// SearchResultAuthorIndexName names the index on SearchResult.authorId
+const SearchResultAuthorIndexName = "idx_SearchResult_Author"
+
+// SearchResultAuthorIndex serves the removal of one author's rows when they stop consenting to search
+// (service.SearchResult.SyncAuthorConsent, and upgrade slot 41, which builds it itself because upgrades
+// run before index sync).  Rows with no local author add nothing.  It returns a new model on every
+// call, because indexer.Sync writes the name into the options it is given.
+func SearchResultAuthorIndex() mongo.IndexModel {
+	return mongo.IndexModel{
+		Keys: bson.D{
+			{Key: "authorId", Value: 1},
+		},
+		Options: options.Index().SetPartialFilterExpression(bson.M{
+			"authorId": bson.M{"$exists": true},
+		}),
 	}
 }

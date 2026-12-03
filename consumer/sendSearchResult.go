@@ -35,6 +35,13 @@ func SendSearchResult(factory *service.Factory, session data.Session, args mapof
 		return queue.Error(derp.Wrap(err, location, "Retrieving SearchResult", args))
 	}
 
+	// RULE: never syndicate a post whose author does not consent to search NOW (FEP-5feb).  Read here,
+	// when the task runs, because the author may have turned `isIndexable` off on another server since
+	// the row was saved.
+	if send, result := searchResultMaySend(searchResultService, session, &searchResult); !send {
+		return result
+	}
+
 	// RULE: never syndicate a search result from a blocked origin to followers -- search is an ingest
 	// surface like any other (R16). Search is a domain-level actor, so this evaluates admin-tier rules
 	// (NilObjectID): the result's author (ACTOR keys) and its URL host (DOMAIN keys).
@@ -114,4 +121,27 @@ func SendSearchResult(factory *service.Factory, session data.Session, args mapof
 
 	// SUCCESS!!!
 	return queue.Success()
+}
+
+// searchConsentChecker is the part of the SearchResult service that SendSearchResult asks about consent
+type searchConsentChecker interface {
+	AuthorConsents(session data.Session, searchResult *model.SearchResult) (bool, error)
+}
+
+// searchResultMaySend reports whether a SearchResult may be sent to search followers.  When it may
+// not, the second value is the task's result: success for an author who does not consent (there is
+// nothing to retry), and a retryable error when consent could not be read.
+func searchResultMaySend(checker searchConsentChecker, session data.Session, searchResult *model.SearchResult) (bool, queue.Result) {
+
+	consents, err := checker.AuthorConsents(session, searchResult)
+
+	if err != nil {
+		return false, queue.Error(derp.Wrap(err, "consumer.searchResultMaySend", "Checking author consent", searchResult.URL))
+	}
+
+	if !consents {
+		return false, queue.Success()
+	}
+
+	return true, queue.Result{}
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/EmissarySocial/emissary/tools/parse"
 	"github.com/benpate/data"
 	"github.com/benpate/data/option"
+	"github.com/benpate/derp"
 	"github.com/benpate/exp"
 	"github.com/benpate/rosetta/slice"
 	"github.com/benpate/rosetta/sliceof"
@@ -245,8 +246,14 @@ func (builder SearchBuilder) Slice() (sliceof.Object[model.SearchResult], error)
 		return !searchResult.Labels.IsHidden()
 	})
 
-	return result, nil
+	// RULE: a row can outlive its author's consent to search (FEP-5feb): a save that raced the
+	// author turning `isIndexable` off can write it back.  Ask the authors' records now, one query
+	// for the page.  A failure fails the search rather than showing what may not be shown.
+	return builder.searchResultService.FilterConsenting(builder.session, result)
 }
+
+// searchBuilderConsentBatch is how many results Range checks for consent in one query
+const searchBuilderConsentBatch = 60
 
 // Range returns the results of the query as a Go 1.23 RangeFunc
 func (builder SearchBuilder) Range() (iter.Seq[model.SearchResult], error) {
@@ -258,8 +265,35 @@ func (builder SearchBuilder) Range() (iter.Seq[model.SearchResult], error) {
 		return values, err
 	}
 
-	// RULE: same drop-not-placehold rule as Slice, applied one result at a time
+	// RULE: same drop-not-placehold rule as Slice, applied one result at a time, and the same consent
+	// check, one query per batch of searchBuilderConsentBatch results.  A consent read that fails ends
+	// the range, reported, rather than yield rows that may not be shown.
 	result := func(yield func(model.SearchResult) bool) {
+
+		batch := make([]model.SearchResult, 0, searchBuilderConsentBatch)
+
+		flush := func() bool {
+
+			if len(batch) == 0 {
+				return true
+			}
+
+			visible, err := builder.searchResultService.FilterConsenting(builder.session, batch)
+			batch = batch[:0]
+
+			if err != nil {
+				derp.Report(derp.Wrap(err, "build.SearchBuilder.Range", "Checking authors' search consent"))
+				return false
+			}
+
+			for _, searchResult := range visible {
+				if !yield(searchResult) {
+					return false
+				}
+			}
+
+			return true
+		}
 
 		for searchResult := range values {
 
@@ -270,10 +304,16 @@ func (builder SearchBuilder) Range() (iter.Seq[model.SearchResult], error) {
 				continue
 			}
 
-			if !yield(single[0]) {
-				return
+			batch = append(batch, single[0])
+
+			if len(batch) == searchBuilderConsentBatch {
+				if !flush() {
+					return
+				}
 			}
 		}
+
+		flush()
 	}
 
 	return result, nil

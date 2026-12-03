@@ -108,6 +108,11 @@ func PreProcessor(task *queue.Task) error {
 	case "RepairStripeConnect", "ReconcileStripeSubscriptions":
 		task.Priority = 64
 
+	// Removing a User's posts from search after they turn off `isIndexable`.  Signed, so it always
+	// waits in storage; search reads consent at query time meanwhile.
+	case service.TaskSearchAuthorConsent:
+		task.Priority = 64
+
 	// A poll's new counts or its close.  Both are delayed and signed, so they always wait in storage;
 	// voters see the result on their next look, a minute late at most.
 	case service.TaskPollUpdate, service.TaskPollClose:
