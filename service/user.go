@@ -295,8 +295,9 @@ func (service *User) Save(session data.Session, user *model.User, note string) e
 		return derp.Wrap(err, location, "Applying primary user rules", user.UserID)
 	}
 
-	// RULE: Read the stored search consent before it is overwritten, but only when this save turns it
-	// off, so a User who consents costs no read
+	// RULE: Read the stored search consent before it is overwritten, but only when this save leaves it
+	// off, so a User who consents costs no read.  A User who never consented (the default) still costs
+	// one projected read by _id per save; the record in memory cannot say what is stored.
 	storedIndexable := false
 
 	if !isNew && !user.IsIndexable {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/EmissarySocial/emissary/queries/sync"
 	"github.com/benpate/derp"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
@@ -11,14 +12,20 @@ import (
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
-// version41BatchSize is how many URLs one delete names
+// version41BatchSize is how many Users, and how many URLs, one delete names
 const version41BatchSize = 100
 
 // Version41 removes from the search index every row written by a User who does not consent to search
-// (`isIndexable` is not TRUE).  Until 2026-12-03 Stream.SearchResult indexed posts without asking the
-// author, so the index holds rows that FEP-5feb says must not be searchable.  Rows indexed before then
-// do not name their author, so each User's rows are found by their profile URL and the URLs of the
-// Streams they wrote.  It only deletes, so it is safe to run again.
+// (`isIndexable` is not TRUE, or the User is deleted).  Until 2026-12-03 Stream.SearchResult indexed
+// posts without asking the author, so the index holds rows that FEP-5feb says must not be searchable.
+// Rows indexed before then do not name their author, so each User's rows are found by their profile URL
+// and the URLs of the live Streams they wrote.  It only deletes, so it is safe to run again.
+//
+// RULE: Every query here uses an index, a hundred Users at a time.  Upgrades run before index sync,
+// so the authorId index is built here first; the Stream query matches `deleteDate: 0`, which is what
+// lets it use the partial idx_Stream_AttributedTo.  Without both, each User cost a scan of the whole
+// collection, and on a large Domain the migration outran the 10-minute bound on every boot, which
+// also kept index sync from ever running.
 func Version41(ctx context.Context, session *mongo.Database) error {
 
 	const location = "queries.upgrades.Version41"
@@ -29,8 +36,18 @@ func Version41(ctx context.Context, session *mongo.Database) error {
 	streams := session.Collection("Stream")
 	searchResults := session.Collection("SearchResult")
 
+	authorIndex := sync.SearchResultAuthorIndex()
+	authorIndex.Options.SetName(sync.SearchResultAuthorIndexName)
+
+	if _, err := searchResults.Indexes().CreateOne(ctx, authorIndex); err != nil {
+		return derp.Wrap(err, location, "Creating the authorId index")
+	}
+
 	cursor, err := users.Find(ctx,
-		bson.M{"isIndexable": bson.M{"$ne": true}},
+		bson.M{"$or": bson.A{
+			bson.M{"isIndexable": bson.M{"$ne": true}},
+			bson.M{"deleteDate": bson.M{"$gt": 0}},
+		}},
 		options.Find().SetProjection(bson.M{"_id": 1, "profileUrl": 1}),
 	)
 
@@ -39,6 +56,24 @@ func Version41(ctx context.Context, session *mongo.Database) error {
 	}
 
 	defer cursor.Close(ctx) // nolint:errcheck // Nothing to report from closing a read cursor
+
+	userIDs := make([]primitive.ObjectID, 0, version41BatchSize)
+	profileURLs := make([]string, 0, version41BatchSize)
+
+	flush := func() error {
+
+		if len(userIDs) == 0 {
+			return nil
+		}
+
+		if err := version41DeleteUserRows(ctx, streams, searchResults, userIDs, profileURLs); err != nil {
+			return derp.Wrap(err, location, "Removing search results", len(userIDs))
+		}
+
+		userIDs = userIDs[:0]
+		profileURLs = profileURLs[:0]
+		return nil
+	}
 
 	for cursor.Next(ctx) {
 
@@ -51,20 +86,16 @@ func Version41(ctx context.Context, session *mongo.Database) error {
 			return derp.Wrap(err, location, "Reading User")
 		}
 
-		// Rows that name the author, and the author's own profile row
-		filter := bson.M{"authorId": user.UserID}
+		userIDs = append(userIDs, user.UserID)
 
 		if user.ProfileURL != "" {
-			filter = bson.M{"$or": bson.A{filter, bson.M{"url": user.ProfileURL}}}
+			profileURLs = append(profileURLs, user.ProfileURL)
 		}
 
-		if _, err := searchResults.DeleteMany(ctx, filter); err != nil {
-			return derp.Wrap(err, location, "Removing search results", user.UserID)
-		}
-
-		// Rows indexed by the URL of a Stream the User wrote
-		if err := version41DeleteStreamRows(ctx, streams, searchResults, user.UserID); err != nil {
-			return derp.Wrap(err, location, "Removing search results for Streams", user.UserID)
+		if len(userIDs) == version41BatchSize {
+			if err := flush(); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -72,14 +103,28 @@ func Version41(ctx context.Context, session *mongo.Database) error {
 		return derp.Wrap(err, location, "Listing Users who do not consent to search")
 	}
 
-	return nil
+	return flush()
 }
 
-// version41DeleteStreamRows removes the search rows for every Stream one User wrote, in batches
-func version41DeleteStreamRows(ctx context.Context, streams *mongo.Collection, searchResults *mongo.Collection, userID primitive.ObjectID) error {
+// version41DeleteUserRows removes the search rows of a batch of Users: rows that name them, their
+// profile rows, and rows indexed by the URL of a live Stream they wrote
+func version41DeleteUserRows(ctx context.Context, streams *mongo.Collection, searchResults *mongo.Collection, userIDs []primitive.ObjectID, profileURLs []string) error {
 
+	// Rows that name the author (idx_SearchResult_Author)
+	if _, err := searchResults.DeleteMany(ctx, bson.M{"authorId": bson.M{"$in": userIDs}}); err != nil {
+		return err
+	}
+
+	// The authors' own profile rows (idx_SearchResult_URL)
+	if len(profileURLs) > 0 {
+		if _, err := searchResults.DeleteMany(ctx, bson.M{"url": bson.M{"$in": profileURLs}}); err != nil {
+			return err
+		}
+	}
+
+	// Rows indexed by the URL of a Stream the authors wrote (idx_Stream_AttributedTo, then idx_SearchResult_URL)
 	cursor, err := streams.Find(ctx,
-		bson.M{"attributedTo.userId": userID},
+		bson.M{"attributedTo.userId": bson.M{"$in": userIDs}, "deleteDate": 0},
 		options.Find().SetProjection(bson.M{"url": 1}),
 	)
 
