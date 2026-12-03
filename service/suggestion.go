@@ -710,6 +710,51 @@ func (service *Suggestion) removeBlockingViewer(session data.Session, user *mode
 	}), nil
 }
 
+// ViewerExclusions returns, of the provided accounts, which this viewer must not be shown, by the same rules
+// that follow suggestions and starter packs apply: `filtered` holds every account an ACTOR or DOMAIN rule of the
+// viewer (or of the server) blocks or mutes (filteredActors), and `blocking` every local account that blocks
+// the viewer (removeBlockingViewer), both keyed by actor id.  A candidate is local when its LocalUserID is set;
+// a remote account's blocks are not visible here.  It reads two queries at most, whatever the number of
+// accounts.  The Mastodon Collections routes use it, so a list never shows a viewer an account they shut out.
+func (service *Suggestion) ViewerExclusions(session data.Session, viewer *model.User, candidates []model.SuggestionCandidate, now time.Time) (map[string]bool, map[string]bool, error) {
+
+	const location = "service.Suggestion.ViewerExclusions"
+
+	actorIDs := make([]string, 0, len(candidates))
+
+	for _, candidate := range candidates {
+		actorIDs = append(actorIDs, candidate.ActorID)
+	}
+
+	filtered, err := service.filteredActors(session, viewer.UserID, uniqueStrings(actorIDs), now)
+
+	if err != nil {
+		return nil, nil, derp.Wrap(err, location, "Applying the viewer's rules", viewer.UserID)
+	}
+
+	allowed, err := service.removeBlockingViewer(session, viewer, slices.Clone(candidates), now)
+
+	if err != nil {
+		return nil, nil, derp.Wrap(err, location, "Checking blocks", viewer.UserID)
+	}
+
+	kept := make(map[string]bool, len(allowed))
+
+	for _, candidate := range allowed {
+		kept[candidate.ActorID] = true
+	}
+
+	blocking := make(map[string]bool)
+
+	for _, candidate := range candidates {
+		if !kept[candidate.ActorID] {
+			blocking[candidate.ActorID] = true
+		}
+	}
+
+	return filtered, blocking, nil
+}
+
 // removeRefusing removes every account that does not want to be suggested.  A local User must be public,
 // discoverable, must not have moved, and must not have turned off "Let publications recommend me".  A remote
 // account is removed when its stored profile refuses (RefusesRecommendation); one suggested only because the

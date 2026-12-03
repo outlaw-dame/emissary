@@ -88,10 +88,24 @@ func GetCollectionHandler(serverFactory *server.Factory) echo.HandlerFunc {
 			return ctx.JSON(http.StatusNotFound, map[string]string{"error": "Record not found"})
 		}
 
-		accounts := recommendedAccounts(factory, session, auth, items, true)
+		users := loadLocalMembers(factory, session, items)
+		items, ownerBlocks, err := excludeForViewer(factory, session, auth, &owner, items, users)
+
+		if err != nil {
+			return derp.Wrap(err, location, "Applying the viewer's blocks", owner.UserID)
+		}
+
+		// RULE: As on Mastodon (CollectionPolicy#show?), an owner who blocks the viewer refuses them the list
+		if ownerBlocks {
+			return ctx.JSON(http.StatusForbidden, map[string]string{"error": "This action is not allowed"})
+		}
+
+		accounts := recommendedAccounts(factory, session, auth, items, users, true)
 		collection := buildCollectionEntity(factory.Host(), &owner, items, accounts)
 
-		ordered := make([]object.Account, 0, len(items))
+		// Mastodon's CollectionWithAccounts lists the owner's account first, then each item's
+		ordered := make([]object.Account, 0, len(items)+1)
+		ordered = append(ordered, tootUser(factory, session, auth, &owner))
 
 		for _, item := range items {
 			if account, exists := accounts[item.ActorID]; exists {
@@ -144,7 +158,19 @@ func GetAccountCollectionsHandler(serverFactory *server.Factory) echo.HandlerFun
 			return ctx.JSON(http.StatusOK, result)
 		}
 
-		accounts := recommendedAccounts(factory, session, auth, items, false)
+		users := loadLocalMembers(factory, session, items)
+		items, ownerBlocks, err := excludeForViewer(factory, session, auth, &owner, items, users)
+
+		if err != nil {
+			return derp.Wrap(err, location, "Applying the viewer's blocks", owner.UserID)
+		}
+
+		// RULE: As on Mastodon (AccountPolicy#index_collections?), an owner who blocks the viewer lists nothing
+		if ownerBlocks {
+			return ctx.JSON(http.StatusOK, result)
+		}
+
+		accounts := recommendedAccounts(factory, session, auth, items, users, false)
 		result.Collections = append(result.Collections, buildCollectionEntity(factory.Host(), &owner, items, accounts))
 
 		return ctx.JSON(http.StatusOK, result)
@@ -267,24 +293,18 @@ func collectionTag(origin string, name string) *object.ShallowTag {
 	}
 }
 
-// recommendedAccounts describes the accounts on a Recommends list as Mastodon Accounts, keyed by actor id,
-// without a single remote request: a local account comes from its User (only a public one, loaded in one
-// query), and a remote one from what this server already stores about it (its name and avatar, kept only while
-// it may be recommended).  With counts, each local account also carries its post count, which costs one query
-// per account, so it is asked only for a list of at most RecommendationMaxPerOwner rows.
-func recommendedAccounts(factory *service.Factory, session data.Session, auth model.Authorization, items []model.RecommendationItem, counts bool) map[string]object.Account {
+// loadLocalMembers loads, in one query, the public local Users on a Recommends list, keyed by actor id (their
+// profile URL, which is what a Recommends row names).  A failure is reported and leaves the local members out,
+// so the list never fails for it.
+func loadLocalMembers(factory *service.Factory, session data.Session, items []model.RecommendationItem) map[string]model.User {
 
-	result := make(map[string]object.Account, len(items))
+	result := make(map[string]model.User)
 	localURLs := make([]string, 0, len(items))
 
 	for _, item := range items {
-
 		if sameHost(item.ActorID, factory.Host()) {
 			localURLs = append(localURLs, item.ActorID)
-			continue
 		}
-
-		result[item.ActorID] = model.RemoteActorAccount(item.ActorID, item.ActorName, item.ActorIconURL, time.Time{}, factory.Host())
 	}
 
 	if len(localURLs) == 0 {
@@ -294,18 +314,104 @@ func recommendedAccounts(factory *service.Factory, session data.Session, auth mo
 	users, err := factory.User().Query(session, exp.In("profileUrl", localURLs).AndEqual("isPublic", true))
 
 	if err != nil {
-		derp.Report(derp.Wrap(err, "handler.mastodon.recommendedAccounts", "Loading local accounts"))
+		derp.Report(derp.Wrap(err, "handler.mastodon.loadLocalMembers", "Loading local accounts"))
 		return result
 	}
 
-	for index := range users {
+	for _, user := range users {
+		result[user.ProfileURL] = user
+	}
 
-		if counts {
-			result[users[index].ProfileURL] = tootUser(factory, session, auth, &users[index])
+	return result
+}
+
+// recommendedAccounts describes the accounts on a Recommends list as Mastodon Accounts, keyed by actor id,
+// without a single remote request: a local account comes from its User (only a public one, from
+// loadLocalMembers), and a remote one from what this server already stores about it (its name and avatar, kept
+// only while it may be recommended).  A local account whose User is not in `users` is left out.  With counts,
+// each local account also carries its post count, which costs one query per account, so it is asked only for a
+// list of at most RecommendationMaxPerOwner rows.
+func recommendedAccounts(factory *service.Factory, session data.Session, auth model.Authorization, items []model.RecommendationItem, users map[string]model.User, counts bool) map[string]object.Account {
+
+	result := make(map[string]object.Account, len(items))
+
+	for _, item := range items {
+
+		if !sameHost(item.ActorID, factory.Host()) {
+			result[item.ActorID] = model.RemoteActorAccount(item.ActorID, item.ActorName, item.ActorIconURL, time.Time{}, factory.Host())
 			continue
 		}
 
-		result[users[index].ProfileURL] = users[index].Toot(factory.Host())
+		user, exists := users[item.ActorID]
+
+		if !exists {
+			continue
+		}
+
+		if counts {
+			result[item.ActorID] = tootUser(factory, session, auth, &user)
+			continue
+		}
+
+		result[item.ActorID] = user.Toot(factory.Host())
+	}
+
+	return result
+}
+
+// excludeForViewer applies the viewer's blocks to a Recommends list, by the rules follow suggestions and starter
+// packs use (service.Suggestion.ViewerExclusions): it drops every member the viewer's (or the server's) ACTOR or
+// DOMAIN rules block or mute, and every local member who blocks the viewer, and reports whether the list's owner
+// blocks the viewer.  An anonymous request is answered as it was, with nothing read.
+func excludeForViewer(factory *service.Factory, session data.Session, auth model.Authorization, owner *model.User, items []model.RecommendationItem, users map[string]model.User) ([]model.RecommendationItem, bool, error) {
+
+	const location = "handler.mastodon.excludeForViewer"
+
+	if auth.UserID.IsZero() {
+		return items, false, nil
+	}
+
+	viewer := model.NewUser()
+
+	if err := factory.User().LoadByID(session, auth.UserID, &viewer); err != nil {
+		return nil, false, derp.Wrap(err, location, "Loading viewer", auth.UserID)
+	}
+
+	ownerActor := owner.ActivityPubURL()
+	candidates := make([]model.SuggestionCandidate, 0, len(items)+1)
+	candidates = append(candidates, model.SuggestionCandidate{ActorID: ownerActor, LocalUserID: owner.UserID})
+
+	for _, item := range items {
+		candidate := model.SuggestionCandidate{ActorID: item.ActorID}
+
+		if user, exists := users[item.ActorID]; exists {
+			candidate.LocalUserID = user.UserID
+		}
+
+		candidates = append(candidates, candidate)
+	}
+
+	filtered, blocking, err := factory.Suggestion().ViewerExclusions(session, &viewer, candidates, time.Now())
+
+	if err != nil {
+		return nil, false, derp.Wrap(err, location, "Applying the viewer's rules", auth.UserID)
+	}
+
+	// The owner viewing their own list is never refused it
+	ownerBlocks := blocking[ownerActor] && (owner.UserID != viewer.UserID)
+
+	return withoutExcluded(items, filtered, blocking), ownerBlocks, nil
+}
+
+// withoutExcluded returns the items whose account is in neither set.  It reads nothing.
+func withoutExcluded(items []model.RecommendationItem, filtered map[string]bool, blocking map[string]bool) []model.RecommendationItem {
+
+	result := make([]model.RecommendationItem, 0, len(items))
+
+	for _, item := range items {
+		if !filtered[item.ActorID] && !blocking[item.ActorID] {
+			result = append(result, item)
+		}
 	}
 
 	return result
