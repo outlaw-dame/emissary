@@ -15,13 +15,11 @@ import (
 // without "#", or "" when the owner chose none or wrote something that is not a hashtag
 func (user *User) RecommendsTopicName() string {
 
-	name := strings.TrimLeft(strings.TrimSpace(user.RecommendsTopic), "#＃")
-
-	if _, ok := NormalizeHashtag(name); !ok {
-		return ""
+	if name, ok := HashtagAsTyped(user.RecommendsTopic); ok {
+		return name
 	}
 
-	return name
+	return ""
 }
 
 // StarterPackTopics returns the hashtags a User's Recommends list is about, in the owner's spelling: the list's
