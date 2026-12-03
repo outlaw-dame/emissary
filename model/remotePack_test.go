@@ -7,19 +7,21 @@ import (
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
-// TestInferStarterPackTopics keeps the hashtags at least two members feature, most featured first, in the
-// first spelling found, at most five
+// TestInferStarterPackTopics keeps the topics at least two members feature, most featured first, at most five
 func TestInferStarterPackTopics(t *testing.T) {
 
 	topics := InferStarterPackTopics([][]string{
 		{"GameDev", "WebGL", "gamedev"}, // a member's repeat counts once
 		{"#gamedev", "webgl", "IndieDev"},
 		{"GAMEDEV", "Rust"},
-		{"rust"},
+		{"rustlang"}, // a synonym counts as its topic
 		{"!!!"},
 	})
 
-	require.Equal(t, []string{"GameDev", "Rust", "WebGL"}, topics)
+	require.Equal(t, []string{"gamedev", "rust", "webgl"}, topics)
+
+	// Synonyms across members add up to one topic
+	require.Equal(t, []string{"ai"}, InferStarterPackTopics([][]string{{"MachineLearning"}, {"AI"}, {"LLMs"}}))
 
 	require.Empty(t, InferStarterPackTopics(nil))
 	require.Empty(t, InferStarterPackTopics([][]string{{"solo"}}), "one member's interest says nothing about the pack")

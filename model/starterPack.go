@@ -130,13 +130,12 @@ const starterPackMaxInferredTopics = 5
 // of the pack's inferred topics: one member's interest says nothing about the pack
 const StarterPackMinTopicMembers = 2
 
-// InferStarterPackTopics returns the hashtags that at least StarterPackMinTopicMembers of a pack's members
-// feature, most featured first (then alphabetically), at most starterPackMaxInferredTopics, each in the first
-// spelling found.  Each list is one member's featured hashtags; a member's repeats count once.
+// InferStarterPackTopics returns the topics (CanonicalTopic) that at least StarterPackMinTopicMembers of a
+// pack's members feature, most featured first (then alphabetically), at most starterPackMaxInferredTopics.
+// Each list is one member's featured hashtags; a member's repeats, and its synonyms of one topic, count once.
 func InferStarterPackTopics(memberTags [][]string) []string {
 
 	counts := make(map[string]int)
-	spelling := make(map[string]string)
 
 	for _, tags := range memberTags {
 
@@ -144,44 +143,34 @@ func InferStarterPackTopics(memberTags [][]string) []string {
 
 		for _, tag := range tags {
 
-			value, ok := NormalizeHashtag(tag)
+			topic := CanonicalTopic(tag)
 
-			if !ok || seen[value] {
+			if (topic == "") || seen[topic] {
 				continue
 			}
 
-			seen[value] = true
-			counts[value]++
-
-			if _, exists := spelling[value]; !exists {
-				spelling[value] = strings.TrimLeft(strings.TrimSpace(tag), "#＃")
-			}
+			seen[topic] = true
+			counts[topic]++
 		}
 	}
 
-	values := make([]string, 0, len(counts))
+	result := make([]string, 0, len(counts))
 
-	for value, count := range counts {
+	for topic, count := range counts {
 		if count >= StarterPackMinTopicMembers {
-			values = append(values, value)
+			result = append(result, topic)
 		}
 	}
 
-	slices.SortFunc(values, func(a string, b string) int {
+	slices.SortFunc(result, func(a string, b string) int {
 		if counts[a] != counts[b] {
 			return counts[b] - counts[a]
 		}
 		return strings.Compare(a, b)
 	})
 
-	if len(values) > starterPackMaxInferredTopics {
-		values = values[:starterPackMaxInferredTopics]
-	}
-
-	result := make([]string, 0, len(values))
-
-	for _, value := range values {
-		result = append(result, spelling[value])
+	if len(result) > starterPackMaxInferredTopics {
+		result = result[:starterPackMaxInferredTopics]
 	}
 
 	return result
