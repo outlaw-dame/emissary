@@ -2,6 +2,7 @@ package upgrades
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +24,23 @@ import (
 // discovering client would hang on server selection instead of talking to the port in front of it.
 const upgradeTestConnection = "mongodb://localhost:27017/?directConnection=true"
 
+// upgradeTestUnavailable reports, once per package, whether no MongoDB answers at upgradeTestConnection
+var upgradeTestUnavailable = sync.OnceValue(func() bool {
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	client, err := mongo.Connect(ctx, options.Client().ApplyURI(upgradeTestConnection))
+
+	if err != nil {
+		return true
+	}
+
+	defer func() { _ = client.Disconnect(context.Background()) }() // Nothing to report: this was only a probe
+
+	return client.Ping(ctx, nil) != nil
+})
+
 // newUpgradeTestDatabase connects to a local MongoDB and returns a throwaway database that is dropped
 // when the test ends. The test is skipped when no database is reachable.
 func newUpgradeTestDatabase(t *testing.T) *mongo.Database {
@@ -31,6 +49,12 @@ func newUpgradeTestDatabase(t *testing.T) *mongo.Database {
 
 	if testing.Short() {
 		t.Skip("Skipping MongoDB integration test in -short mode")
+	}
+
+	// RULE: Probe once per package.  Each failed probe waits out its 5s timeout, and this package has
+	// enough MongoDB tests that probing each one cost minutes in CI.
+	if upgradeTestUnavailable() {
+		t.Skip("Skipping: no MongoDB at " + upgradeTestConnection)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
