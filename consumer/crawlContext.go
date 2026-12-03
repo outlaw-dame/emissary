@@ -134,11 +134,14 @@ func backfillContext_Context(factory *service.Factory, args mapof.Any, client st
 
 	backfill := contextBackfill{
 		client: client,
+		// RULE: A retry is signed by its URL, so a context that lists one dead link many times,
+		// or many contexts that share it, queue one retry and not one per mention
 		retry: func(url string) {
 			factory.Queue().NewTask(
 				"ReindexActivityStream",
 				mapof.Any{"hostname": factory.Hostname(), "url": url},
 				queue.WithDelayHours(1),
+				queue.WithSignature("ReindexActivityStream:"+factory.Hostname()+":"+url),
 			)
 		},
 	}
