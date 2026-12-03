@@ -296,6 +296,60 @@
 				}
 			}
 		},
+		"template:admin-domain/crawlers@theme=default/0:as-modal.SubSteps/1:edit": {
+			"fields": [
+				"blockAiCrawlers (toggle, schema.Boolean)"
+			],
+			"scenarios": {
+				"absent": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"empty": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"hostile": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"typical": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				}
+			}
+		},
+		"template:admin-domain/crawlers@theme=minimal/0:as-modal.SubSteps/1:edit": {
+			"fields": [
+				"blockAiCrawlers (toggle, schema.Boolean)"
+			],
+			"scenarios": {
+				"absent": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"empty": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"hostile": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"typical": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				}
+			}
+		},
 		"template:admin-domain/defaults@theme=default/0:as-modal.SubSteps/1:edit": {
 			"fields": [
 				"defaultAnonymous (text, schema.String)",
@@ -6932,56 +6986,67 @@
 		},
 		"template:user-settings/visibility-form/0:edit": {
 			"fields": [
+				"allowAiTraining (toggle, schema.Boolean)",
 				"allowRecommend (toggle, schema.Boolean)",
 				"isBridgeBluesky (toggle, schema.Boolean)",
 				"isDiscoverable (toggle, schema.Boolean)",
 				"isIndexable (toggle, schema.Boolean)",
 				"isPublic (toggle, schema.Boolean)",
+				"privacyOptOut (toggle, schema.Boolean)",
 				"quotePolicy (select, schema.String)"
 			],
 			"scenarios": {
 				"absent": {
 					"types": {
+						"allowAiTraining": "bool",
 						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
 						"isPublic": "bool",
+						"privacyOptOut": "bool",
 						"quotePolicy": "string"
 					}
 				},
 				"empty": {
 					"types": {
+						"allowAiTraining": "bool",
 						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
 						"isPublic": "bool",
+						"privacyOptOut": "bool",
 						"quotePolicy": "string"
 					}
 				},
 				"hostile": {
 					"types": {
+						"allowAiTraining": "bool",
 						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
 						"isPublic": "bool",
+						"privacyOptOut": "bool",
 						"quotePolicy": "string"
 					}
 				},
 				"typical": {
 					"changes": {
+						"allowAiTraining": "bool true",
 						"isDiscoverable": "bool true",
 						"isIndexable": "bool true",
 						"isPublic": "bool true"
 					},
 					"types": {
+						"allowAiTraining": "bool",
 						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
 						"isPublic": "bool",
+						"privacyOptOut": "bool",
 						"quotePolicy": "string"
 					}
 				}

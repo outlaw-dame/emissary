@@ -21,31 +21,36 @@ import (
 // Discoverable, Indexable, and CanFeature are tri-state: nil when the actor's software publishes no such flag, and then
 // the account is judged by its opt-out markers alone; TRUE or FALSE when it does, and FALSE always refuses.
 type RemoteProfile struct {
-	RemoteProfileID primitive.ObjectID             `bson:"_id"`
-	ActorID         string                         `bson:"actorId"`                   // The actor's ActivityPub ID (unique)
-	Handle          string                         `bson:"handle,omitempty"`          // @username@host, when both are known
-	Name            string                         `bson:"name,omitempty"`            // Display name, plain text
-	IconURL         string                         `bson:"iconUrl,omitempty"`         // Avatar (the actor's icon, never its header image)
-	ActorType       string                         `bson:"actorType,omitempty"`       // Person, Organization, Service, Group, Application
-	AccountType     string                         `bson:"accountType,omitempty"`     // The accountType it declares, when it is another Emissary
-	Discoverable    *bool                          `bson:"discoverable,omitempty"`    // toot:discoverable: consent to be featured and recommended; nil when not published
-	Indexable       *bool                          `bson:"indexable,omitempty"`       // toot:indexable: consent to have its posts searched; nil when not published
-	CanFeature      *bool                          `bson:"canFeature,omitempty"`      // interactionPolicy.canFeature: anyone may feature it in a Collection without asking; nil when not published
-	IsBot           bool                           `bson:"isBot"`                     // An Application or Service actor
-	IsLocked        bool                           `bson:"isLocked"`                  // manuallyApprovesFollowers
-	IsSuspended     bool                           `bson:"isSuspended"`               // toot:suspended
-	IsMemorial      bool                           `bson:"isMemorial"`                // toot:memorial
-	MovedTo         string                         `bson:"movedTo,omitempty"`         // as:movedTo, when the account has moved
-	OptOutMarkers   []string                       `bson:"optOutMarkers,omitempty"`   // Opt-out markers found in its bio, name, fields, tags, or featured hashtags (see OptOutMarkers)
-	IsOptedOut      bool                           `bson:"isOptedOut"`                // TRUE when OptOutMarkers is not empty, stored so the database can filter on it
-	IsUnavailable   bool                           `bson:"isUnavailable"`             // TRUE when its server last answered 401, 403, 404, or 410 for the actor
-	UnavailableCode int                            `bson:"unavailableCode,omitempty"` // The HTTP status that made it unavailable
-	FeaturedTags    []string                       `bson:"featuredTags,omitempty"`    // Its featured hashtags (Mastodon featuredTags), normalized, at most ten
-	PinnedIDs       []string                       `bson:"pinnedIds,omitempty"`       // Its pinned posts (Mastodon featured), at most five
-	Sources         map[string]RemoteProfileSource `bson:"sources,omitempty"`         // Where Qwerty heard of it, and why it would recommend it, keyed by RemoteProfileSourceKey so each source writes only its own entry
-	ActiveUntil     int64                          `bson:"activeUntil"`               // Unix epoch SECONDS until which the account counts as active (see RemoteProfileActiveUntil); 0 when it has not been
-	FetchedDate     int64                          `bson:"fetchedDate"`               // Unix epoch SECONDS when the actor was last read
-	journal.Journal `json:"-" bson:",inline"`
+	RemoteProfileID   primitive.ObjectID             `bson:"_id"`
+	ActorID           string                         `bson:"actorId"`                     // The actor's ActivityPub ID (unique)
+	Handle            string                         `bson:"handle,omitempty"`            // @username@host, when both are known
+	Name              string                         `bson:"name,omitempty"`              // Display name, plain text
+	IconURL           string                         `bson:"iconUrl,omitempty"`           // Avatar (the actor's icon, never its header image)
+	ActorType         string                         `bson:"actorType,omitempty"`         // Person, Organization, Service, Group, Application
+	AccountType       string                         `bson:"accountType,omitempty"`       // The accountType it declares, when it is another Emissary
+	Discoverable      *bool                          `bson:"discoverable,omitempty"`      // toot:discoverable: consent to be featured and recommended; nil when not published
+	Indexable         *bool                          `bson:"indexable,omitempty"`         // toot:indexable: consent to have its posts searched; nil when not published
+	CanFeature        *bool                          `bson:"canFeature,omitempty"`        // interactionPolicy.canFeature: anyone may feature it in a Collection without asking; nil when not published
+	Searchable        *bool                          `bson:"searchable,omitempty"`        // FEP-268d searchableBy: TRUE when the actor's list names the public, FALSE when it publishes one without it; nil when not published
+	Robots            []string                       `bson:"robots,omitempty"`            // FEP-5e53 xRobotsTag directives the actor publishes, lowercased (see ParseRobotsDirectives)
+	IsRobotsRefused   bool                           `bson:"isRobotsRefused,omitempty"`   // TRUE when Robots refuses a recommendation (noindex, none, or noai), stored so the database can filter on it
+	HasPrivacyControl bool                           `bson:"hasPrivacyControl,omitempty"` // FEP-5e53 SPC: the account asked not to be sold or shared.  Recorded only; it refuses nothing here
+	IsBot             bool                           `bson:"isBot"`                       // An Application or Service actor
+	IsLocked          bool                           `bson:"isLocked"`                    // manuallyApprovesFollowers
+	IsSuspended       bool                           `bson:"isSuspended"`                 // toot:suspended
+	IsMemorial        bool                           `bson:"isMemorial"`                  // toot:memorial
+	MovedTo           string                         `bson:"movedTo,omitempty"`           // as:movedTo, when the account has moved
+	OptOutMarkers     []string                       `bson:"optOutMarkers,omitempty"`     // Opt-out markers found in its bio, name, fields, tags, or featured hashtags (see OptOutMarkers)
+	IsOptedOut        bool                           `bson:"isOptedOut"`                  // TRUE when OptOutMarkers is not empty, stored so the database can filter on it
+	IsUnavailable     bool                           `bson:"isUnavailable"`               // TRUE when its server last answered 401, 403, 404, or 410 for the actor
+	UnavailableCode   int                            `bson:"unavailableCode,omitempty"`   // The HTTP status that made it unavailable
+	FeaturedTags      []string                       `bson:"featuredTags,omitempty"`      // Its featured hashtags (Mastodon featuredTags), normalized, at most ten
+	PinnedIDs         []string                       `bson:"pinnedIds,omitempty"`         // Its pinned posts (Mastodon featured), at most five
+	Languages         []string                       `bson:"languages,omitempty"`         // The languages it posts in, most used first, at most RemoteProfileLanguagesMax (see RemoteProfileLanguageCounter)
+	Sources           map[string]RemoteProfileSource `bson:"sources,omitempty"`           // Where Qwerty heard of it, and why it would recommend it, keyed by RemoteProfileSourceKey so each source writes only its own entry
+	ActiveUntil       int64                          `bson:"activeUntil"`                 // Unix epoch SECONDS until which the account counts as active (see RemoteProfileActiveUntil); 0 when it has not been
+	FetchedDate       int64                          `bson:"fetchedDate"`                 // Unix epoch SECONDS when the actor was last read
+	journal.Journal   `json:"-" bson:",inline"`
 }
 
 // RemoteProfileSource records one place that suggested an account, and the reason it gives
@@ -129,12 +134,16 @@ func (profile RemoteProfile) IsActiveAt(now time.Time) bool {
 }
 
 // HasConsent returns TRUE only for an account that has not refused to be found: for each of discoverable,
-// indexable, and canFeature, a published flag must be TRUE (a software that publishes no such flag is not held to it); it
-// carries no opt-out marker; and it is not automated, suspended, a memorial, moved, or unavailable.
+// indexable, canFeature, and searchable (FEP-268d), a published flag must be TRUE (a software that publishes
+// no such flag is not held to it); its xRobotsTag (FEP-5e53) refuses neither indexing nor AI ("noindex",
+// "none", "noai"); it carries no opt-out marker; and it is not automated, suspended, a memorial, moved, or
+// unavailable.  SPC alone refuses nothing: a recommendation neither sells nor shares the account's data.
 func (profile RemoteProfile) HasConsent() bool {
 	return !isRefused(profile.Discoverable) &&
 		!isRefused(profile.Indexable) &&
 		!isRefused(profile.CanFeature) &&
+		!isRefused(profile.Searchable) &&
+		!profile.IsRobotsRefused && !RobotsRefusesRecommendation(profile.Robots) &&
 		!profile.IsOptedOut && (len(profile.OptOutMarkers) == 0) &&
 		!profile.IsBot &&
 		!profile.IsSuspended &&
@@ -199,6 +208,38 @@ func canFeaturePublicly(actor streams.Document) *bool {
 	return &result
 }
 
+// searchablePublicly reads an actor's FEP-268d searchableBy: nil when it publishes none (an empty list is
+// none, as JSON-LD reads it), TRUE when the list names the public in any of its three spellings, and FALSE
+// otherwise, such as a list naming only the actor itself, which is FEP-268d's placeholder for "nobody else".
+// Only strings and embedded objects' ids are read, so nothing is loaded.
+func searchablePublicly(actor streams.Document) *bool {
+
+	found := false
+	result := false
+
+	for item := range actor.Get(PropertySearchableBy).Range() {
+
+		id := item.ID()
+
+		if id == "" {
+			continue
+		}
+
+		found = true
+
+		switch id {
+		case vocab.NamespaceActivityStreamsPublic, vocab.NamespaceASPublic, vocab.NamespacePublic:
+			result = true
+		}
+	}
+
+	if !found {
+		return nil
+	}
+
+	return &result
+}
+
 // ApplyActor copies everything the actor document says about itself.  A consent flag the actor does not
 // publish stays nil; see IsRecommendable for how each state is read.
 func (profile *RemoteProfile) ApplyActor(actor streams.Document) {
@@ -225,6 +266,14 @@ func (profile *RemoteProfile) ApplyActor(actor streams.Document) {
 	profile.Discoverable = optionalBool(actor, vocab.PropertyTootDiscoverable)
 	profile.Indexable = optionalBool(actor, vocab.PropertyTootIndexable)
 	profile.CanFeature = canFeaturePublicly(actor)
+	profile.Searchable = searchablePublicly(actor)
+	profile.Robots = ParseRobotsDirectives(actor.Get(PropertyXRobotsTag).String())
+	profile.IsRobotsRefused = RobotsRefusesRecommendation(profile.Robots)
+	profile.HasPrivacyControl = convert.Bool(actor.Map()[PropertySPC])
+
+	if len(profile.Robots) == 0 {
+		profile.Robots = nil
+	}
 	profile.IsLocked = actor.Get("manuallyApprovesFollowers").Bool()
 	profile.IsSuspended = actor.Get("suspended").Bool()
 	profile.IsMemorial = actor.Get("memorial").Bool()
@@ -294,6 +343,7 @@ func (profile *RemoteProfile) Redact() {
 	profile.Handle = ""
 	profile.FeaturedTags = nil
 	profile.PinnedIDs = nil
+	profile.Languages = nil
 	profile.ActiveUntil = 0
 }
 

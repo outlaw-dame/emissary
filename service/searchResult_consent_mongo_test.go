@@ -276,3 +276,53 @@ func TestSearchResult_FilterConsenting(t *testing.T) {
 
 	require.Equal(t, []string{searchConsentHost + "/kept", searchConsentHost + "/page"}, urls)
 }
+
+// TestSearchResult_SearchScopeNarrows (FEP-268d): a post whose own search scope is narrower than public is
+// never indexed, and a row written before the scope narrowed is hidden when it is read, by FilterConsenting
+// and AuthorConsents alike.  A website page with a narrow scope is not held to it.
+func TestSearchResult_SearchScopeNarrows(t *testing.T) {
+
+	_, session := newReplicaSetSession(t)
+	_, streamService, searchResultService := newSearchConsentServices()
+
+	author := saveSearchConsentUser(t, session, true)
+
+	narrowed := saveSearchConsentStreamAt(t, session, author.UserID, func(stream *model.Stream) {
+		stream.NavigationID = model.StreamNavigationProfile
+		stream.ParentID = author.UserID
+		stream.SearchScope = model.SearchScopeFollowers
+	})
+
+	open := saveSearchConsentStream(t, session, author.UserID)
+
+	page := saveSearchConsentStreamAt(t, session, author.UserID, func(stream *model.Stream) {
+		stream.NavigationID = stream.StreamID.Hex()
+		stream.SearchScope = model.SearchScopeNone
+	})
+
+	// Indexing
+	require.True(t, streamService.SearchResult(session, &narrowed).IsDeleted(), "a narrowed post is not indexed")
+	require.False(t, streamService.SearchResult(session, &open).IsDeleted())
+	require.False(t, streamService.SearchResult(session, &page).IsDeleted(), "a website page is not held to a User's scope")
+
+	// Reading: the narrowed post's row (written before it narrowed) is hidden, the others kept
+	rows := []model.SearchResult{
+		saveSearchConsentRow(t, session, narrowed.URL, "Note", author.UserID),
+		saveSearchConsentRow(t, session, open.URL, "Note", author.UserID),
+		saveSearchConsentRow(t, session, page.URL, "Page", primitive.NilObjectID),
+	}
+
+	kept, err := searchResultService.FilterConsenting(session, rows)
+	require.NoError(t, err)
+	require.Len(t, kept, 2)
+	require.Equal(t, open.URL, kept[0].URL)
+	require.Equal(t, page.URL, kept[1].URL)
+
+	consents, err := searchResultService.AuthorConsents(session, &rows[0])
+	require.NoError(t, err)
+	require.False(t, consents, "a narrowed post is never syndicated to search followers")
+
+	consents, err = searchResultService.AuthorConsents(session, &rows[1])
+	require.NoError(t, err)
+	require.True(t, consents)
+}

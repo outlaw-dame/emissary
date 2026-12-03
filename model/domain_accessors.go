@@ -33,6 +33,8 @@ func DomainSchema() schema.Element {
 			"registrationData":     schema.Object{Wildcard: schema.String{Format: "unsafe-any", MaxLength: 8192}}, // verbatim: signup settings and keys
 			"startupTasks":         schema.Array{Items: schema.String{MaxLength: 32}, MaxLength: 16},
 			"stateId":              schema.String{Enum: []string{DomainStateStartup, DomainStateLive}},
+			"allowAiCrawlers":      schema.Boolean{},
+			"blockAiCrawlers":      schema.Boolean{}, // Virtual: the inverse of allowAiCrawlers, for a toggle that reads "Block AI crawlers"
 		},
 	}
 }
@@ -40,6 +42,21 @@ func DomainSchema() schema.Element {
 /********************************
  * Getter/Setter Interfaces
  ********************************/
+
+// GetBoolOK returns the named property. Implements schema.BoolGetter.
+func (domain Domain) GetBoolOK(name string) (bool, bool) {
+
+	switch name {
+
+	case "allowAiCrawlers":
+		return domain.AllowAICrawlers, true
+
+	case "blockAiCrawlers":
+		return !domain.AllowAICrawlers, true
+	}
+
+	return false, false
+}
 
 // GetStringOK returns the named property. Implements schema.StringGetter.
 func (domain Domain) GetStringOK(name string) (string, bool) {

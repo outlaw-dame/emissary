@@ -41,6 +41,10 @@ type starterPackEntity struct {
 	MatchedTopics  []string           `json:"matched_topics,omitempty"`  // The topics through which matched_tags matched, such as "ai" for a followed #MachineLearning
 	RelatedTags    []string           `json:"related_tags,omitempty"`    // The hashtags the User follows whose topic is only related to one of the pack's
 	Reason         string             `json:"reason"`                    // A plain-text sentence, such as "Based on your interest in #Writing"
+	Language       *string            `json:"language"`                  // The pack's language as its curator set it (as Mastodon's Collection `language`: ISO 639-1, or null)
+	Languages      []string           `json:"languages,omitempty"`       // The languages the pack is in, when known: the curator's language, the curator's own languages, the remote page's, or most of its members'
+	LanguagesFrom  string             `json:"languages_from,omitempty"`  // Where `languages` came from: "list", "owner", "source", or "members"
+	LanguageMatch  string             `json:"language_match,omitempty"`  // "match" or "other": whether the pack is in one of the reader's languages, when both are known
 	MemberCount    int                `json:"members_count"`             // How many accounts follow (the length of `accounts`)
 	Accounts       []object.Account   `json:"accounts"`                  // The accounts on the pack that may be suggested to the User, in the pack's order
 }
@@ -75,6 +79,10 @@ func GetStarterPacks(serverFactory *server.Factory) echo.HandlerFunc {
 			return answerSuggestionsRefusal(ctx, err, location)
 		}
 
+		if hasInvalidLanguages(ctx.QueryParams()) {
+			return answerInvalidLanguages(ctx)
+		}
+
 		factory, session, cancel, err := statusSession(serverFactory, serverFactory.Hostname(ctx.Request()), location)
 
 		if err != nil {
@@ -90,7 +98,8 @@ func GetStarterPacks(serverFactory *server.Factory) echo.HandlerFunc {
 		}
 
 		includeUntopiced := suggestionsIncludeInterests(ctx.QueryParam("include_untopiced"))
-		list, err := factory.Suggestion().StarterPacks(session, &user, starterPacksLimit(ctx.QueryParam("limit")), time.Now(), includeUntopiced)
+		languages, _ := languageFilterFor(factory, session, &user, ctx.Request())
+		list, err := factory.Suggestion().StarterPacks(session, &user, starterPacksLimit(ctx.QueryParam("limit")), time.Now(), includeUntopiced, languages)
 
 		if err != nil {
 			return derp.Wrap(err, location, "Computing starter packs", auth.UserID)
@@ -135,7 +144,14 @@ func buildStarterPacks(host string, list service.StarterPackList) []starterPackE
 			RelatedTags:    slices.Clone(pack.RelatedTags),
 			Reason:         starterPackReason(pack),
 			MemberCount:    len(accounts),
+			Language:       starterPackLanguage(pack),
+			Languages:      slices.Clone(pack.Languages),
+			LanguagesFrom:  pack.LanguagesFrom,
 			Accounts:       accounts,
+		}
+
+		if (len(pack.Languages) > 0) && (pack.LanguageMatch != model.LanguageMatchUnknown) {
+			entity.LanguageMatch = model.LanguageMatchName(pack.LanguageMatch)
 		}
 
 		if pack.IsRemote() {
@@ -163,6 +179,36 @@ func buildStarterPacks(host string, list service.StarterPackList) []starterPackE
 	}
 
 	return result
+}
+
+// starterPackLanguage returns a pack's language as Mastodon's Collection writes it: the language its curator set
+// (a local list's RecommendsLanguage, or the one language a remote pack's page names), as an ISO 639-1 code, or
+// nil.  A language inferred from members or from the owner is never written here, because no one declared it.
+func starterPackLanguage(pack model.StarterPack) *string {
+
+	switch pack.LanguagesFrom {
+
+	case model.StarterPackLanguagesFromList:
+		return mastodonLanguage(pack.Owner.RecommendsLanguageCode())
+
+	case model.StarterPackLanguagesFromSource:
+		if len(pack.Languages) == 1 {
+			return mastodonLanguage(pack.Languages[0])
+		}
+	}
+
+	return nil
+}
+
+// mastodonLanguage returns a language as Mastodon writes one (model.MastodonLanguage), or nil when it has no
+// ISO 639-1 code
+func mastodonLanguage(value string) *string {
+
+	if language := model.MastodonLanguage(value); language != "" {
+		return &language
+	}
+
+	return nil
 }
 
 // starterPackReason names why a pack is offered: the hashtags it matches in full, or else those it matches

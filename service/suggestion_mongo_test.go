@@ -185,7 +185,7 @@ func TestSuggestion_Query(t *testing.T) {
 	viewer := model.NewUser()
 	require.NoError(t, service.userService.LoadByID(session, viewerID, &viewer))
 
-	list, err := service.Query(session, &viewer, 40, now, false)
+	list, err := service.Query(session, &viewer, 40, now, false, model.LanguageFilter{})
 	require.NoError(t, err)
 
 	actorIDs := make([]string, 0, len(list.Candidates))
@@ -213,11 +213,11 @@ func TestSuggestion_Query(t *testing.T) {
 	require.Len(t, session.tasks.Drain(), 1)
 
 	// Asked again, by this server or another, it is not queued again until remoteProfileRequeueAfter passes
-	_, err = service.Query(session, &viewer, 40, now, false)
+	_, err = service.Query(session, &viewer, 40, now, false, model.LanguageFilter{})
 	require.NoError(t, err)
 	require.Empty(t, session.tasks.Drain())
 
-	_, err = service.Query(session, &viewer, 40, now.Add(remoteProfileRequeueAfter+time.Minute), false)
+	_, err = service.Query(session, &viewer, 40, now.Add(remoteProfileRequeueAfter+time.Minute), false, model.LanguageFilter{})
 	require.NoError(t, err)
 	require.Len(t, session.tasks.Drain(), 1)
 }
@@ -358,12 +358,12 @@ func TestSuggestion_QueryInterests(t *testing.T) {
 	require.NoError(t, service.userService.LoadByID(session, viewerID, &viewer))
 
 	// Not asked: nothing is suggested for an interest
-	list, err := service.Query(session, &viewer, 40, now, false)
+	list, err := service.Query(session, &viewer, 40, now, false, model.LanguageFilter{})
 	require.NoError(t, err)
 	require.Empty(t, list.Candidates)
 
 	// Asked: two matched tags first, then one, the most recently active first; the local User has no activity date
-	list, err = service.Query(session, &viewer, 40, now, true)
+	list, err = service.Query(session, &viewer, 40, now, true, model.LanguageFilter{})
 	require.NoError(t, err)
 
 	actorIDs := make([]string, 0, len(list.Candidates))

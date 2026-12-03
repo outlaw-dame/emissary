@@ -32,6 +32,8 @@ func TestUserSchema(t *testing.T) {
 		{"emailAddress", "email@address.url", nil},
 		{"username", "USERNAME", nil},
 		{"locale", "en-us", nil},
+		{"languages.0", "pt-BR", "pt"},
+		{"languages.1", "EN", "en"},
 		{"stateId", "STATE", nil},
 		{"signupNote", "LetMeInBro", nil},
 		{"followerCount", "1", 1},
@@ -176,6 +178,11 @@ func TestUser_CalcProfileFingerprint(t *testing.T) {
 	// interactionPolicy.canFeature published from it
 	changes("isDiscoverable", func(u *User) { u.IsDiscoverable = true })
 
+	// The consent signals (FEP-268d searchableBy, FEP-5e53 xRobotsTag and SPC) federate one Update when a
+	// User changes them, and none otherwise: each is derived from a stored setting alone
+	changes("allowAiTraining", func(u *User) { u.AllowAITraining = true })
+	changes("privacyOptOut", func(u *User) { u.PrivacyOptOut = true })
+
 	// Fields peers can NOT see -> fingerprint unchanged -> no Update on login-adjacent
 	// saves. location and isPublic are deliberate: neither appears in GetJSONLD today,
 	// and isPublic affects only the Update's ADDRESSING.
@@ -194,6 +201,10 @@ func TestUser_CalcProfileFingerprint(t *testing.T) {
 	same("noRecommend", func(u *User) { u.NoRecommend = true })
 	same("recommendsName", func(u *User) { u.RecommendsName = "Who we read" })
 	same("recommendsTopic", func(u *User) { u.RecommendsTopic = "Poetry" })
+
+	// The languages a User reads rank their recommendations, and are never federated
+	same("languages", func(u *User) { u.Languages = sliceof.String{"en", "pt"} })
+	same("locale", func(u *User) { u.Locale = "pt-BR" })
 
 	// featuredCollections (FEP-7aa9) is published only by a publication with a federated item, so the flag
 	// changes nothing for anyone else: every other actor stays byte-for-byte what it was

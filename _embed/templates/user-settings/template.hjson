@@ -1106,6 +1106,7 @@
 						"endpoint:/@me/settings/visibility-form"
 						"cancel-button:hide", 
 						"show-bluesky:{{.UserCanBridgeToBluesky}}"
+						"show-gpc:{{.CanOfferPrivacyOptOut}}"
 					]
 					form:{
 						type:layout-vertical
@@ -1116,6 +1117,10 @@
 							{type:"toggle", path:"isIndexable", options:{true-text:"YES. Please index my profile", false-text:"NO. Please DO NOT index my profile."}}
 							{type:"html", description:"<div class='text-lg bold'>Directories and Suggestions</div>When you enable this option, your profile may be listed in directories, suggested to people who share your interests, and added to other people's Collections, here and on other servers. It is off until you turn it on."}
 							{type:"toggle", path:"isDiscoverable", options:{true-text:"YES. List and suggest my profile, and allow it in Collections", false-text:"NO. DO NOT list or suggest my profile, or allow it in Collections."}}
+							{type:"html", description:"<div class='text-lg bold'>AI Training</div>Unless you turn this on, your profile and posts tell AI crawlers and other servers that you do not agree to their use for training AI (the <code>noai</code> and <code>noimageai</code> signals). These signals are requests: well-behaved services honor them, but nothing can force every service to. Changing this updates your profile on other servers; posts they already have keep the signal they were sent with."}
+							{type:"toggle", path:"allowAiTraining", options:{true-text:"YES. Allow my profile and posts to be used to train AI", false-text:"NO. Ask that my profile and posts not be used to train AI."}}
+							{type:"html", description:"<div class='text-lg bold'>Do Not Sell or Share</div>This is offered because your browser sends Global Privacy Control, or because you turned it on before. Turn it on to send the same request with your profile and posts, so that other servers are asked not to sell or share them. Like every signal here, it is a request, not a guarantee.", options:{"show-if-option":"show-gpc"}}
+							{type:"toggle", path:"privacyOptOut", options:{true-text:"YES. Ask that my content not be sold or shared", false-text:"NO. Do not send this request.", "show-if-option":"show-gpc"}}
 							{type:"html", description:"<div class='text-lg bold'>Publication Recommendations</div>Publications on this server can keep a list of other publications they recommend to their readers. When you turn this off, no publication can add you to its list, and you disappear from every list you are already on. You can also remove yourself from any one list."}
 							{type:"toggle", path:"allowRecommend", options:{true-text:"YES. Let publications recommend me", false-text:"NO. DO NOT let publications recommend me."}}
 							{type:"html", description:"<div class='text-lg bold'>Who Can Quote My New Posts</div>Other people can quote your public posts with their own commentary, and you are asked first, automatically. This sets who is approved for the posts you write from now on. A post can choose its own, and you can take any post out of a quote later."}

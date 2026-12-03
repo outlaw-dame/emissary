@@ -68,6 +68,7 @@ type Stream struct {
 	ReplyPolicy        string                  `json:"replyPolicy,omitzero"      bson:"replyPolicy,omitempty"`          // Who may reply: ReplyPolicyEveryone (or empty) or ReplyPolicyNobody.  Enforced when an inbound reply is recorded.
 	QuotePolicy        string                  `json:"quotePolicy,omitzero"      bson:"quotePolicy,omitempty"`          // Who may quote THIS post, when its author chose (QuotePolicyEveryone, QuotePolicyFollowers, QuotePolicyNobody); empty uses QuotePolicyDefault.  See EffectiveQuotePolicy.
 	QuotePolicyDefault string                  `json:"quotePolicyDefault,omitzero" bson:"quotePolicyDefault,omitempty"` // The quote policy this post inherits: its Artifact's (shareWithChildren), or its author's account default when it was created.  Empty means everyone.
+	SearchScope        string                  `json:"searchScope,omitzero"      bson:"searchScope,omitempty"`          // Who may find this Stream in search (FEP-268d): SearchScopeInherit (empty), Public, Followers, or None.  Never wider than its author's default or its audience; see StreamSearchScope.
 	ReplyCount         int                     `json:"replyCount"                bson:"replyCount"`                     // Denormalized count of replies to this Stream (maintained by the Stream service's reply funnel).
 	QuoteCount         int                     `json:"quoteCount"                bson:"quoteCount"`                     // Denormalized count of live QuoteAuthorizations for this Stream (maintained by the QuoteAuthorization service).
 	LikeCount          int                     `json:"likeCount"                 bson:"likeCount"`                      // Denormalized count of "Like" responses to this Stream (maintained by the Response service).
@@ -776,6 +777,7 @@ func (stream *Stream) Update(other Stream) {
 	stream.ReplyPolicy = other.ReplyPolicy
 	stream.QuotePolicy = other.QuotePolicy
 	stream.QuotePolicyDefault = other.QuotePolicyDefault
+	stream.SearchScope = other.SearchScope
 	stream.Journal = other.Journal
 }
 

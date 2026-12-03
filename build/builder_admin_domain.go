@@ -177,6 +177,11 @@ func (w Domain) MLSGroupIDs() sliceof.String {
 	return w._writableDomain.MLSGroupIDs
 }
 
+// AllowAICrawlers returns TRUE when the Domain being built has turned off robots.txt's AI-crawler block
+func (w Domain) AllowAICrawlers() bool {
+	return w._writableDomain.AllowAICrawlers
+}
+
 // Data returns the named value from this Domain's custom data map
 func (w Domain) Data(key string) string {
 	return w._writableDomain.Data.GetString(key)

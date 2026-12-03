@@ -106,6 +106,11 @@ func Object(rootClient streams.Client, document streams.Document) map[string]any
 		result[vocab.PropertyIcon] = Image(icon)
 	}
 
+	// Search and AI-use consent (FEP-268d searchableBy, FEP-5e53 xRobotsTag and SPC).  An activity's own
+	// signals are read when its object carries none, because a Create may say them for its object.
+	applyConsentSignals(document, result)
+	applyConsentSignals(actual, result)
+
 	return result
 }
 

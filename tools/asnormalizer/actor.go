@@ -134,6 +134,9 @@ func Actor(document streams.Document) map[string]any {
 		result[propertyInteractionPolicy] = map[string]any{propertyCanFeature: canFeature}
 	}
 
+	// Search and AI-use consent (FEP-268d searchableBy, FEP-5e53 xRobotsTag and SPC)
+	applyConsentSignals(document, result)
+
 	// Cryptography
 	if publicKey := document.PublicKey(); publicKey.NotNil() {
 		result[vocab.PropertyPublicKey] = map[string]any{

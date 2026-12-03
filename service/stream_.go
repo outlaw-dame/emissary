@@ -778,6 +778,15 @@ func (service *Stream) saveChildPermissions(session data.Session, parentID primi
 		if err := service.Save(session, &child, "Sharing inherited from parent"); err != nil {
 			return derp.Wrap(err, location, "Saving child stream", child.StreamID)
 		}
+
+		// RULE: A child whose inherited search scope keeps it out of public search (FEP-268d) leaves the
+		// index now, so an older row that names no author is not left behind.  The read-time checks hide
+		// a row meanwhile; a widened scope is indexed again on the child's next save.
+		if (child.URL != "") && !model.StreamSearchScopeAllowsPublic(&child) {
+			if err := service.searchResultService.DeleteByURL(session, child.URL); err != nil {
+				return derp.Wrap(err, location, "Removing child stream from search", child.StreamID)
+			}
+		}
 	}
 
 	// I'm sharing!
@@ -1634,10 +1643,12 @@ func (service *Stream) sharingChanged(session data.Session, template *model.Temp
 	return !sameSharing(stream, &saved), nil
 }
 
-// sameSharing returns TRUE if two Streams grant the same Groups, Circles, and Products, and have the same ReplyPolicy
+// sameSharing returns TRUE if two Streams grant the same Groups, Circles, and Products, and have the same
+// ReplyPolicy and SearchScope
 func sameSharing(a *model.Stream, b *model.Stream) bool {
 	return (a.ReplyPolicy == b.ReplyPolicy) &&
 		(a.EffectiveQuotePolicy() == b.EffectiveQuotePolicy()) &&
+		(a.SearchScope == b.SearchScope) &&
 		sameRoleMap(a.Groups, b.Groups) &&
 		sameRoleMap(a.Circles, b.Circles) &&
 		sameRoleMap(a.Products, b.Products)
@@ -1664,14 +1675,18 @@ func sameRoleMap(a mapof.Object[id.Slice], b mapof.Object[id.Slice]) bool {
 // applyInheritedPermissions gives the child its parent's Groups, Circles, and Products, as copies that share
 // no slices with the parent.  All three are needed: set-circle-sharing records "Share with Everyone" in
 // Groups (the anonymous group), and specific circles in Circles.  The child also takes its parent's
-// ReplyPolicy, so a collection decides whether its items accept replies, and its quote policy as the
-// default for each item, which an item's own choice (QuotePolicy) still overrides.
+// ReplyPolicy, so a collection decides whether its items accept replies; its quote policy as the
+// default for each item, which an item's own choice (QuotePolicy) still overrides; and its
+// SearchScope, so a collection decides who may find them in search (FEP-268d).  The scope is copied
+// as stored, "inherit" included; it is capped by the author's default and the child's own audience
+// when it is read (model.StreamSearchScope), never here.
 func applyInheritedPermissions(child *model.Stream, parent *model.Stream) {
 	child.Groups = cloneRoleMap(parent.Groups)
 	child.Circles = cloneRoleMap(parent.Circles)
 	child.Products = cloneRoleMap(parent.Products)
 	child.ReplyPolicy = parent.ReplyPolicy
 	child.QuotePolicyDefault = parent.EffectiveQuotePolicy()
+	child.SearchScope = parent.SearchScope
 }
 
 // cloneRoleMap copies a map of roles to IDs, so that a child Stream never shares its parent's slices
@@ -2156,8 +2171,8 @@ func (service *Stream) SearchResult(session data.Session, stream *model.Stream) 
 	return result
 }
 
-// authorConsentsToSearch reports whether a Stream's author lets it be searched.  Only a User's own
-// posts are held to it (model.StreamSearchAuthor); a website page is not.  Any failure to read the author fails closed: the Stream is left
+// authorConsentsToSearch reports whether a Stream's author lets it be searched, and its own search scope
+// (FEP-268d) does not narrow it.  Only a User's own posts are held to it (model.StreamSearchAuthor); a website page is not.  Any failure to read the author fails closed: the Stream is left
 // out of the index, and its next save indexes it again.
 func (service *Stream) authorConsentsToSearch(session data.Session, stream *model.Stream) bool {
 
@@ -2178,7 +2193,7 @@ func (service *Stream) authorConsentsToSearch(session data.Session, stream *mode
 		return false
 	}
 
-	return model.UserConsentsToSearch(&author)
+	return model.UserConsentsToSearch(&author) && model.StreamSearchScopeAllowsPublic(stream)
 }
 
 // Hostname returns the hostname (domain only) for this service

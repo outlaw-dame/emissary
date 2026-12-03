@@ -206,6 +206,9 @@ func (service *User) Save(session data.Session, user *model.User, note string) e
 		}
 	}
 
+	// RULE: Languages and regions are stored normalized, each once (the schema checks each value, not repeats)
+	user.NormalizeLanguageFields()
+
 	isNew := user.IsNew()
 
 	// Special steps to take on initial creation

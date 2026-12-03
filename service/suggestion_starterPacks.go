@@ -41,9 +41,10 @@ type StarterPackList struct {
 // (Recommendation.QueryVisible for a non-owner), less every account removeExcluded leaves out of follow
 // suggestions, so a pack never shows an account a follow suggestion could not.  A pack left with no member is
 // not offered.  Packs other websites publish (RemotePack, read by discovery) are offered too while the Domain
-// reads their source, with topics inferred from their members (remoteStarterPacks).  It writes nothing, and
-// fetches or queues no account.
-func (service *Suggestion) StarterPacks(session data.Session, user *model.User, maxPacks int, now time.Time, includeUntopiced bool) (StarterPackList, error) {
+// reads their source, with topics inferred from their members (remoteStarterPacks).  The reader's languages
+// (languages) rank packs as relevant by topic, a known match first and a known other language last, and remove
+// any only when Strict.  It writes nothing, and fetches or queues no account.
+func (service *Suggestion) StarterPacks(session data.Session, user *model.User, maxPacks int, now time.Time, includeUntopiced bool, languages model.LanguageFilter) (StarterPackList, error) {
 
 	const location = "service.Suggestion.StarterPacks"
 
@@ -175,8 +176,12 @@ func (service *Suggestion) StarterPacks(session data.Session, user *model.User, 
 
 	packs = append(packs, remotePacks...)
 
+	for index := range packs {
+		packs[index].LanguageMatch = languages.Match(packs[index].Languages)
+	}
+
 	packs = slices.DeleteFunc(packs, func(pack model.StarterPack) bool {
-		return len(pack.Members) == 0
+		return (len(pack.Members) == 0) || !languages.Allows(pack.LanguageMatch)
 	})
 
 	result.Packs = rankStarterPacks(packs, maxPacks)
@@ -285,6 +290,7 @@ func (service *Suggestion) remoteStarterPacks(session data.Session, interests su
 		remotePack := &remotePacks[index]
 		members := make([]model.SuggestionCandidate, 0, len(remotePack.Members))
 		memberTags := make([][]string, 0, len(remotePack.Members))
+		memberLanguages := make([][]string, 0, len(remotePack.Members))
 
 		for _, member := range remotePack.Members {
 
@@ -296,6 +302,7 @@ func (service *Suggestion) remoteStarterPacks(session data.Session, interests su
 
 			members = append(members, model.SuggestionCandidate{ActorID: profile.ActorID})
 			memberTags = append(memberTags, profile.FeaturedTags)
+			memberLanguages = append(memberLanguages, profile.Languages)
 			result.Profiles[profile.ActorID] = profile
 		}
 
@@ -313,6 +320,15 @@ func (service *Suggestion) remoteStarterPacks(session data.Session, interests su
 		} else if inferred := model.InferStarterPackTopics(memberTags); len(inferred) > 0 {
 			starterPack.Topics = inferred
 			starterPack.TopicsInferred = true
+		}
+
+		// The languages its page names, and otherwise those most of its members write in
+		if languages := model.NormalizeLanguages(remotePack.Languages, model.PackLanguagesMax); len(languages) > 0 {
+			starterPack.Languages = languages
+			starterPack.LanguagesFrom = model.StarterPackLanguagesFromSource
+		} else if inferred := model.InferPackLanguages(memberLanguages); len(inferred) > 0 {
+			starterPack.Languages = inferred
+			starterPack.LanguagesFrom = model.StarterPackLanguagesFromMembers
 		}
 
 		starterPack.MatchedTags, starterPack.RelatedTags = interests.matchWeighted(starterPack.Topics)
@@ -403,7 +419,18 @@ func (service *Suggestion) starterPackOwners(session data.Session, user *model.U
 			continue
 		}
 
-		packs = append(packs, model.StarterPack{Owner: owner, Topics: topics, MatchedTags: matched, RelatedTags: related})
+		pack := model.StarterPack{Owner: owner, Topics: topics, MatchedTags: matched, RelatedTags: related}
+
+		// The list's own language, when its owner set one, and otherwise the languages its owner reads
+		if language := owner.RecommendsLanguageCode(); language != "" {
+			pack.Languages = []string{language}
+			pack.LanguagesFrom = model.StarterPackLanguagesFromList
+		} else if languages := owner.PreferredLanguages(); len(languages) > 0 {
+			pack.Languages = languages
+			pack.LanguagesFrom = model.StarterPackLanguagesFromOwner
+		}
+
+		packs = append(packs, pack)
 	}
 
 	if len(packs) == 0 {

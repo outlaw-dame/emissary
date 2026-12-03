@@ -53,6 +53,7 @@ func StreamSchema() schema.Element {
 			"isPublished":        schema.Boolean{},
 			"isFeatured":         schema.Boolean{},
 			"replyPolicy":        schema.String{Enum: []string{"", ReplyPolicyEveryone, ReplyPolicyNobody}},
+			"searchScope":        schema.String{Enum: SearchScopes()},
 			"allowReplies":       schema.Boolean{},
 			"quotePolicy":        schema.String{Enum: QuotePolicies()},
 			"quotePolicyDefault": schema.String{Enum: QuotePolicies()},
@@ -195,6 +196,9 @@ func (stream *Stream) GetPointer(name string) (any, bool) {
 
 	case "quotePolicyDefault":
 		return &stream.QuotePolicyDefault, true
+
+	case "searchScope":
+		return &stream.SearchScope, true
 
 	case "replyCount":
 		return &stream.ReplyCount, true

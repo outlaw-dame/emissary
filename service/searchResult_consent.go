@@ -52,11 +52,12 @@ func (service *SearchResult) PublishAuthorConsent(session data.Session, userID p
 
 // FilterConsenting returns the provided rows without those whose author does not consent to search
 // now (FEP-5feb).  It reads every author on the page in one query (User.ConsentingToSearch), so a
-// search page or an outbox page costs one more query, whatever its length.  A row is checked by its
+// search page or an outbox page costs at most two more queries, whatever its length.  A row is checked by its
 // `authorId`, which is set exactly when a User's consent governs it; a row without one (a website
 // page, a remote row, or a row indexed before 2026-12-03, which upgrade slot 41 and the cleanup task
-// already cleared for authors who do not consent) is kept.  It never changes the order of the rows,
-// and returns a new slice.
+// already cleared for authors who do not consent) is kept.  It then drops the rows of consenting
+// authors' posts whose own search scope is narrower than public (FEP-268d), in one more query.  It
+// never changes the order of the rows, and returns a new slice.
 func (service *SearchResult) FilterConsenting(session data.Session, rows []model.SearchResult) ([]model.SearchResult, error) {
 
 	authorIDs := make([]primitive.ObjectID, 0, len(rows))
@@ -79,7 +80,85 @@ func (service *SearchResult) FilterConsenting(session data.Session, rows []model
 		}
 	}
 
-	return keepConsentingRows(rows, consenting), nil
+	rows = keepConsentingRows(rows, consenting)
+
+	// RULE: A post whose own search scope (FEP-268d) is narrower than public leaves search, whatever its
+	// author's default.  The Stream is the arbiter, so this is read now, not copied onto the row.
+	urls := make([]string, 0, len(rows))
+
+	for index := range rows {
+		if !rows[index].AuthorID.IsZero() && (rows[index].URL != "") {
+			urls = append(urls, rows[index].URL)
+		}
+	}
+
+	narrowed, err := service.narrowedStreamURLs(session, consenting, urls)
+
+	if err != nil {
+		return nil, derp.Wrap(err, "service.SearchResult.FilterConsenting", "Reading search scopes", len(consenting))
+	}
+
+	return dropNarrowedRows(rows, narrowed), nil
+}
+
+// narrowedStreamURLs returns which of the provided URLs are the provided authors' own posts whose search
+// scope is narrower than public (FEP-268d).  It is one query, served by the partial idx_Stream_AttributedTo
+// (which is why it names `deleteDate: 0`), and it reads only the posts on the page, so an author who
+// narrowed a whole Artifact of thousands of posts costs no more than one who narrowed none.  A website page is not
+// held to its author's settings (model.StreamIsOutboxContent), so its URL is never returned.
+func (service *SearchResult) narrowedStreamURLs(session data.Session, authors map[primitive.ObjectID]bool, urls []string) (map[string]bool, error) {
+
+	result := make(map[string]bool)
+
+	authorIDs := make([]primitive.ObjectID, 0, len(authors))
+
+	for authorID, consents := range authors {
+		if consents {
+			authorIDs = append(authorIDs, authorID)
+		}
+	}
+
+	if (len(authorIDs) == 0) || (len(urls) == 0) {
+		return result, nil
+	}
+
+	criteria := exp.In("attributedTo.userId", authorIDs).
+		AndEqual("deleteDate", 0).
+		AndIn("searchScope", model.SearchScopesNarrowerThanPublic()).
+		AndIn("url", urls)
+
+	fields := append(model.StreamOutboxContentFields(), "searchScope")
+	streams, err := service.streamService.Range(session, criteria, option.Fields(fields...))
+
+	if err != nil {
+		return nil, derp.Wrap(err, "service.SearchResult.narrowedStreamURLs", "Listing narrowed Streams", len(authorIDs))
+	}
+
+	for stream := range streams {
+		if (stream.URL != "") && model.StreamIsOutboxContent(&stream) && !model.StreamSearchScopeAllowsPublic(&stream) {
+			result[stream.URL] = true
+		}
+	}
+
+	return result, nil
+}
+
+// dropNarrowedRows returns, in order, the rows whose URL is not in the narrowed set
+func dropNarrowedRows(rows []model.SearchResult, narrowed map[string]bool) []model.SearchResult {
+
+	if len(narrowed) == 0 {
+		return rows
+	}
+
+	result := make([]model.SearchResult, 0, len(rows))
+
+	for index := range rows {
+		if !narrowed[rows[index].URL] {
+			result = append(result, rows[index])
+		}
+	}
+
+	return result
 }
 
 // keepConsentingRows returns, in order, the rows that name no author or whose author is in the
@@ -177,7 +256,7 @@ func (service *SearchResult) deleteByURLs(session data.Session, urls []string) e
 }
 
 // AuthorConsents reports whether the local author of a SearchResult consents, now, to its being
-// offered to search.  Only local rows have a local author.  A row indexed before AuthorID existed
+// offered to search, and the post's own search scope (FEP-268d) does not narrow it.  Only local rows have a local author.  A row indexed before AuthorID existed
 // finds its author through its Stream (or its profile), and a local row whose record is gone has
 // nobody to consent for it.  This reads the User record, so it is correct on every server.
 func (service *SearchResult) AuthorConsents(session data.Session, searchResult *model.SearchResult) (bool, error) {
@@ -214,7 +293,18 @@ func (service *SearchResult) AuthorConsents(session data.Session, searchResult *
 		return false, derp.Wrap(err, location, "Reading the author's consent", authorID)
 	}
 
-	return consenting[authorID], nil
+	if !consenting[authorID] {
+		return false, nil
+	}
+
+	// RULE: A post whose own search scope is narrower than public is not offered (FEP-268d)
+	narrowed, err := service.narrowedStreamURLs(session, consenting, []string{searchResult.URL})
+
+	if err != nil {
+		return false, derp.Wrap(err, location, "Reading the post's search scope", authorID)
+	}
+
+	return !narrowed[searchResult.URL], nil
 }
 
 // legacyAuthorID finds the author of a local row that does not name one.  It reports FALSE when the

@@ -39,3 +39,13 @@ func TestKeepConsentingRows(t *testing.T) {
 	require.Equal(t, []string{"a", "c", "d"}, urls)
 	require.Len(t, rows, 4, "the caller's slice is not changed")
 }
+
+// TestDropNarrowedRows removes the rows of posts whose search scope is narrower than public, in order
+func TestDropNarrowedRows(t *testing.T) {
+
+	rows := []model.SearchResult{{URL: "a"}, {URL: "b"}, {URL: "c"}}
+
+	require.Equal(t, rows, dropNarrowedRows(rows, nil))
+	require.Equal(t, []model.SearchResult{{URL: "a"}, {URL: "c"}}, dropNarrowedRows(rows, map[string]bool{"b": true}))
+	require.Empty(t, dropNarrowedRows(rows, map[string]bool{"a": true, "b": true, "c": true}))
+}

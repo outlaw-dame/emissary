@@ -215,6 +215,9 @@ func (service *Stream) JSONLD(session data.Session, stream *model.Stream) mapof.
 		}
 	}
 
+	// Search and AI-use consent (FEP-268d, FEP-5e53), applied last so that no social rule can remove it
+	service.applyConsentSignals(session, stream, result)
+
 	return result
 }
 

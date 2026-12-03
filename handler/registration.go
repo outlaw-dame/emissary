@@ -107,6 +107,7 @@ func GetCompleteRegistration(ctx *steranko.Context, factory *service.Factory, se
 
 	// Parse the Registration Transaction from the JWT token
 	txn := model.ParseRegistrationFromClaims(claims)
+	txn.AcceptLanguage = ctx.Request().Header.Get("Accept-Language")
 
 	// Validate the registration transaction
 	if err := factory.Registration().Validate(session, factory.User(), readOnlyDomain, txn); err != nil {

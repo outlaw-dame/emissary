@@ -23,7 +23,8 @@ type RegistrationTxn struct {
 	Secret         string `json:"-"              form:"secret"`         // optional: Secret key used to validate the registration
 
 	// Internal values assigned by the server
-	UserID string `json:"userId" form:"-"` // optional: Unique identifier for the User to be created.  Prevents replay/reuse attacks
+	UserID         string `json:"userId" form:"-"` // optional: Unique identifier for the User to be created.  Prevents replay/reuse attacks
+	AcceptLanguage string `json:"-" form:"-"`      // optional: The registering browser's Accept-Language header, from which the new User's default languages are derived
 }
 
 // NewRegistrationTxn returns a fully initialized RegistrationTxn object

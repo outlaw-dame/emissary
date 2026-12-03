@@ -100,6 +100,24 @@
 			]
 		}
 
+		// The AI-crawler block in robots.txt (Domain.AllowAICrawlers, edited as the inverted, virtual blockAiCrawlers)
+		crawlers: {
+			roles:["owner"]
+			steps: [
+				{do:"as-modal", steps:[
+					{do:"view-html"}
+					{do:"edit", form:{
+						type:"layout-vertical",
+						children: [
+							{type:"toggle", path:"blockAiCrawlers", options:{true-text:"YES. Ask AI crawlers to stay away", false-text:"NO. Do not ask AI crawlers to stay away"}}
+						]
+					}}
+					{do:"save", comment:"AI crawler setting changed"}
+					{do:"refresh-page"}
+				]}
+			]
+		}
+
 		signup: {
 			roles:["owner"]
 			steps: [

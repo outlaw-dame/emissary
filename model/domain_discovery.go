@@ -6,8 +6,8 @@ import (
 )
 
 // DomainDataDiscoverySources is the Domain.Data key listing the sources (comma-separated names) that suggest
-// accounts to recommend.  Empty means every source in DiscoverySourcesDefault (all but the opt-in ones);
-// DomainDiscoveryNone turns discovery off.
+// accounts and starter packs to recommend.  Empty means every source (DiscoverySourcesDefault); a list names
+// exactly the sources read, and DomainDiscoveryNone turns discovery off.
 const DomainDataDiscoverySources = "discoverySources"
 
 // DomainDiscoveryNone switches discovery off
@@ -34,7 +34,7 @@ const (
 	DiscoverySourceCastopod    = "castopod"    // The Castopod podcast index
 	DiscoverySourceMicroblog   = "microblog"   // Micro.blog's Discover feed
 	DiscoverySourceInkwell     = "inkwell"     // inkwell.social's sitemap of writers
-	DiscoverySourceFediDevs    = "fedidevs"    // fedidevs.com's starter packs (opt-in: read only when listed by name)
+	DiscoverySourceFediDevs    = "fedidevs"    // fedidevs.com's starter packs, a repository of packs (credit it wherever a pack is shown)
 )
 
 // DiscoverySourceNames returns every discovery source, in the order they are scheduled
@@ -52,23 +52,11 @@ func DiscoverySourceNames() []string {
 	}
 }
 
-// discoverySourcesOptIn are the sources a Domain reads only when it names them in DomainDataDiscoverySources,
-// never by default.  fedidevs.com states no licence for its data, so it stays off until its maintainer agrees.
-var discoverySourcesOptIn = []string{DiscoverySourceFediDevs}
-
-// DiscoverySourcesDefault returns the sources a Domain reads when it names none: every source but the
-// opt-in ones
+// DiscoverySourcesDefault returns the sources a Domain reads when it names none: every source.  fedidevs.com is
+// one of them since 2026-12-03 (Damon: "a repository of packs, not a switch"); until then it was read only
+// when a Domain named it.  A Domain that names its sources still reads exactly those, fedidevs included or not.
 func DiscoverySourcesDefault() []string {
-
-	result := make([]string, 0, len(DiscoverySourceNames()))
-
-	for _, name := range DiscoverySourceNames() {
-		if !slices.Contains(discoverySourcesOptIn, name) {
-			result = append(result, name)
-		}
-	}
-
-	return result
+	return DiscoverySourceNames()
 }
 
 // DiscoverySources returns the discovery sources this Domain reads, in DiscoverySourceNames' order.  A name

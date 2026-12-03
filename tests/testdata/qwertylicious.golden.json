@@ -296,6 +296,87 @@
 				}
 			}
 		},
+		"template:admin-domain/crawlers@theme=default/0:as-modal.SubSteps/1:edit": {
+			"fields": [
+				"blockAiCrawlers (toggle, schema.Boolean)"
+			],
+			"scenarios": {
+				"absent": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"empty": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"hostile": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"typical": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				}
+			}
+		},
+		"template:admin-domain/crawlers@theme=minimal/0:as-modal.SubSteps/1:edit": {
+			"fields": [
+				"blockAiCrawlers (toggle, schema.Boolean)"
+			],
+			"scenarios": {
+				"absent": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"empty": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"hostile": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"typical": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				}
+			}
+		},
+		"template:admin-domain/crawlers@theme=qwerty-theme/0:as-modal.SubSteps/1:edit": {
+			"fields": [
+				"blockAiCrawlers (toggle, schema.Boolean)"
+			],
+			"scenarios": {
+				"absent": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"empty": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"hostile": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"typical": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				}
+			}
+		},
 		"template:admin-domain/defaults@theme=default/0:as-modal.SubSteps/1:edit": {
 			"fields": [
 				"defaultAnonymous (text, schema.String)",
@@ -4602,6 +4683,33 @@
 				}
 			}
 		},
+		"template:qwerty-article/interactions/0:as-modal.SubSteps/0:edit": {
+			"fields": [
+				"quotePolicy (select, schema.String)"
+			],
+			"scenarios": {
+				"absent": {
+					"types": {
+						"quotePolicy": "string"
+					}
+				},
+				"empty": {
+					"types": {
+						"quotePolicy": "string"
+					}
+				},
+				"hostile": {
+					"types": {
+						"quotePolicy": "string"
+					}
+				},
+				"typical": {
+					"types": {
+						"quotePolicy": "string"
+					}
+				}
+			}
+		},
 		"template:qwerty-article/properties/0:as-modal.SubSteps/1:if.Otherwise/0:edit": {
 			"fields": [
 				"content.format (select, schema.String)",
@@ -4613,6 +4721,7 @@
 				"iconUrl (upload, schema.String)",
 				"isFeatured (toggle, schema.Boolean)",
 				"name (text, schema.String)",
+				"quotePolicy (select, schema.String)",
 				"summary (textarea, schema.String)",
 				"token (text, schema.String)"
 			],
@@ -4628,6 +4737,7 @@
 						"iconUrl": "string",
 						"isFeatured": "bool",
 						"name": "string",
+						"quotePolicy": "string",
 						"summary": "string",
 						"token": "string"
 					}
@@ -4643,6 +4753,7 @@
 						"iconUrl": "string",
 						"isFeatured": "bool",
 						"name": "string",
+						"quotePolicy": "string",
 						"summary": "string",
 						"token": "string"
 					}
@@ -4666,6 +4777,7 @@
 						"iconUrl": "string",
 						"isFeatured": "bool",
 						"name": "string",
+						"quotePolicy": "string",
 						"summary": "string",
 						"token": "string"
 					}
@@ -4694,6 +4806,7 @@
 						"iconUrl": "string",
 						"isFeatured": "bool",
 						"name": "string",
+						"quotePolicy": "string",
 						"summary": "string",
 						"token": "string"
 					}
@@ -4710,6 +4823,7 @@
 				"data.tags (html-remote, schema.String)",
 				"iconUrl (upload, schema.String)",
 				"name (text, schema.String)",
+				"quotePolicy (select, schema.String)",
 				"summary (textarea, schema.String)",
 				"token (text, schema.String)"
 			],
@@ -4724,6 +4838,7 @@
 						"data.tags": "unreadable",
 						"iconUrl": "string",
 						"name": "string",
+						"quotePolicy": "string",
 						"summary": "string",
 						"token": "string"
 					}
@@ -4738,6 +4853,7 @@
 						"data.tags": "unreadable",
 						"iconUrl": "string",
 						"name": "string",
+						"quotePolicy": "string",
 						"summary": "string",
 						"token": "string"
 					}
@@ -4760,6 +4876,7 @@
 						"data.tags": "string",
 						"iconUrl": "string",
 						"name": "string",
+						"quotePolicy": "string",
 						"summary": "string",
 						"token": "string"
 					}
@@ -4786,6 +4903,7 @@
 						"data.tags": "string",
 						"iconUrl": "string",
 						"name": "string",
+						"quotePolicy": "string",
 						"summary": "string",
 						"token": "string"
 					}
@@ -4860,6 +4978,8 @@
 				"data.sortType (select, schema.String)",
 				"data.tags (list, schema.Array)",
 				"label (text, schema.String)",
+				"quotePolicy (select, schema.String)",
+				"searchScope (select, schema.String)",
 				"summary (textarea, schema.String)"
 			],
 			"scenarios": {
@@ -4874,6 +4994,8 @@
 						"data.sortType": "unreadable",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"quotePolicy": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -4888,6 +5010,8 @@
 						"data.sortType": "unreadable",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"quotePolicy": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -4904,6 +5028,8 @@
 						"data.sortType": "unreadable",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"quotePolicy": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -4925,6 +5051,8 @@
 						"data.sortType": "string",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"quotePolicy": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				}
@@ -4937,6 +5065,8 @@
 				"data.hardWraps (toggle, schema.Boolean)",
 				"data.tags (list, schema.Array)",
 				"label (text, schema.String)",
+				"quotePolicy (select, schema.String)",
+				"searchScope (select, schema.String)",
 				"summary (textarea, schema.String)"
 			],
 			"scenarios": {
@@ -4950,6 +5080,8 @@
 						"data.hardWraps": "unreadable",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"quotePolicy": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -4963,6 +5095,8 @@
 						"data.hardWraps": "unreadable",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"quotePolicy": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -4978,6 +5112,8 @@
 						"data.hardWraps": "unreadable",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"quotePolicy": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -4996,6 +5132,8 @@
 						"data.hardWraps": "bool",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"quotePolicy": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				}
@@ -5012,6 +5150,8 @@
 				"location.formatted (place.formatted, schema.String)",
 				"location.latitude (place.latitude, schema.Number)",
 				"location.longitude (place.longitude, schema.Number)",
+				"quotePolicy (select, schema.String)",
+				"searchScope (select, schema.String)",
 				"summary (textarea, schema.String)"
 			],
 			"scenarios": {
@@ -5029,6 +5169,8 @@
 						"location.formatted": "string",
 						"location.latitude": "float64",
 						"location.longitude": "float64",
+						"quotePolicy": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -5046,6 +5188,8 @@
 						"location.formatted": "string",
 						"location.latitude": "float64",
 						"location.longitude": "float64",
+						"quotePolicy": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -5066,6 +5210,8 @@
 						"location.formatted": "string",
 						"location.latitude": "float64",
 						"location.longitude": "float64",
+						"quotePolicy": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -5092,6 +5238,8 @@
 						"location.formatted": "string",
 						"location.latitude": "float64",
 						"location.longitude": "float64",
+						"quotePolicy": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				}
@@ -5155,6 +5303,8 @@
 				"data.sortType (select, schema.String)",
 				"data.tags (list, schema.Array)",
 				"label (text, schema.String)",
+				"quotePolicy (select, schema.String)",
+				"searchScope (select, schema.String)",
 				"summary (textarea, schema.String)"
 			],
 			"scenarios": {
@@ -5168,6 +5318,8 @@
 						"data.sortType": "unreadable",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"quotePolicy": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -5181,6 +5333,8 @@
 						"data.sortType": "unreadable",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"quotePolicy": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -5196,6 +5350,8 @@
 						"data.sortType": "unreadable",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"quotePolicy": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -5215,6 +5371,8 @@
 						"data.sortType": "string",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"quotePolicy": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				}
@@ -5226,6 +5384,8 @@
 				"data.hardWraps (toggle, schema.Boolean)",
 				"data.sortDirection (select, schema.String)",
 				"label (text, schema.String)",
+				"quotePolicy (select, schema.String)",
+				"searchScope (select, schema.String)",
 				"summary (textarea, schema.String)"
 			],
 			"scenarios": {
@@ -5235,6 +5395,8 @@
 						"data.hardWraps": "unreadable",
 						"data.sortDirection": "unreadable",
 						"label": "string",
+						"quotePolicy": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -5244,6 +5406,8 @@
 						"data.hardWraps": "unreadable",
 						"data.sortDirection": "unreadable",
 						"label": "string",
+						"quotePolicy": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -5256,6 +5420,8 @@
 						"data.hardWraps": "unreadable",
 						"data.sortDirection": "unreadable",
 						"label": "string",
+						"quotePolicy": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -5272,6 +5438,8 @@
 						"data.hardWraps": "bool",
 						"data.sortDirection": "string",
 						"label": "string",
+						"quotePolicy": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				}
@@ -5283,6 +5451,8 @@
 				"data.hardWraps (toggle, schema.Boolean)",
 				"data.tags (list, schema.Array)",
 				"label (text, schema.String)",
+				"quotePolicy (select, schema.String)",
+				"searchScope (select, schema.String)",
 				"summary (textarea, schema.String)"
 			],
 			"scenarios": {
@@ -5295,6 +5465,8 @@
 						"data.hardWraps": "unreadable",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"quotePolicy": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -5307,6 +5479,8 @@
 						"data.hardWraps": "unreadable",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"quotePolicy": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -5321,6 +5495,8 @@
 						"data.hardWraps": "unreadable",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"quotePolicy": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				},
@@ -5338,6 +5514,8 @@
 						"data.hardWraps": "bool",
 						"data.tags": "*sliceof.String",
 						"label": "string",
+						"quotePolicy": "string",
+						"searchScope": "string",
 						"summary": "string"
 					}
 				}
@@ -5458,6 +5636,33 @@
 						"iconUrl": "string",
 						"label": "string",
 						"publishDateTime": "string"
+					}
+				}
+			}
+		},
+		"template:qwerty-episode/interactions/0:as-modal.SubSteps/0:edit": {
+			"fields": [
+				"quotePolicy (select, schema.String)"
+			],
+			"scenarios": {
+				"absent": {
+					"types": {
+						"quotePolicy": "string"
+					}
+				},
+				"empty": {
+					"types": {
+						"quotePolicy": "string"
+					}
+				},
+				"hostile": {
+					"types": {
+						"quotePolicy": "string"
+					}
+				},
+				"typical": {
+					"types": {
+						"quotePolicy": "string"
 					}
 				}
 			}
@@ -5658,6 +5863,33 @@
 				}
 			}
 		},
+		"template:qwerty-event/interactions/0:as-modal.SubSteps/0:edit": {
+			"fields": [
+				"quotePolicy (select, schema.String)"
+			],
+			"scenarios": {
+				"absent": {
+					"types": {
+						"quotePolicy": "string"
+					}
+				},
+				"empty": {
+					"types": {
+						"quotePolicy": "string"
+					}
+				},
+				"hostile": {
+					"types": {
+						"quotePolicy": "string"
+					}
+				},
+				"typical": {
+					"types": {
+						"quotePolicy": "string"
+					}
+				}
+			}
+		},
 		"template:qwerty-outbox/edit-banner/0:as-modal.SubSteps/0:edit": {
 			"fields": [
 				"data.color-banner (colorpicker, schema.String)",
@@ -5740,47 +5972,63 @@
 		},
 		"template:qwerty-outbox/publish/0:as-modal.SubSteps/0:edit": {
 			"fields": [
+				"allowAiTraining (toggle, schema.Boolean)",
 				"allowRecommend (toggle, schema.Boolean)",
 				"isDiscoverable (toggle, schema.Boolean)",
 				"isIndexable (toggle, schema.Boolean)",
-				"isPublic (toggle, schema.Boolean)"
+				"isPublic (toggle, schema.Boolean)",
+				"privacyOptOut (toggle, schema.Boolean)",
+				"quotePolicy (select, schema.String)"
 			],
 			"scenarios": {
 				"absent": {
 					"types": {
+						"allowAiTraining": "bool",
 						"allowRecommend": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"privacyOptOut": "bool",
+						"quotePolicy": "string"
 					}
 				},
 				"empty": {
 					"types": {
+						"allowAiTraining": "bool",
 						"allowRecommend": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"privacyOptOut": "bool",
+						"quotePolicy": "string"
 					}
 				},
 				"hostile": {
 					"types": {
+						"allowAiTraining": "bool",
 						"allowRecommend": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"privacyOptOut": "bool",
+						"quotePolicy": "string"
 					}
 				},
 				"typical": {
 					"changes": {
+						"allowAiTraining": "bool true",
 						"isDiscoverable": "bool true",
 						"isIndexable": "bool true",
 						"isPublic": "bool true"
 					},
 					"types": {
+						"allowAiTraining": "bool",
 						"allowRecommend": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"privacyOptOut": "bool",
+						"quotePolicy": "string"
 					}
 				}
 			}
@@ -5792,7 +6040,9 @@
 				"data.tags (text, schema.String)",
 				"displayName (text, schema.String)",
 				"emailAddress (text, schema.String)",
+				"languages (multiselect, schema.Array)",
 				"location (text, schema.String)",
+				"regions (multiselect, schema.Array)",
 				"statusMessage (textarea, schema.String)",
 				"username (text, schema.String)"
 			],
@@ -5804,19 +6054,27 @@
 						"data.tags": "unreadable",
 						"displayName": "string",
 						"emailAddress": "string",
+						"languages": "*sliceof.String",
 						"location": "string",
+						"regions": "*sliceof.String",
 						"statusMessage": "string",
 						"username": "string"
 					}
 				},
 				"empty": {
+					"changes": {
+						"languages[0]": "string ",
+						"regions[0]": "string "
+					},
 					"types": {
 						"accountType": "string",
 						"data.hardWraps": "unreadable",
 						"data.tags": "unreadable",
 						"displayName": "string",
 						"emailAddress": "string",
+						"languages": "*sliceof.String",
 						"location": "string",
+						"regions": "*sliceof.String",
 						"statusMessage": "string",
 						"username": "string"
 					}
@@ -5835,7 +6093,9 @@
 						"data.tags": "string",
 						"displayName": "string",
 						"emailAddress": "string",
+						"languages": "*sliceof.String",
 						"location": "string",
+						"regions": "*sliceof.String",
 						"statusMessage": "string",
 						"username": "string"
 					}
@@ -5849,6 +6109,8 @@
 						"displayName": "string Sample displayName",
 						"emailAddress": "string visitor@example.com",
 						"location": "string Sample location",
+						"regions[0]": "string af",
+						"regions[1]": "string af",
 						"statusMessage": "string Sample statusMessage",
 						"username": "string visitor_name"
 					},
@@ -5858,7 +6120,9 @@
 						"data.tags": "string",
 						"displayName": "string",
 						"emailAddress": "string",
+						"languages": "*sliceof.String",
 						"location": "string",
+						"regions": "*sliceof.String",
 						"statusMessage": "string",
 						"username": "string"
 					}
@@ -6519,6 +6783,7 @@
 		},
 		"template:qwerty-outbox/settings-recommends-form/0:edit": {
 			"fields": [
+				"recommendsLanguage (select, schema.String)",
 				"recommendsName (text, schema.String)",
 				"recommendsSummary (textarea, schema.String)",
 				"recommendsTopic (text, schema.String)"
@@ -6526,6 +6791,7 @@
 			"scenarios": {
 				"absent": {
 					"types": {
+						"recommendsLanguage": "string",
 						"recommendsName": "string",
 						"recommendsSummary": "string",
 						"recommendsTopic": "string"
@@ -6533,6 +6799,7 @@
 				},
 				"empty": {
 					"types": {
+						"recommendsLanguage": "string",
 						"recommendsName": "string",
 						"recommendsSummary": "string",
 						"recommendsTopic": "string"
@@ -6544,6 +6811,7 @@
 						"recommendsSummary": "string \"alert(1)\\u202e\\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (462 bytes, sha256 90cca3d93610)"
 					},
 					"types": {
+						"recommendsLanguage": "string",
 						"recommendsName": "string",
 						"recommendsSummary": "string",
 						"recommendsTopic": "string"
@@ -6555,6 +6823,7 @@
 						"recommendsSummary": "string Sample recommendsSummary"
 					},
 					"types": {
+						"recommendsLanguage": "string",
 						"recommendsName": "string",
 						"recommendsSummary": "string",
 						"recommendsTopic": "string"
@@ -6850,6 +7119,33 @@
 				}
 			}
 		},
+		"template:qwerty-photo/interactions/0:as-modal.SubSteps/0:edit": {
+			"fields": [
+				"quotePolicy (select, schema.String)"
+			],
+			"scenarios": {
+				"absent": {
+					"types": {
+						"quotePolicy": "string"
+					}
+				},
+				"empty": {
+					"types": {
+						"quotePolicy": "string"
+					}
+				},
+				"hostile": {
+					"types": {
+						"quotePolicy": "string"
+					}
+				},
+				"typical": {
+					"types": {
+						"quotePolicy": "string"
+					}
+				}
+			}
+		},
 		"template:qwerty-placemark/create/0:as-modal.SubSteps/0:edit": {
 			"fields": [
 				"content.raw (textarea, schema.String)",
@@ -7022,6 +7318,60 @@
 						"location.latitude": "float64",
 						"location.longitude": "float64",
 						"summary": "string"
+					}
+				}
+			}
+		},
+		"template:qwerty-placemark/interactions/0:as-modal.SubSteps/0:edit": {
+			"fields": [
+				"quotePolicy (select, schema.String)"
+			],
+			"scenarios": {
+				"absent": {
+					"types": {
+						"quotePolicy": "string"
+					}
+				},
+				"empty": {
+					"types": {
+						"quotePolicy": "string"
+					}
+				},
+				"hostile": {
+					"types": {
+						"quotePolicy": "string"
+					}
+				},
+				"typical": {
+					"types": {
+						"quotePolicy": "string"
+					}
+				}
+			}
+		},
+		"template:qwerty-replies/interactions/0:as-modal.SubSteps/0:edit": {
+			"fields": [
+				"quotePolicy (select, schema.String)"
+			],
+			"scenarios": {
+				"absent": {
+					"types": {
+						"quotePolicy": "string"
+					}
+				},
+				"empty": {
+					"types": {
+						"quotePolicy": "string"
+					}
+				},
+				"hostile": {
+					"types": {
+						"quotePolicy": "string"
+					}
+				},
+				"typical": {
+					"types": {
+						"quotePolicy": "string"
 					}
 				}
 			}
@@ -7218,6 +7568,33 @@
 						"location.longitude": "float64",
 						"startDate": "string",
 						"summary": "string"
+					}
+				}
+			}
+		},
+		"template:qwerty-timeline-entry/interactions/0:as-modal.SubSteps/0:edit": {
+			"fields": [
+				"quotePolicy (select, schema.String)"
+			],
+			"scenarios": {
+				"absent": {
+					"types": {
+						"quotePolicy": "string"
+					}
+				},
+				"empty": {
+					"types": {
+						"quotePolicy": "string"
+					}
+				},
+				"hostile": {
+					"types": {
+						"quotePolicy": "string"
+					}
+				},
+				"typical": {
+					"types": {
+						"quotePolicy": "string"
 					}
 				}
 			}
@@ -9715,56 +10092,67 @@
 		},
 		"template:user-settings/visibility-form/0:edit": {
 			"fields": [
+				"allowAiTraining (toggle, schema.Boolean)",
 				"allowRecommend (toggle, schema.Boolean)",
 				"isBridgeBluesky (toggle, schema.Boolean)",
 				"isDiscoverable (toggle, schema.Boolean)",
 				"isIndexable (toggle, schema.Boolean)",
 				"isPublic (toggle, schema.Boolean)",
+				"privacyOptOut (toggle, schema.Boolean)",
 				"quotePolicy (select, schema.String)"
 			],
 			"scenarios": {
 				"absent": {
 					"types": {
+						"allowAiTraining": "bool",
 						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
 						"isPublic": "bool",
+						"privacyOptOut": "bool",
 						"quotePolicy": "string"
 					}
 				},
 				"empty": {
 					"types": {
+						"allowAiTraining": "bool",
 						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
 						"isPublic": "bool",
+						"privacyOptOut": "bool",
 						"quotePolicy": "string"
 					}
 				},
 				"hostile": {
 					"types": {
+						"allowAiTraining": "bool",
 						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
 						"isPublic": "bool",
+						"privacyOptOut": "bool",
 						"quotePolicy": "string"
 					}
 				},
 				"typical": {
 					"changes": {
+						"allowAiTraining": "bool true",
 						"isDiscoverable": "bool true",
 						"isIndexable": "bool true",
 						"isPublic": "bool true"
 					},
 					"types": {
+						"allowAiTraining": "bool",
 						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
 						"isPublic": "bool",
+						"privacyOptOut": "bool",
 						"quotePolicy": "string"
 					}
 				}
@@ -10190,6 +10578,7 @@
 		"template:qwerty-article/btn-social-outline/0:set-response": "not pinned: writes a Response record through service.Response",
 		"template:qwerty-article/delete-banner/1:delete-attachments": "not pinned: deletes stored attachments; writes only an empty string",
 		"template:qwerty-article/delete-icon/0:delete-attachments": "not pinned: deletes stored attachments; writes only an empty string",
+		"template:qwerty-article/detach-quote/0:detach-quote": "not pinned: revokes a QuoteAuthorization through service.QuoteAuthorization",
 		"template:qwerty-article/edit-content/0:switch.Cases[HTML]/0:edit-content": "not pinned: content is converted by service.Content, not set through form or schema",
 		"template:qwerty-article/edit-content/0:switch.Cases[MARKDOWN]/0:edit-content": "not pinned: content is converted by service.Content, not set through form or schema",
 		"template:qwerty-article/edit-content/0:switch.Default/0:edit-content": "not pinned: content is converted by service.Content, not set through form or schema",
@@ -10217,12 +10606,14 @@
 		"template:qwerty-episode/create/0:as-modal.SubSteps/1:upload-attachments": "not pinned: writes the ID, URL, or filename of an uploaded file",
 		"template:qwerty-episode/create/0:as-modal.SubSteps/2:upload-attachments": "not pinned: writes the ID, URL, or filename of an uploaded file",
 		"template:qwerty-episode/delete-icon/0:delete-attachments": "not pinned: deletes stored attachments; writes only an empty string",
+		"template:qwerty-episode/detach-quote/0:detach-quote": "not pinned: revokes a QuoteAuthorization through service.QuoteAuthorization",
 		"template:qwerty-episode/edit/0:as-modal.SubSteps/2:upload-attachments": "not pinned: writes the ID, URL, or filename of an uploaded file",
 		"template:qwerty-episode/edit/0:as-modal.SubSteps/3:upload-attachments": "not pinned: writes the ID, URL, or filename of an uploaded file",
 		"template:qwerty-episode/like-button/0:set-response": "not pinned: writes a Response record through service.Response",
 		"template:qwerty-event/btn-social-outline/0:set-response": "not pinned: writes a Response record through service.Response",
 		"template:qwerty-event/create/0:as-modal.SubSteps/2:upload-attachments": "not pinned: writes the ID, URL, or filename of an uploaded file",
 		"template:qwerty-event/delete-icon/0:delete-attachments": "not pinned: deletes stored attachments; writes only an empty string",
+		"template:qwerty-event/detach-quote/0:detach-quote": "not pinned: revokes a QuoteAuthorization through service.QuoteAuthorization",
 		"template:qwerty-event/edit/0:as-modal.SubSteps/3:upload-attachments": "not pinned: writes the ID, URL, or filename of an uploaded file",
 		"template:qwerty-event/like-button/0:set-response": "not pinned: writes a Response record through service.Response",
 		"template:qwerty-outbox/add-collection/1:add-stream": "not pinned: sets with-data values rendered from templates, not POSTed fields",
@@ -10251,19 +10642,23 @@
 		"template:qwerty-outbox/wizard-1/1:upload-attachments": "not pinned: writes the ID, URL, or filename of an uploaded file",
 		"template:qwerty-outbox/wizard-1/3:set-password": "not pinned: hashes and stores a password through the User service",
 		"template:qwerty-photo/btn-social-outline/0:set-response": "not pinned: writes a Response record through service.Response",
+		"template:qwerty-photo/detach-quote/0:detach-quote": "not pinned: revokes a QuoteAuthorization through service.QuoteAuthorization",
 		"template:qwerty-photo/like-button/0:set-response": "not pinned: writes a Response record through service.Response",
 		"template:qwerty-photo/photos/0:edit-attachments": "not pinned: stores, deletes, and sorts attachments through the Attachment service",
 		"template:qwerty-photo/photos/1:set-thumbnail": "not pinned: writes the ID or URL of a stored attachment",
 		"template:qwerty-placemark/btn-social-outline/0:set-response": "not pinned: writes a Response record through service.Response",
 		"template:qwerty-placemark/create/0:as-modal.SubSteps/2:upload-attachments": "not pinned: writes the ID, URL, or filename of an uploaded file",
 		"template:qwerty-placemark/delete-icon/0:delete-attachments": "not pinned: deletes stored attachments; writes only an empty string",
+		"template:qwerty-placemark/detach-quote/0:detach-quote": "not pinned: revokes a QuoteAuthorization through service.QuoteAuthorization",
 		"template:qwerty-placemark/edit/0:as-modal.SubSteps/3:upload-attachments": "not pinned: writes the ID, URL, or filename of an uploaded file",
 		"template:qwerty-placemark/like-button/0:set-response": "not pinned: writes a Response record through service.Response",
 		"template:qwerty-replies/btn-social-outline/0:set-response": "not pinned: writes a Response record through service.Response",
+		"template:qwerty-replies/detach-quote/0:detach-quote": "not pinned: revokes a QuoteAuthorization through service.QuoteAuthorization",
 		"template:qwerty-replies/like-button/0:set-response": "not pinned: writes a Response record through service.Response",
 		"template:qwerty-timeline-entry/btn-social-outline/0:set-response": "not pinned: writes a Response record through service.Response",
 		"template:qwerty-timeline-entry/create/0:as-modal.SubSteps/2:upload-attachments": "not pinned: writes the ID, URL, or filename of an uploaded file",
 		"template:qwerty-timeline-entry/delete-icon/0:delete-attachments": "not pinned: deletes stored attachments; writes only an empty string",
+		"template:qwerty-timeline-entry/detach-quote/0:detach-quote": "not pinned: revokes a QuoteAuthorization through service.QuoteAuthorization",
 		"template:qwerty-timeline-entry/edit/0:as-modal.SubSteps/3:upload-attachments": "not pinned: writes the ID, URL, or filename of an uploaded file",
 		"template:qwerty-timeline-entry/like-button/0:set-response": "not pinned: writes a Response record through service.Response",
 		"template:redirect/sharing/0:as-modal.SubSteps/0:set-simple-sharing": "not pinned: reads group IDs that must exist in the database",

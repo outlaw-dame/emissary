@@ -68,6 +68,12 @@ func (service LookupProvider) Group(path string) form.LookupGroup {
 	case "inbox-templates":
 		return form.ReadOnlyLookupGroup(service.factory.Template().ListByTemplateRole("user-inbox"))
 
+	case "languages":
+		return form.NewReadOnlyLookupGroup(dataset.Languages()...)
+
+	case "regions":
+		return form.NewReadOnlyLookupGroup(dataset.Regions()...)
+
 	case "merchantAccounts":
 		return service.getMerchantAccounts()
 

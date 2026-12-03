@@ -17,8 +17,10 @@ import (
 // fedidevs.com publishes starter packs: curated lists of fediverse accounts, each on its own page.  It offers
 // no API, feed, or sitemap entry for them (anze3db/fedidevs, checked 2026-12-03), and its robots.txt disallows
 // every URL with a query string for every crawler but Googlebot (`Disallow: /*?`), so only the first page of
-// its listing and each pack's own page may be read.  It states no licence for its data, so the source is
-// opt-in (model.DiscoverySourcesDefault leaves it out) and every page that shows one of its packs credits it.
+// its listing and each pack's own page may be read.  It is a repository of packs and a default source like
+// every other (model.DiscoverySourcesDefault, since 2026-12-03); a Domain that lists its sources reads it only
+// when it names it.  It states no licence for its data, so every page that shows one of its packs credits it
+// and links the pack's page.
 const (
 	DiscoveryReasonStarterPack   = "starter-pack"
 	discoveryFediDevsHost        = "fedidevs.com"
