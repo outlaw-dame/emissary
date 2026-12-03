@@ -54,6 +54,12 @@ func PreProcessor(task *queue.Task) error {
 	case "ProcessInboxReaction":
 		task.Priority = 16
 
+	// A QuoteRequest that a User's inbox accepted (FEP-044f): one fetch of the quote post, then an Accept or
+	// Reject.  The quoter's server waits for the answer before it shows the quote as approved.  Signed per
+	// request, so it waits for the storage poller.
+	case service.TaskProcessQuoteRequest:
+		task.Priority = 16
+
 	// Every StreamSource sync runs here, whether Sync Now or a webhook asked for it.  The priority
 	// alone does not make one immediate: turbine will not run a SIGNED task from memory, so a
 	// webhook's deduplicated task still waits for the storage poller.

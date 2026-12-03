@@ -1157,6 +1157,24 @@ Revokes one FEP-7aa9 FeatureAuthorization (a "stamp") that the signed-in User gr
 
 ---
 
+## detach-quote
+
+Takes the signed-in User's post out of one quote, on `POST`: Bluesky's "Detach quote" and Mastodon's "Remove my post from this quote". It revokes the FEP-044f QuoteAuthorization named by the posted `quoteAuthorizationId` (the Stream builder's `.Quotes` lists them, each with its `QuoteAuthorizationID`), read from the request body only, and only the signed-in User's own stamps can be named, whatever object the action is built on. The stamp is soft-deleted, so its URL answers 404 from then on, the quote stops counting on the post, and the quote post's server is sent a `Delete` of the stamp after the commit. The quote post itself is not deleted. A stamp already revoked halts with a 404. A `GET` changes nothing. Requires an authenticated User.
+
+**Attributes**
+
+*No attributes.*
+
+<br>
+
+**Example**
+
+```hjson
+{do: "detach-quote"}
+```
+
+---
+
 ## remove-event
 
 Strips an HX-Trigger event that an earlier step added. Runs in both phases.

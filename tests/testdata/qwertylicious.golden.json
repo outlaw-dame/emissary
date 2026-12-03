@@ -9488,7 +9488,8 @@
 						"notificationChannels[2]": "removed",
 						"notificationChannels[3]": "removed",
 						"notificationChannels[4]": "removed",
-						"notificationChannels[5]": "removed"
+						"notificationChannels[5]": "removed",
+						"notificationChannels[6]": "removed"
 					},
 					"types": {
 						"notificationChannels": "*sliceof.String"
@@ -9501,7 +9502,8 @@
 						"notificationChannels[2]": "removed",
 						"notificationChannels[3]": "removed",
 						"notificationChannels[4]": "removed",
-						"notificationChannels[5]": "removed"
+						"notificationChannels[5]": "removed",
+						"notificationChannels[6]": "removed"
 					},
 					"types": {
 						"notificationChannels": "*sliceof.String"
@@ -9518,7 +9520,8 @@
 						"notificationChannels[2]": "removed",
 						"notificationChannels[3]": "removed",
 						"notificationChannels[4]": "removed",
-						"notificationChannels[5]": "removed"
+						"notificationChannels[5]": "removed",
+						"notificationChannels[6]": "removed"
 					},
 					"types": {
 						"notificationChannels": "*sliceof.String"

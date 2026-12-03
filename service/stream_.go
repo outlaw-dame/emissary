@@ -56,6 +56,7 @@ type Stream struct {
 	outboxService       *Outbox
 	permissionService   *Permission
 	pollService         *Poll
+	quoteAuthService    *QuoteAuthorization
 	searchResultService *SearchResult
 	searchTagService    *SearchTag
 	streamSourceService *StreamSource
@@ -99,6 +100,7 @@ func (service *Stream) Refresh(factory *Factory) {
 	service.outboxService = factory.Outbox()
 	service.permissionService = factory.Permission()
 	service.pollService = factory.Poll()
+	service.quoteAuthService = factory.QuoteAuthorization()
 	service.ruleService = factory.Rule()
 	service.searchResultService = factory.SearchResult()
 	service.searchTagService = factory.SearchTag()
@@ -541,6 +543,13 @@ func (service *Stream) Save(session data.Session, stream *model.Stream, note str
 		return derp.Wrap(err, location, "Inheriting permissions from parent", stream.ParentID)
 	}
 
+	// RULE: A new Stream that inherits no quote policy from an Artifact takes its author's account default,
+	// as Mastodon applies a User's default to each new post.  Changing the default later leaves earlier posts
+	// as they were.
+	if err := service.applyAuthorQuoteDefault(session, stream, wasNew); err != nil {
+		return derp.Wrap(err, location, "Applying the author's quote policy", stream.StreamID)
+	}
+
 	// A Template that shares with children pushes its sharing down, but only when that sharing changed
 	shareWithChildren, err := service.sharingChanged(session, &template, stream, wasNew)
 
@@ -597,6 +606,14 @@ func (service *Stream) Save(session data.Session, stream *model.Stream, note str
 	// signature drops the repeats)
 	service.pollService.ScheduleClose(session, stream)
 
+	// RULE: A Stream that can no longer be quoted (quoting closed, shared with fewer people, unpublished)
+	// revokes the quotes its author approved before (FEP-044f).  One indexed query when it has none.
+	if service.quoteAuthService != nil {
+		if err := service.quoteAuthService.RevokeUnlessQuotable(session, stream); err != nil {
+			return derp.Wrap(err, location, "Revoking quote authorizations", stream.StreamID)
+		}
+	}
+
 	// Stamp the new sharing on every child, after the parent is saved so that each child reads it
 	if shareWithChildren {
 		if err := service.saveChildPermissions(session, stream.StreamID); err != nil {
@@ -650,6 +667,13 @@ func (service *Stream) Delete(session data.Session, stream *model.Stream, note s
 
 		if err := service.sendSyndicationMessages(session, stream, nil, nil, stream.Syndication.Values); err != nil {
 			derp.Report(derp.Wrap(err, location, "Sending syndication messages", stream))
+		}
+	}
+
+	// RULE: A deleted Stream revokes every quote of it, and tells each quoter (FEP-044f)
+	if service.quoteAuthService != nil {
+		if err := service.quoteAuthService.RevokeForStream(session, stream); err != nil {
+			derp.Report(derp.Wrap(err, location, "Revoking quote authorizations", stream.StreamID))
 		}
 	}
 
@@ -1562,6 +1586,29 @@ func (service *Stream) inheritPermissions(session data.Session, stream *model.St
 	return nil
 }
 
+// applyAuthorQuoteDefault stamps the author's account default (model.User.QuotePolicy) as a new Stream's
+// QuotePolicyDefault, when nothing else set one.  It reads the author only for a new Stream.
+func (service *Stream) applyAuthorQuoteDefault(session data.Session, stream *model.Stream, wasNew bool) error {
+
+	if !wasNew || (stream.QuotePolicyDefault != "") || stream.AttributedTo.UserID.IsZero() || (service.userService == nil) {
+		return nil
+	}
+
+	author := model.NewUser()
+
+	if err := service.userService.LoadByID(session, stream.AttributedTo.UserID, &author); err != nil {
+
+		if derp.IsNotFound(err) {
+			return nil
+		}
+
+		return derp.Wrap(err, "service.Stream.applyAuthorQuoteDefault", "Loading author", stream.AttributedTo.UserID)
+	}
+
+	stream.QuotePolicyDefault = author.QuotePolicy
+	return nil
+}
+
 // sharingChanged returns TRUE if this Stream's Template shares with children and its sharing differs from the
 // saved copy.  A new Stream has no children yet, so it never needs to push.
 func (service *Stream) sharingChanged(session data.Session, template *model.Template, stream *model.Stream, wasNew bool) (bool, error) {
@@ -1590,6 +1637,7 @@ func (service *Stream) sharingChanged(session data.Session, template *model.Temp
 // sameSharing returns TRUE if two Streams grant the same Groups, Circles, and Products, and have the same ReplyPolicy
 func sameSharing(a *model.Stream, b *model.Stream) bool {
 	return (a.ReplyPolicy == b.ReplyPolicy) &&
+		(a.EffectiveQuotePolicy() == b.EffectiveQuotePolicy()) &&
 		sameRoleMap(a.Groups, b.Groups) &&
 		sameRoleMap(a.Circles, b.Circles) &&
 		sameRoleMap(a.Products, b.Products)
@@ -1616,12 +1664,14 @@ func sameRoleMap(a mapof.Object[id.Slice], b mapof.Object[id.Slice]) bool {
 // applyInheritedPermissions gives the child its parent's Groups, Circles, and Products, as copies that share
 // no slices with the parent.  All three are needed: set-circle-sharing records "Share with Everyone" in
 // Groups (the anonymous group), and specific circles in Circles.  The child also takes its parent's
-// ReplyPolicy, so a collection decides whether its items accept replies.
+// ReplyPolicy, so a collection decides whether its items accept replies, and its quote policy as the
+// default for each item, which an item's own choice (QuotePolicy) still overrides.
 func applyInheritedPermissions(child *model.Stream, parent *model.Stream) {
 	child.Groups = cloneRoleMap(parent.Groups)
 	child.Circles = cloneRoleMap(parent.Circles)
 	child.Products = cloneRoleMap(parent.Products)
 	child.ReplyPolicy = parent.ReplyPolicy
+	child.QuotePolicyDefault = parent.EffectiveQuotePolicy()
 }
 
 // cloneRoleMap copies a map of roles to IDs, so that a child Stream never shares its parent's slices

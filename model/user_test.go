@@ -75,6 +75,7 @@ func TestUser_NotificationDefaults(t *testing.T) {
 		NotificationChannelReply,
 		NotificationChannelRecommend,
 		NotificationChannelPoll,
+		NotificationChannelQuote,
 	}, user.NotificationChannels)
 }
 

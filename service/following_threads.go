@@ -1,7 +1,6 @@
 package service
 
 import (
-	"strings"
 	"time"
 
 	"github.com/EmissarySocial/emissary/model"
@@ -449,7 +448,7 @@ func (w *primaryPostWalk) documentFiltered(document streams.Document) (bool, err
 // unresolvable quote fails open (a broken quote must not drop an allowed post).
 func (w *primaryPostWalk) quoteFiltered(document streams.Document) (bool, error) {
 
-	for _, url := range quoteURLs(document) {
+	for _, url := range QuoteURLs(document) {
 
 		// Pre-fetch host check: a quote of a blocked DOMAIN drops the item without a fetch.
 		hostFiltered, err := w.hostFiltered(url)
@@ -496,31 +495,4 @@ func (w *primaryPostWalk) hostFiltered(url string) (bool, error) {
 	}
 
 	return disposition.IsFiltered(), nil
-}
-
-// quoteURLs returns the URLs a post quotes, gathered from the non-standard fields that carry
-// quote-posts across vocabularies: the Misskey/Fedibird `quoteUrl`/`quoteUri`/`_misskey_quote` string
-// fields, and FEP-e232 `Link` tags whose `rel` names a quote (the target being the tag's `href`).
-func quoteURLs(document streams.Document) []string {
-
-	result := make([]string, 0)
-
-	for _, property := range []string{"quoteUrl", "quoteUri", "_misskey_quote"} {
-		if url := document.Get(property).String(); url != "" {
-			result = append(result, url)
-		}
-	}
-
-	for tag := range document.Tag().Range() {
-
-		if tag.IsString() || (tag.Type() != vocab.CoreTypeLink) {
-			continue
-		}
-
-		if href := tag.Href(); (href != "") && strings.Contains(tag.Rel().String(), "quote") {
-			result = append(result, href)
-		}
-	}
-
-	return result
 }

@@ -270,7 +270,7 @@ func notificationsToToots(factory *service.Factory, session data.Session, auth m
 // depends on an attached status.
 func notificationNeedsStatus(notificationType string) bool {
 	switch notificationType {
-	case "mention", "favourite", "reblog", "status", "update", "poll":
+	case "mention", "favourite", "reblog", "status", "update", "poll", "quote":
 		return true
 	}
 	return false
@@ -340,6 +340,9 @@ func mastodonNotificationTypesToInternal(mastodonTypes []string) []string {
 
 		case "poll":
 			result = append(result, model.NotificationTypePoll)
+
+		case "quote":
+			result = append(result, model.NotificationTypeQuote)
 		}
 	}
 
@@ -373,6 +376,7 @@ func mastodonVisibleNotificationTypes() []string {
 		model.NotificationTypeAnnounce,
 		model.NotificationTypeFollow,
 		model.NotificationTypePoll,
+		model.NotificationTypeQuote,
 	}
 }
 

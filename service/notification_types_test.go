@@ -32,6 +32,7 @@ func TestNotification_SaveAcceptsEveryType(t *testing.T) {
 		model.NotificationTypeRecommend,
 		model.NotificationTypeFeature,
 		model.NotificationTypePoll,
+		model.NotificationTypeQuote,
 	}
 
 	require.ElementsMatch(t, types, model.AllNotificationTypes())

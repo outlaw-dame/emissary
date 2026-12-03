@@ -57,6 +57,7 @@ type User struct {
 	tagFollowService      *TagFollow
 	recommendationService *Recommendation
 	featureAuthService    *FeatureAuthorization
+	quoteAuthService      *QuoteAuthorization
 	suggestionService     *Suggestion
 	userConnectionService *UserConnection
 	templateService       *Template
@@ -100,6 +101,7 @@ func (service *User) Refresh(factory *Factory) {
 	service.tagFollowService = factory.TagFollow()
 	service.recommendationService = factory.Recommendation()
 	service.featureAuthService = factory.FeatureAuthorization()
+	service.quoteAuthService = factory.QuoteAuthorization()
 	service.suggestionService = factory.Suggestion()
 	service.templateService = factory.Template()
 	service.webhookService = factory.Webhook()
@@ -455,6 +457,11 @@ func (service *User) Delete(session data.Session, user *model.User, note string)
 	// Delete the stamps the User granted to other people's Collections (FEP-7aa9)
 	if err := service.featureAuthService.DeleteByUserID(session, user.UserID); err != nil {
 		return derp.Wrap(err, location, "Deleting User's feature authorizations", user.UserID, note)
+	}
+
+	// Delete the stamps the User granted to quotes of their posts (FEP-044f)
+	if err := service.quoteAuthService.DeleteByUserID(session, user.UserID); err != nil {
+		return derp.Wrap(err, location, "Deleting User's quote authorizations", user.UserID, note)
 	}
 
 	// Delete the follow suggestions the User dismissed

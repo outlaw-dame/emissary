@@ -217,3 +217,90 @@ func (service *Outbox) SendFeatureAuthorizationDelete(session data.Session, acto
 
 	postcommit.Publish(session, service.queue, sender.OutboxSendToAllRecipients, remove)
 }
+
+/******************************************
+ * FEP-044f Quote Posts
+ ******************************************/
+
+// quoteRequestObject describes a QuoteRequest by its id, actor, object, and instrument, as Mastodon embeds it in
+// its Accept and Reject.  The instrument is named by id only, so the answer never embeds the quote post.
+func quoteRequestObject(request QuoteRequest) mapof.Any {
+	return mapof.Any{
+		vocab.PropertyID:         request.ID,
+		vocab.PropertyType:       vocab.ActivityTypeQuoteRequest,
+		vocab.PropertyActor:      request.QuoterActorID,
+		vocab.PropertyObject:     request.ObjectID,
+		vocab.PropertyInstrument: request.InstrumentID,
+	}
+}
+
+// SendQuoteAccept queues the Accept of a QuoteRequest, addressed to the requesting actor alone.  Its result is
+// the URL of the stamp that proves the consent.  Its id is derived from the stamp and the request, so a repeated
+// request is answered with a new Accept (a receiver that deduplicates by id would otherwise drop it) that names
+// the same stamp.
+func (service *Outbox) SendQuoteAccept(session data.Session, actorURL string, request QuoteRequest, authorizationURL string) {
+	postcommit.Publish(session, service.queue, sender.OutboxSendToAllRecipients, QuoteAcceptJSONLD(actorURL, request, authorizationURL))
+}
+
+// QuoteAcceptJSONLD returns the Accept of a QuoteRequest that SendQuoteAccept sends
+func QuoteAcceptJSONLD(actorURL string, request QuoteRequest, authorizationURL string) mapof.Any {
+	return mapof.Any{
+		vocab.AtContext:      model.QuoteAuthorizationContext(),
+		vocab.PropertyID:     authorizationURL + "#accept-" + shortHash(request.ID),
+		vocab.PropertyType:   vocab.ActivityTypeAccept,
+		vocab.PropertyActor:  actorURL,
+		vocab.PropertyObject: quoteRequestObject(request),
+		vocab.PropertyResult: authorizationURL,
+		vocab.PropertyTo:     []string{request.QuoterActorID},
+	}
+}
+
+// SendQuoteReject queues the Reject of a QuoteRequest, addressed to the requesting actor alone
+func (service *Outbox) SendQuoteReject(session data.Session, actorURL string, request QuoteRequest) {
+	postcommit.Publish(session, service.queue, sender.OutboxSendToAllRecipients, QuoteRejectJSONLD(actorURL, request))
+}
+
+// QuoteRejectJSONLD returns the Reject of a QuoteRequest that SendQuoteReject sends
+func QuoteRejectJSONLD(actorURL string, request QuoteRequest) mapof.Any {
+	return mapof.Any{
+		vocab.AtContext:      model.QuoteAuthorizationContext(),
+		vocab.PropertyID:     actorURL + "#quote-reject-" + shortHash(request.ID),
+		vocab.PropertyType:   vocab.ActivityTypeReject,
+		vocab.PropertyActor:  actorURL,
+		vocab.PropertyObject: quoteRequestObject(request),
+		vocab.PropertyTo:     []string{request.QuoterActorID},
+	}
+}
+
+// SendQuoteAuthorizationDelete queues the Delete that revokes a stamp (FEP-044f), with the stamp embedded as its
+// object, as Mastodon sends it.  The stamp names the quote and the quoted post by id only, so nothing either one
+// says is sent.  It is addressed to the quoter, who must forward it to the quote post's audience.
+func (service *Outbox) SendQuoteAuthorizationDelete(session data.Session, actorURL string, authorization mapof.Any, quoterActorID string) {
+	postcommit.Publish(session, service.queue, sender.OutboxSendToAllRecipients, QuoteAuthorizationDeleteJSONLD(actorURL, authorization, quoterActorID))
+}
+
+// QuoteAuthorizationDeleteJSONLD returns the Delete that SendQuoteAuthorizationDelete sends
+func QuoteAuthorizationDeleteJSONLD(actorURL string, authorization mapof.Any, quoterActorID string) mapof.Any {
+
+	// The embedded stamp carries its own @context; the activity's context covers it
+	object := mapof.Any{}
+	for key, value := range authorization {
+		if key != vocab.AtContext {
+			object[key] = value
+		}
+	}
+
+	return mapof.Any{
+		vocab.AtContext:         model.QuoteAuthorizationContext(),
+		vocab.PropertyID:        authorization.GetString(vocab.PropertyID) + "#delete",
+		vocab.PropertyType:      vocab.ActivityTypeDelete,
+		vocab.PropertyActor:     actorURL,
+		vocab.PropertyObject:    object,
+		vocab.PropertyPublished: datetime.Now(),
+		vocab.PropertyTo:        []string{quoterActorID},
+
+		// Public, as Mastodon addresses it, so a receiver that acts only on a public Delete still revokes
+		// the stamp.  The sender delivers to the quoter alone.
+		vocab.PropertyCC: []string{vocab.NamespacePublic},
+	}
+}

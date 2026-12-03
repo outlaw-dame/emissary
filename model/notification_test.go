@@ -63,6 +63,7 @@ func TestNotification_Channels(t *testing.T) {
 		{"recommend has its own channel", NotificationTypeRecommend, "", []string{NotificationChannelRecommend}},
 		{"feature shares the recommend channel", NotificationTypeFeature, "", []string{NotificationChannelRecommend}},
 		{"poll has its own channel", NotificationTypePoll, "", []string{NotificationChannelPoll}},
+		{"quote has its own channel", NotificationTypeQuote, "", []string{NotificationChannelQuote}},
 		{"unknown type maps to nothing", "BOGUS", "", []string{}},
 	}
 
