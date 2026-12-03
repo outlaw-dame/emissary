@@ -50,7 +50,9 @@ type suggestionExtension struct {
 	Interests        []string         `json:"interests,omitempty"`         // The hashtags the User follows whose topic this account features (the same tag or a synonym), in the User's spelling, without "#" (only with include_interests=true)
 	RelatedInterests []string         `json:"related_interests,omitempty"` // The hashtags the User follows whose topic is only related to one this account features (only with include_interests=true)
 	Topics           []string         `json:"topics,omitempty"`            // The topics (model.CanonicalTopic) through which `interests` matched, such as "ai" for a followed #MachineLearning
-	Reason           string           `json:"reason"`                      // A plain-text sentence, such as "Recommended by The Slow Hour" or "Based on your interest in #writing"
+	Languages        []string         `json:"languages,omitempty"`         // The languages this account writes in, when known (only with include_interests=true or languages=)
+	LanguageMatch    string           `json:"language_match,omitempty"`    // "match" or "other": whether it writes in one of the reader's languages, when both are known (only with include_interests=true or languages=)
+	Reason           string           `json:"reason,omitempty"`            // A plain-text sentence, such as "Recommended by The Slow Hour" or "Based on your interest in #writing"; absent when only languages are sent
 }
 
 // suggestionsIncludeInterests reads the "include_interests" parameter, which Qwerty's apps send to receive
@@ -85,6 +87,10 @@ func GetSuggestionsV2(serverFactory *server.Factory) echo.HandlerFunc {
 			return answerSuggestionsRefusal(ctx, err, location)
 		}
 
+		if hasInvalidLanguages(ctx.QueryParams()) {
+			return answerInvalidLanguages(ctx)
+		}
+
 		includeInterests := suggestionsIncludeInterests(ctx.QueryParam("include_interests"))
 		suggestions, err := loadSuggestions(serverFactory, ctx.Request(), auth, ctx.QueryParam("offset"), ctx.QueryParam("limit"), includeInterests)
 
@@ -111,6 +117,10 @@ func GetSuggestionsV1(serverFactory *server.Factory) echo.HandlerFunc {
 
 		if err != nil {
 			return answerSuggestionsRefusal(ctx, err, location)
+		}
+
+		if hasInvalidLanguages(ctx.QueryParams()) {
+			return answerInvalidLanguages(ctx)
 		}
 
 		suggestions, err := loadSuggestions(serverFactory, ctx.Request(), auth, ctx.QueryParam("offset"), ctx.QueryParam("limit"), false)
@@ -353,7 +363,10 @@ func loadSuggestions(serverFactory *server.Factory, request *http.Request, auth 
 		return nil, derp.Wrap(err, location, "Loading User", auth.UserID)
 	}
 
-	list, err := factory.Suggestion().Query(session, &user, offset+limit+suggestionsSlack, time.Now(), includeInterests)
+	// The reader's languages rank the list; a `languages` parameter narrows it to them
+	languages, languagesRequested := languageFilterFor(factory, session, &user, request)
+
+	list, err := factory.Suggestion().Query(session, &user, offset+limit+suggestionsSlack, time.Now(), includeInterests, languages)
 
 	if err != nil {
 		return nil, derp.Wrap(err, location, "Computing suggestions", auth.UserID)
@@ -362,6 +375,12 @@ func loadSuggestions(serverFactory *server.Factory, request *http.Request, auth 
 	// RULE: An account suggested only for the User's interests has no value Mastodon defines, so it reaches only
 	// a client that asked for it.  Query reads no interest without the flag; this keeps that true here too.
 	list.Candidates = suggestionsForClient(list.Candidates, includeInterests)
+
+	// RULE: Languages travel in the extension only to a client that asked for Emissary's extras, so a stock
+	// client's answer keeps its shape (its order is still ranked by the User's languages)
+	if !includeInterests && !languagesRequested {
+		list.Candidates = suggestionsWithoutLanguages(list.Candidates)
+	}
 
 	pending := list.Candidates[min(offset, len(list.Candidates)):]
 
@@ -490,7 +509,7 @@ func buildSuggestions(candidates []model.SuggestionCandidate, accounts map[strin
 			Account: account,
 		}
 
-		if extension := suggestionExtensionFor(candidate, publications); extension != nil {
+		if extension := withLanguages(suggestionExtensionFor(candidate, publications), candidate); extension != nil {
 			entity.Emissary = extension
 		}
 
@@ -522,6 +541,38 @@ func suggestionsForClient(candidates []model.SuggestionCandidate, includeInteres
 	}
 
 	return result
+}
+
+// suggestionsWithoutLanguages returns the candidates without their languages, so none reaches the wire
+func suggestionsWithoutLanguages(candidates []model.SuggestionCandidate) []model.SuggestionCandidate {
+
+	for index := range candidates {
+		candidates[index].Languages = nil
+		candidates[index].LanguageMatch = model.LanguageMatchUnknown
+	}
+
+	return candidates
+}
+
+// withLanguages adds a candidate's known languages, and how they compare with the reader's, to an extension
+// (creating one when there is none): nothing when its languages are not known
+func withLanguages(extension *suggestionExtension, candidate model.SuggestionCandidate) *suggestionExtension {
+
+	if len(candidate.Languages) == 0 {
+		return extension
+	}
+
+	if extension == nil {
+		extension = &suggestionExtension{}
+	}
+
+	extension.Languages = slices.Clone(candidate.Languages)
+
+	if candidate.LanguageMatch != model.LanguageMatchUnknown {
+		extension.LanguageMatch = model.LanguageMatchName(candidate.LanguageMatch)
+	}
+
+	return extension
 }
 
 // suggestionExtensionFor returns the `emissary` extension for a candidate that publications recommend, or that

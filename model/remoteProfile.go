@@ -42,6 +42,7 @@ type RemoteProfile struct {
 	UnavailableCode int                            `bson:"unavailableCode,omitempty"` // The HTTP status that made it unavailable
 	FeaturedTags    []string                       `bson:"featuredTags,omitempty"`    // Its featured hashtags (Mastodon featuredTags), normalized, at most ten
 	PinnedIDs       []string                       `bson:"pinnedIds,omitempty"`       // Its pinned posts (Mastodon featured), at most five
+	Languages       []string                       `bson:"languages,omitempty"`       // The languages it posts in, most used first, at most RemoteProfileLanguagesMax (see RemoteProfileLanguageCounter)
 	Sources         map[string]RemoteProfileSource `bson:"sources,omitempty"`         // Where Qwerty heard of it, and why it would recommend it, keyed by RemoteProfileSourceKey so each source writes only its own entry
 	ActiveUntil     int64                          `bson:"activeUntil"`               // Unix epoch SECONDS until which the account counts as active (see RemoteProfileActiveUntil); 0 when it has not been
 	FetchedDate     int64                          `bson:"fetchedDate"`               // Unix epoch SECONDS when the actor was last read
@@ -294,6 +295,7 @@ func (profile *RemoteProfile) Redact() {
 	profile.Handle = ""
 	profile.FeaturedTags = nil
 	profile.PinnedIDs = nil
+	profile.Languages = nil
 	profile.ActiveUntil = 0
 }
 

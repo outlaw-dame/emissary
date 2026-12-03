@@ -154,7 +154,7 @@ func TestBuildCollectionEntity(t *testing.T) {
 	require.Equal(t, "64b000000000000000000001", wire["account_id"])
 	require.Equal(t, "Poets we read", wire["name"])
 	require.Nil(t, wire["description"], "no description is null, as Mastodon writes it")
-	require.Nil(t, wire["language"])
+	require.Nil(t, wire["language"], "a list whose owner set no language is null")
 	require.Equal(t, true, wire["local"])
 	require.Equal(t, false, wire["sensitive"])
 	require.Equal(t, true, wire["discoverable"])

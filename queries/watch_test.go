@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -300,6 +301,15 @@ func newWatchTestDatabase(t *testing.T) *mongo.Database {
 	if testing.Short() {
 		t.Skip("Skipping MongoDB integration test in -short mode")
 	}
+
+	// RULE: Skip at once when nothing listens, rather than waiting out the driver's server selection on every test
+	probe, err := net.DialTimeout("tcp", "localhost:27017", 250*time.Millisecond)
+
+	if err != nil {
+		t.Skip("Skipping: no MongoDB at " + watchTestConnection)
+	}
+
+	_ = probe.Close()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

@@ -281,6 +281,23 @@ func MastodonStarterPacks(serverFactory *server.Factory) echo.HandlerFunc {
 	return mastodon.GetStarterPacks(serverFactory)
 }
 
+// MastodonEmissaryPreferences returns the handler that reads the User's reading languages and regions
+// (not in Mastodon, whose chosen_languages has no API)
+func MastodonEmissaryPreferences(serverFactory *server.Factory) echo.HandlerFunc {
+	return mastodon.GetEmissaryPreferences(serverFactory)
+}
+
+// MastodonUpdateEmissaryPreferences returns the handler that sets the User's reading languages and regions
+func MastodonUpdateEmissaryPreferences(serverFactory *server.Factory) echo.HandlerFunc {
+	return mastodon.PatchEmissaryPreferences(serverFactory)
+}
+
+// MastodonUpdateCredentialsPreferences returns the middleware that reads Emissary's `emissary[languages]` and
+// `emissary[regions]` extension on Mastodon's update_credentials before toot-echo handles it
+func MastodonUpdateCredentialsPreferences(serverFactory *server.Factory) echo.MiddlewareFunc {
+	return mastodon.UpdateCredentialsPreferences(serverFactory)
+}
+
 // MastodonSuggestionsV1 returns the deprecated v1 follow-suggestions handler, a plain list of Accounts (not in toot)
 func MastodonSuggestionsV1(serverFactory *server.Factory) echo.HandlerFunc {
 	return mastodon.GetSuggestionsV1(serverFactory)
