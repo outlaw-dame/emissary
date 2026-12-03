@@ -95,6 +95,8 @@ type SuggestionCandidate struct {
 	Interests        []string             // The hashtags the User follows whose topic the account features (the same tag or a synonym), in the User's spelling and follow order (Emissary's extension only)
 	RelatedInterests []string             // The hashtags the User follows whose topic is only related to one the account features, and not also in Interests (Emissary's extension only)
 	ActiveUntil      int64                // Unix seconds until which a remote account counts as active (RemoteProfile.ActiveUntil); 0 for a local account
+	Languages        []string             // The languages the account writes in, when known (RemoteProfile.Languages, or a local User's PreferredLanguages) (Emissary's extension only)
+	LanguageMatch    int                  // How Languages compare with the reader's (LanguageMatch* constants); LanguageMatchUnknown when either side names none
 	Order            int                  // When it was first found, so that equal candidates keep a stable order
 }
 
@@ -199,8 +201,9 @@ func (candidate *SuggestionCandidate) AddRecommendedBy(publicationID primitive.O
 }
 
 // CompareSuggestionCandidates orders candidates as they are suggested: staff picks first, then the most
-// recommending publications, then the most of the User's followed hashtags it features (the most recently
-// active first), then the most friends who follow it, then FediDB's popular
+// recommending publications, then the most of the User's followed hashtags it features, then the reader's
+// languages (a known match first, unknown neutral, a known other language last), then the most recently active
+// (between two with interests), then the most friends who follow it, then FediDB's popular
 // accounts by their rank, and finally the order in which they were found.  A candidate list built without
 // interests carries none, so the interest steps never separate two of its candidates.
 func CompareSuggestionCandidates(a SuggestionCandidate, b SuggestionCandidate) int {
@@ -223,6 +226,11 @@ func CompareSuggestionCandidates(a SuggestionCandidate, b SuggestionCandidate) i
 	// A related topic counts only after every same-topic match
 	if len(a.RelatedInterests) != len(b.RelatedInterests) {
 		return len(b.RelatedInterests) - len(a.RelatedInterests)
+	}
+
+	// As relevant by topic: one in a language the reader reads first, and one known to be in another last
+	if a.LanguageMatch != b.LanguageMatch {
+		return b.LanguageMatch - a.LanguageMatch
 	}
 
 	// Two candidates with as many matched interests: the more recently active first

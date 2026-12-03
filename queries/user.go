@@ -17,3 +17,22 @@ func UserSetProfileFingerprint(ctx context.Context, collection data.Collection, 
 		bson.M{"$set": bson.M{"profileFingerprint": newFingerprint}},
 	)
 }
+
+// UserSetLanguagesDefault stores the languages derived from a User's device (model.User.LanguagesDefault), but
+// only while the User has none stored there and has chosen none (model.User.Languages), so the first server to
+// derive them writes them and every other server, racing or later, changes nothing.  It returns TRUE when it
+// wrote.  An empty list writes nothing.
+func UserSetLanguagesDefault(ctx context.Context, collection data.Collection, userID primitive.ObjectID, languages []string) (bool, error) {
+
+	if len(languages) == 0 {
+		return false, nil
+	}
+
+	// $in [null, []] matches a field that is missing, null, or an empty list
+	empty := bson.M{"$in": bson.A{nil, bson.A{}}}
+
+	return updateOne(ctx, collection, "queries.UserSetLanguagesDefault",
+		bson.M{"_id": userID, "deleteDate": 0, "languages": empty, "languagesDefault": empty},
+		bson.M{"$set": bson.M{"languagesDefault": languages}},
+	)
+}

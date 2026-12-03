@@ -283,6 +283,11 @@ func makeStandardRoutes(factory *server.Factory, e *echo.Echo) {
 	// The two OAuth endpoints stay open to browser-based clients, and read no cookie.
 	e.Use(mw.CrossOriginProtection("POST /oauth/token", "POST /oauth/revoke"))
 
+	// Emissary's extension on Mastodon's update_credentials (the User's reading languages and regions), which
+	// toot's request type cannot carry.  It acts only on PATCH /api/v1/accounts/update_credentials, before
+	// toot-echo's handler (handler/mastodon/preferences.go)
+	e.Use(handler.MastodonUpdateCredentialsPreferences(factory))
+
 	// Restore Steranko in the future
 	// e.Use(steranko.Middleware(factory))
 
@@ -856,6 +861,13 @@ func makeApplicationRoutes(factory *server.Factory, e *echo.Echo) {
 	// path is Emissary's own, so a stock client never meets it (handler/mastodon/starter_packs.go)
 	e.GET("/api/v1/emissary/starter_packs", handler.MastodonStarterPacks(factory))
 	e.HEAD("/api/v1/emissary/starter_packs", handler.MastodonStarterPacks(factory))
+
+	// Not in Mastodon: the languages a User reads and the regions they chose, which Mastodon's API cannot set
+	// (its chosen_languages is web-only).  The path is Emissary's own (handler/mastodon/preferences.go)
+	e.GET("/api/v1/emissary/preferences", handler.MastodonEmissaryPreferences(factory))
+	e.HEAD("/api/v1/emissary/preferences", handler.MastodonEmissaryPreferences(factory))
+	e.PATCH("/api/v1/emissary/preferences", handler.MastodonUpdateEmissaryPreferences(factory))
+	e.PUT("/api/v1/emissary/preferences", handler.MastodonUpdateEmissaryPreferences(factory))
 }
 
 // refuseHead answers 405 Method Not Allowed, naming GET as the method this route serves.

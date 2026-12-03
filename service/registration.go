@@ -198,6 +198,9 @@ func (service *Registration) Register(session data.Session, groupService *Group,
 		user.OutboxTemplate = outboxTemplate
 	}
 
+	// RULE: A new User reads, by default, the languages their browser asks for
+	DeriveLanguagesDefault(&user, txn.AcceptLanguage)
+
 	// Try to save the User to the database
 	if err := userService.Save(session, &user, "Created by Online Registration"); err != nil {
 		return model.User{}, derp.Wrap(err, location, "Creating new User")

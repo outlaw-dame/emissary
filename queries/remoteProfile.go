@@ -55,6 +55,7 @@ func UpsertRemoteProfile(ctx context.Context, collection data.Collection, profil
 		"isUnavailable": false,
 		"featuredTags":  nonNil(profile.FeaturedTags),
 		"pinnedIds":     nonNil(profile.PinnedIDs),
+		"languages":     nonNil(profile.Languages),
 		"activeUntil":   profile.ActiveUntil,
 		"fetchedDate":   profile.FetchedDate,
 		"updateDate":    nowMillis,
@@ -139,6 +140,7 @@ func MarkRemoteProfileUnavailable(ctx context.Context, collection data.Collectio
 		"iconUrl":         "",
 		"featuredTags":    []string{},
 		"pinnedIds":       []string{},
+		"languages":       []string{},
 		"fetchedDate":     fetchedDate,
 		"updateDate":      nowMillis,
 	}}

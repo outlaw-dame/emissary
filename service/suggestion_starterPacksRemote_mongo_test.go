@@ -74,7 +74,7 @@ func TestSuggestion_StarterPacksRemote(t *testing.T) {
 	viewer := model.NewUser()
 	require.NoError(t, service.userService.LoadByID(session, viewerID, &viewer))
 
-	list, err := service.StarterPacks(session, &viewer, 10, now, false)
+	list, err := service.StarterPacks(session, &viewer, 10, now, false, model.LanguageFilter{})
 	require.NoError(t, err)
 	require.Empty(t, list.Packs)
 
@@ -85,7 +85,7 @@ func TestSuggestion_StarterPacksRemote(t *testing.T) {
 
 	service = newSuggestionTestService(&domainService)
 
-	list, err = service.StarterPacks(session, &viewer, 10, now, false)
+	list, err = service.StarterPacks(session, &viewer, 10, now, false, model.LanguageFilter{})
 	require.NoError(t, err)
 	require.Len(t, list.Packs, 1, "a pack its source stopped listing is not offered")
 
@@ -121,7 +121,7 @@ func TestSuggestion_StarterPacksRemote(t *testing.T) {
 		"rank": 3, "fetchedDate": now.Unix(),
 	})
 
-	list, err = service.StarterPacks(session, &viewer, 10, now, false)
+	list, err = service.StarterPacks(session, &viewer, 10, now, false, model.LanguageFilter{})
 	require.NoError(t, err)
 	require.Len(t, list.Packs, 2)
 	require.Equal(t, "https://fedidevs.com/s/derived/", list.Packs[1].Remote.SourceURL, "fewer members, so second")
@@ -129,7 +129,7 @@ func TestSuggestion_StarterPacksRemote(t *testing.T) {
 	require.False(t, list.Packs[1].TopicsInferred)
 	require.Equal(t, []string{"gamedev"}, list.Packs[1].Topics)
 
-	list, err = service.StarterPacks(session, &viewer, 10, now, true)
+	list, err = service.StarterPacks(session, &viewer, 10, now, true, model.LanguageFilter{})
 	require.NoError(t, err)
 	require.Len(t, list.Packs, 3)
 	require.Equal(t, "https://fedidevs.com/s/untopiced/", list.Packs[2].Remote.SourceURL, "an untopiced pack comes after every match")

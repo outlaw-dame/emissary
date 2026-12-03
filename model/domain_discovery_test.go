@@ -12,13 +12,17 @@ func TestDomain_DiscoverySources(t *testing.T) {
 	domain := NewDomain()
 	require.Equal(t, DiscoverySourcesDefault(), domain.DiscoverySources())
 
-	// fedidevs.com is opt-in: never read by default, read when named
-	require.NotContains(t, domain.DiscoverySources(), DiscoverySourceFediDevs)
-	require.Contains(t, DiscoverySourceNames(), DiscoverySourceFediDevs)
-	require.Len(t, DiscoverySourcesDefault(), len(DiscoverySourceNames())-1)
+	// fedidevs.com is a repository of packs, read by default like every other source (Damon, 2026-12-03)
+	require.Contains(t, domain.DiscoverySources(), DiscoverySourceFediDevs)
+	require.Equal(t, DiscoverySourceNames(), DiscoverySourcesDefault())
 
+	// An explicit list still governs it, as it governs every source: named, it is read...
 	domain.Data = mapof.String{DomainDataDiscoverySources: "fedidevs,inkwell"}
 	require.Equal(t, []string{DiscoverySourceInkwell, DiscoverySourceFediDevs}, domain.DiscoverySources())
+
+	// ...and left out of a list, it is not
+	domain.Data = mapof.String{DomainDataDiscoverySources: "fedidb,directory"}
+	require.NotContains(t, domain.DiscoverySources(), DiscoverySourceFediDevs)
 
 	domain.Data = mapof.String{DomainDataDiscoverySources: " None "}
 	require.Empty(t, domain.DiscoverySources())
