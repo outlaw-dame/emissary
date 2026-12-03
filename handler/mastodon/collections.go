@@ -26,7 +26,7 @@ type collectionEntity struct {
 	URL          *string                 `json:"url"`          // The owner's profile, where the list is shown
 	Name         string                  `json:"name"`         // The list's name
 	Description  *string                 `json:"description"`  // The list's description, or null (a local Collection's description is its plain text, as Mastodon serves it)
-	Language     *string                 `json:"language"`     // Always null: a Recommends list records no language
+	Language     *string                 `json:"language"`     // The language its owner set (User.RecommendsLanguage), as ISO 639-1, or null
 	AccountID    string                  `json:"account_id"`   // The owner's account ID
 	Local        bool                    `json:"local"`        // Always TRUE: only this server's lists are served
 	Sensitive    bool                    `json:"sensitive"`    // Always FALSE: a Recommends list cannot be marked sensitive
@@ -245,6 +245,10 @@ func buildCollectionEntity(origin string, owner *model.User, items []model.Recom
 	if topic := owner.RecommendsTopicName(); topic != "" {
 		result.Tag = collectionTag(origin, topic)
 	}
+
+	// RULE: Only a language the owner set for the list, never one guessed from the owner or the members, and
+	// only as a two-letter code, which is all Mastodon's Collection `language` holds
+	result.Language = mastodonLanguage(owner.RecommendsLanguageCode())
 
 	var created, updated int64
 

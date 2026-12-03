@@ -55,7 +55,18 @@ type StarterPack struct {
 	MatchedTags    []string              // The User's followed hashtags whose topic is one of the pack's (the same tag or a synonym), in the User's spelling and follow order
 	RelatedTags    []string              // The User's followed hashtags whose topic is only related to one of the pack's, and not also in MatchedTags
 	Members        []SuggestionCandidate // The accounts on the list that may be suggested to this User, in the list's order
+	Languages      []string              // The languages the pack is in, when known (the list's own language, its owner's, a remote pack's page, or its members')
+	LanguagesFrom  string                // Where Languages came from (StarterPackLanguagesFrom* constants), or "" when none is known
+	LanguageMatch  int                   // How Languages compare with the reader's (LanguageMatch* constants)
 }
+
+// Where a starter pack's languages came from
+const (
+	StarterPackLanguagesFromList    = "list"    // The owner set the list's language (User.RecommendsLanguage)
+	StarterPackLanguagesFromOwner   = "owner"   // The languages the list's owner reads
+	StarterPackLanguagesFromSource  = "source"  // The page that publishes a remote pack names them
+	StarterPackLanguagesFromMembers = "members" // Inferred from the members' languages (InferPackLanguages)
+)
 
 // IsRemote returns TRUE for a pack another website publishes
 func (pack StarterPack) IsRemote() bool {
@@ -98,7 +109,8 @@ func (pack StarterPack) Name() string {
 }
 
 // CompareStarterPacks orders starter packs best first: the most of the User's followed hashtags matched in full
-// (the same topic or a synonym), then the most matched only through a related topic, then the most members,
+// (the same topic or a synonym), then the most matched only through a related topic, then the reader's
+// languages (a known match first, unknown neutral, a known other language last), then the most members,
 // then by name (without regard to case), then by ID, so the order never depends on the order the database
 // returned them in
 func CompareStarterPacks(a StarterPack, b StarterPack) int {
@@ -109,6 +121,11 @@ func CompareStarterPacks(a StarterPack, b StarterPack) int {
 
 	if len(a.RelatedTags) != len(b.RelatedTags) {
 		return len(b.RelatedTags) - len(a.RelatedTags)
+	}
+
+	// As relevant by topic: a pack in a language the reader reads first, and one known to be in another last
+	if a.LanguageMatch != b.LanguageMatch {
+		return b.LanguageMatch - a.LanguageMatch
 	}
 
 	if len(a.Members) != len(b.Members) {

@@ -160,8 +160,9 @@ type SuggestionList struct {
 // domain they or the server block), or dismissed is left out, as is every account that refused to be
 // recommended.  With includeInterests, accounts that feature hashtags the User follows are suggested too, and
 // every candidate names the ones it matches (Interests); without it, no interest is read, and the list is
-// exactly what it would be if that source did not exist.
-func (service *Suggestion) Query(session data.Session, user *model.User, maxResults int, now time.Time, includeInterests bool) (SuggestionList, error) {
+// exactly what it would be if that source did not exist.  The reader's languages (languages) rank the
+// candidates, after topic and before activity, friends, and popularity, and remove any only when Strict.
+func (service *Suggestion) Query(session data.Session, user *model.User, maxResults int, now time.Time, includeInterests bool, languages model.LanguageFilter) (SuggestionList, error) {
 
 	const location = "service.Suggestion.Query"
 
@@ -257,6 +258,9 @@ func (service *Suggestion) Query(session data.Session, user *model.User, maxResu
 	if err != nil {
 		return result, derp.Wrap(err, location, "Removing excluded accounts", user.UserID)
 	}
+
+	// The reader's languages rank what is left, and narrow it only when the client asked them to
+	candidates = applyCandidateLanguages(candidates, &result, languages)
 
 	slices.SortStableFunc(candidates, model.CompareSuggestionCandidates)
 
@@ -1161,4 +1165,30 @@ func uniqueStrings(values []string) []string {
 	}
 
 	return result
+}
+
+// applyCandidateLanguages records each candidate's languages and how they compare with the reader's, from what
+// was already loaded (a local User's PreferredLanguages, a remote account's stored RemoteProfile), so it costs
+// no query.  A candidate whose languages are not known is neutral.  Only a strict filter removes anyone: then
+// every candidate not known to match is left out.
+func applyCandidateLanguages(candidates []model.SuggestionCandidate, result *SuggestionList, filter model.LanguageFilter) []model.SuggestionCandidate {
+
+	for index := range candidates {
+
+		candidate := &candidates[index]
+
+		if candidate.IsLocal() {
+			if user, exists := result.Users[candidate.LocalUserID]; exists {
+				candidate.Languages = user.PreferredLanguages()
+			}
+		} else if profile, exists := result.Profiles[candidate.ActorID]; exists {
+			candidate.Languages = slices.Clone(profile.Languages)
+		}
+
+		candidate.LanguageMatch = filter.Match(candidate.Languages)
+	}
+
+	return slices.DeleteFunc(candidates, func(candidate model.SuggestionCandidate) bool {
+		return !filter.Allows(candidate.LanguageMatch)
+	})
 }

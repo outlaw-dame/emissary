@@ -162,8 +162,12 @@ func (service *RemoteProfile) RefreshFromActor(session data.Session, actor strea
 
 	// RULE: Activity is read only from an account that consents, because reading it costs up to three more
 	// requests to the actor's server.  An account whose outbox cannot be read is not active.
+	// The languages it writes in come from its own name and bio, and from the same outbox pages, at no extra cost.
+	languages := model.RemoteProfileLanguageCounter{}
+	languages.AddActor(actor)
+
 	if profile.HasConsent() {
-		profile.ActiveUntil = readActiveUntil(actor, time.Now())
+		profile.ActiveUntil = readOutboxActivity(actor, time.Now(), languages)
 	}
 
 	// RULE: Signals are read and kept only for an account that may be recommended.  Anything else is saved
@@ -171,6 +175,7 @@ func (service *RemoteProfile) RefreshFromActor(session data.Session, actor strea
 	if profile.IsRecommendable() {
 		profile.FeaturedTags = interestTags(tagNames)
 		profile.PinnedIDs = readPinnedIDs(actor)
+		profile.Languages = languages.Languages()
 	} else {
 		profile.Redact()
 	}
@@ -209,6 +214,13 @@ const remoteProfileMaxSkew = 5 * time.Minute
 // the actor's own host, and an activity is read only when it is embedded, so no item costs a request.  An
 // activity dated in the future (past a little clock skew) is ignored, so it cannot keep an account active.
 func readActiveUntil(actor streams.Document, now time.Time) int64 {
+	return readOutboxActivity(actor, now, nil)
+}
+
+// readOutboxActivity is readActiveUntil, and also counts the languages of every embedded item on the pages it
+// reads into `languages` (when not nil).  Languages cost no request of their own: they come from the same
+// pages, which are read only as far as activity needs.
+func readOutboxActivity(actor streams.Document, now time.Time, languages model.RemoteProfileLanguageCounter) int64 {
 
 	oldest := now.Add(-model.RemoteProfileActiveWindow).Unix()
 	newest := now.Add(remoteProfileMaxSkew).Unix()
@@ -240,6 +252,11 @@ func readActiveUntil(actor streams.Document, now time.Time) int64 {
 			// RULE: Only an embedded activity is read; any getter on a bare URL would load it
 			if !item.IsMap() {
 				continue
+			}
+
+			// A post's language is the author's; a boost's is someone else's, so only a Create counts
+			if (languages != nil) && (item.Type() == "Create") {
+				languages.AddActivity(item)
 			}
 
 			published := item.Published().Unix()

@@ -5914,7 +5914,9 @@
 				"data.tags (text, schema.String)",
 				"displayName (text, schema.String)",
 				"emailAddress (text, schema.String)",
+				"languages (multiselect, schema.Array)",
 				"location (text, schema.String)",
+				"regions (multiselect, schema.Array)",
 				"statusMessage (textarea, schema.String)",
 				"username (text, schema.String)"
 			],
@@ -5926,19 +5928,27 @@
 						"data.tags": "unreadable",
 						"displayName": "string",
 						"emailAddress": "string",
+						"languages": "*sliceof.String",
 						"location": "string",
+						"regions": "*sliceof.String",
 						"statusMessage": "string",
 						"username": "string"
 					}
 				},
 				"empty": {
+					"changes": {
+						"languages[0]": "string ",
+						"regions[0]": "string "
+					},
 					"types": {
 						"accountType": "string",
 						"data.hardWraps": "unreadable",
 						"data.tags": "unreadable",
 						"displayName": "string",
 						"emailAddress": "string",
+						"languages": "*sliceof.String",
 						"location": "string",
+						"regions": "*sliceof.String",
 						"statusMessage": "string",
 						"username": "string"
 					}
@@ -5957,7 +5967,9 @@
 						"data.tags": "string",
 						"displayName": "string",
 						"emailAddress": "string",
+						"languages": "*sliceof.String",
 						"location": "string",
+						"regions": "*sliceof.String",
 						"statusMessage": "string",
 						"username": "string"
 					}
@@ -5971,6 +5983,8 @@
 						"displayName": "string Sample displayName",
 						"emailAddress": "string visitor@example.com",
 						"location": "string Sample location",
+						"regions[0]": "string af",
+						"regions[1]": "string af",
 						"statusMessage": "string Sample statusMessage",
 						"username": "string visitor_name"
 					},
@@ -5980,7 +5994,9 @@
 						"data.tags": "string",
 						"displayName": "string",
 						"emailAddress": "string",
+						"languages": "*sliceof.String",
 						"location": "string",
+						"regions": "*sliceof.String",
 						"statusMessage": "string",
 						"username": "string"
 					}
@@ -6641,6 +6657,7 @@
 		},
 		"template:qwerty-outbox/settings-recommends-form/0:edit": {
 			"fields": [
+				"recommendsLanguage (select, schema.String)",
 				"recommendsName (text, schema.String)",
 				"recommendsSummary (textarea, schema.String)",
 				"recommendsTopic (text, schema.String)"
@@ -6648,6 +6665,7 @@
 			"scenarios": {
 				"absent": {
 					"types": {
+						"recommendsLanguage": "string",
 						"recommendsName": "string",
 						"recommendsSummary": "string",
 						"recommendsTopic": "string"
@@ -6655,6 +6673,7 @@
 				},
 				"empty": {
 					"types": {
+						"recommendsLanguage": "string",
 						"recommendsName": "string",
 						"recommendsSummary": "string",
 						"recommendsTopic": "string"
@@ -6666,6 +6685,7 @@
 						"recommendsSummary": "string \"alert(1)\\u202e\\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (462 bytes, sha256 90cca3d93610)"
 					},
 					"types": {
+						"recommendsLanguage": "string",
 						"recommendsName": "string",
 						"recommendsSummary": "string",
 						"recommendsTopic": "string"
@@ -6677,6 +6697,7 @@
 						"recommendsSummary": "string Sample recommendsSummary"
 					},
 					"types": {
+						"recommendsLanguage": "string",
 						"recommendsName": "string",
 						"recommendsSummary": "string",
 						"recommendsTopic": "string"

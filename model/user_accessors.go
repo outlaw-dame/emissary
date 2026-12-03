@@ -26,6 +26,9 @@ func UserSchema() schema.Element {
 			"emailAddress":         schema.String{Format: "email", Required: true},
 			"username":             schema.String{MaxLength: 32, Format: "username", Required: true},
 			"locale":               schema.String{},
+			"languages":            schema.Array{Items: schema.String{Format: SchemaFormatLanguage}, MaxLength: UserLanguagesMax},
+			"languagesDefault":     schema.Array{Items: schema.String{Format: SchemaFormatLanguage}, MaxLength: UserLanguagesDefaultMax},
+			"regions":              schema.Array{Items: schema.String{Enum: Regions()}, MaxLength: RegionsMax},
 			"signupNote":           schema.String{MaxLength: 256},
 			"stateId":              schema.String{},
 			"inboxTemplate":        schema.String{MaxLength: 128},
@@ -51,6 +54,7 @@ func UserSchema() schema.Element {
 			"recommendsName":       schema.String{Format: "no-html", MaxLength: RecommendsNameMaxLength},
 			"recommendsSummary":    schema.String{Format: "text", MaxLength: RecommendsSummaryMaxLength},
 			"recommendsTopic":      schema.String{Format: SchemaFormatHashtag, MaxLength: RecommendsTopicMaxLength},
+			"recommendsLanguage":   schema.String{Format: SchemaFormatLanguage, MaxLength: 8},
 		},
 	}
 }
@@ -154,6 +158,9 @@ func (user *User) GetPointer(name string) (any, bool) {
 	case "recommendsTopic":
 		return &user.RecommendsTopic, true
 
+	case "recommendsLanguage":
+		return &user.RecommendsLanguage, true
+
 	case "followerCount":
 		return &user.FollowerCount, true
 
@@ -183,6 +190,15 @@ func (user *User) GetPointer(name string) (any, bool) {
 
 	case "locale":
 		return &user.Locale, true
+
+	case "languages":
+		return &user.Languages, true
+
+	case "languagesDefault":
+		return &user.LanguagesDefault, true
+
+	case "regions":
+		return &user.Regions, true
 
 	case "signupNote":
 		return &user.SignupNote, true
