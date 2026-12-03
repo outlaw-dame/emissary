@@ -20,6 +20,8 @@ const (
 	starterPackMaxPublications   = 50 // Publications read per query (by profile hashtag, and by list topic)
 	starterPackMaxInterestTags   = suggestionMaxInterestTags
 	starterPackRecommendsMaxRows = starterPackMaxPublications * 2 * RecommendationMaxPerOwner
+	starterPackMaxRemotePacks    = 30  // Remote packs read (fedidevs.com lists about 30 on the page it lets crawlers read)
+	starterPackMaxRemoteMembers  = 100 // Members of each remote pack whose profiles are read
 )
 
 // StarterPackList is the result of StarterPacks: the packs, best first, and the records needed to describe
@@ -38,8 +40,10 @@ type StarterPackList struct {
 // or mutes, nor one whose owner blocks the User.  Each pack holds only the rows anyone may see
 // (Recommendation.QueryVisible for a non-owner), less every account removeExcluded leaves out of follow
 // suggestions, so a pack never shows an account a follow suggestion could not.  A pack left with no member is
-// not offered.  It reads and writes nothing else: no account is fetched or queued.
-func (service *Suggestion) StarterPacks(session data.Session, user *model.User, maxPacks int, now time.Time) (StarterPackList, error) {
+// not offered.  Packs other websites publish (RemotePack, read by discovery) are offered too while the Domain
+// reads their source, with topics inferred from their members (remoteStarterPacks).  It writes nothing, and
+// fetches or queues no account.
+func (service *Suggestion) StarterPacks(session data.Session, user *model.User, maxPacks int, now time.Time, includeUntopiced bool) (StarterPackList, error) {
 
 	const location = "service.Suggestion.StarterPacks"
 
@@ -76,41 +80,33 @@ func (service *Suggestion) StarterPacks(session data.Session, user *model.User, 
 		return result, derp.Wrap(err, location, "Loading publications", user.UserID)
 	}
 
-	if len(packs) == 0 {
+	// Packs other websites publish, whose members' featured hashtags match
+	remotePacks, err := service.remoteStarterPacks(session, interests, &result, now, includeUntopiced)
+
+	if err != nil {
+		return result, derp.Wrap(err, location, "Loading remote packs", user.UserID)
+	}
+
+	if (len(packs) == 0) && (len(remotePacks) == 0) {
 		return result, nil
 	}
 
-	// Every visible row of every one of those lists, in one query, and their consent in one more
-	ownerIDs := make([]primitive.ObjectID, 0, len(packs))
-
-	for _, pack := range packs {
-		ownerIDs = append(ownerIDs, pack.Owner.UserID)
-	}
-
-	rows, err := service.recommendationService.Query(session,
-		exp.In("userId", ownerIDs).AndEqual("removedDate", 0),
-		option.MaxRows(starterPackRecommendsMaxRows),
-	)
+	byOwner, merger, err := service.starterPackRows(session, packs, &result)
 
 	if err != nil {
-		return result, derp.Wrap(err, location, "Querying Recommendations")
+		return result, derp.Wrap(err, location, "Loading Recommends lists", user.UserID)
 	}
 
-	actors, err := service.recommendationService.recommendedActors(session, rows)
+	// A remote pack's members are machine suggestions: each has a stored profile that may be recommended
+	// today (remoteStarterPacks), and none carries a reason a person gave, so removeRefusing holds it to
+	// IsRecommendableAt.  An account a local list also names keeps that list's reason.
+	candidates := merger.list()
 
-	if err != nil {
-		return result, derp.Wrap(err, location, "Checking recommended accounts")
-	}
-
-	byOwner := make(map[primitive.ObjectID][]model.RecommendationItem, len(packs))
-	merger := newSuggestionMerger()
-
-	for _, item := range visibleRecommendations(rows, actors, false) {
-		byOwner[item.UserID] = append(byOwner[item.UserID], item)
-		merger.get(item.ActorID).AddRecommendedBy(item.UserID)
-
-		if _, exists := result.Items[item.ActorID]; !exists {
-			result.Items[item.ActorID] = item
+	for _, pack := range remotePacks {
+		for _, member := range pack.Members {
+			if !slices.ContainsFunc(candidates, func(candidate model.SuggestionCandidate) bool { return candidate.ActorID == member.ActorID }) {
+				candidates = append(candidates, model.SuggestionCandidate{ActorID: member.ActorID, Sources: make([]string, 0), Order: len(candidates)})
+			}
 		}
 	}
 
@@ -126,7 +122,7 @@ func (service *Suggestion) StarterPacks(session data.Session, user *model.User, 
 		Profiles: result.Profiles,
 	}
 
-	candidates, err := service.removeExcluded(session, user, merger.list(), followed, &suggestionList, now)
+	candidates, err = service.removeExcluded(session, user, candidates, followed, &suggestionList, now)
 
 	if err != nil {
 		return result, derp.Wrap(err, location, "Removing excluded accounts", user.UserID)
@@ -138,7 +134,7 @@ func (service *Suggestion) StarterPacks(session data.Session, user *model.User, 
 		allowed[candidate.ActorID] = candidate
 	}
 
-	// Each pack's members, in its owner's order
+	// Each local list's members, in its owner's order
 	for index := range packs {
 
 		items := byOwner[packs[index].Owner.UserID]
@@ -156,12 +152,182 @@ func (service *Suggestion) StarterPacks(session data.Session, user *model.User, 
 		packs[index].Members = members
 	}
 
+	// Each remote pack's members, in its page's order
+	for index := range remotePacks {
+
+		members := make([]model.SuggestionCandidate, 0, len(remotePacks[index].Members))
+
+		for _, member := range remotePacks[index].Members {
+			if candidate, ok := allowed[member.ActorID]; ok {
+				candidate.RecommendedBy = nil
+				members = append(members, candidate)
+			}
+		}
+
+		remotePacks[index].Members = members
+	}
+
+	packs = append(packs, remotePacks...)
+
 	packs = slices.DeleteFunc(packs, func(pack model.StarterPack) bool {
 		return len(pack.Members) == 0
 	})
 
 	result.Packs = rankStarterPacks(packs, maxPacks)
 	return result, nil
+}
+
+// starterPackRows reads every visible row of the local lists, in one query, and their consent in one more,
+// grouped by owner, with each row's account in the merger as recommended by its owner
+func (service *Suggestion) starterPackRows(session data.Session, packs []model.StarterPack, result *StarterPackList) (map[primitive.ObjectID][]model.RecommendationItem, *suggestionMerger, error) {
+
+	const location = "service.Suggestion.starterPackRows"
+
+	byOwner := make(map[primitive.ObjectID][]model.RecommendationItem, len(packs))
+	merger := newSuggestionMerger()
+
+	if len(packs) == 0 {
+		return byOwner, merger, nil
+	}
+
+	ownerIDs := make([]primitive.ObjectID, 0, len(packs))
+
+	for _, pack := range packs {
+		ownerIDs = append(ownerIDs, pack.Owner.UserID)
+	}
+
+	rows, err := service.recommendationService.Query(session,
+		exp.In("userId", ownerIDs).AndEqual("removedDate", 0),
+		option.MaxRows(starterPackRecommendsMaxRows),
+	)
+
+	if err != nil {
+		return nil, nil, derp.Wrap(err, location, "Querying Recommendations")
+	}
+
+	actors, err := service.recommendationService.recommendedActors(session, rows)
+
+	if err != nil {
+		return nil, nil, derp.Wrap(err, location, "Checking recommended accounts")
+	}
+
+	for _, item := range visibleRecommendations(rows, actors, false) {
+		byOwner[item.UserID] = append(byOwner[item.UserID], item)
+		merger.get(item.ActorID).AddRecommendedBy(item.UserID)
+
+		if _, exists := result.Items[item.ActorID]; !exists {
+			result.Items[item.ActorID] = item
+		}
+	}
+
+	return byOwner, merger, nil
+}
+
+// remoteStarterPacks returns a pack for each RemotePack that the Domain still reads (its source is in
+// Domain.DiscoverySources) and that its source listed within model.RemotePackMaxAge, at most
+// starterPackMaxRemotePacks, whose topics match the User's followed hashtags.  A remote pack's topics are those
+// its name and description name (model.DeriveTopics, stored by discovery), or, when they name none, those
+// inferred from its members' featured hashtags (model.InferStarterPackTopics).  A pack with no topic either way
+// is offered only with includeUntopiced, ranked after every match.  Its members
+// are the accounts whose stored profile, found by handle, may be recommended today; every other member, one
+// never read included, is left out, and nothing is queued (discovery already queued each member).  Each
+// member's profile goes into result.Profiles.
+func (service *Suggestion) remoteStarterPacks(session data.Session, interests suggestionInterests, result *StarterPackList, now time.Time, includeUntopiced bool) ([]model.StarterPack, error) {
+
+	const location = "service.Suggestion.remoteStarterPacks"
+
+	packs := make([]model.StarterPack, 0)
+
+	if (service.domainService == nil) || !slices.Contains(service.domainService.Cached().DiscoverySources(), model.DiscoverySourceFediDevs) {
+		return packs, nil
+	}
+
+	remotePacks, err := service.remoteProfileService.QueryRemotePacks(session, model.DiscoverySourceFediDevs, now, starterPackMaxRemotePacks)
+
+	if err != nil {
+		return nil, derp.Wrap(err, location, "Querying RemotePacks")
+	}
+
+	if len(remotePacks) == 0 {
+		return packs, nil
+	}
+
+	handles := make([]string, 0)
+
+	for index := range remotePacks {
+		members := remotePacks[index].Members
+		remotePacks[index].Members = members[:min(len(members), starterPackMaxRemoteMembers)]
+		handles = append(handles, remotePacks[index].Members...)
+	}
+
+	profiles, err := service.remoteProfileService.QueryByHandles(session, uniqueStrings(handles))
+
+	if err != nil {
+		return nil, derp.Wrap(err, location, "Querying members' profiles")
+	}
+
+	byHandle := make(map[string]model.RemoteProfile, len(profiles))
+
+	for _, profile := range profiles {
+		if (profile.ActorID != "") && profile.IsRecommendableAt(now) {
+			byHandle[profile.Handle] = profile
+		}
+	}
+
+	for index := range remotePacks {
+
+		remotePack := &remotePacks[index]
+		members := make([]model.SuggestionCandidate, 0, len(remotePack.Members))
+		memberTags := make([][]string, 0, len(remotePack.Members))
+
+		for _, member := range remotePack.Members {
+
+			profile, ok := byHandle[member]
+
+			if !ok {
+				continue
+			}
+
+			members = append(members, model.SuggestionCandidate{ActorID: profile.ActorID})
+			memberTags = append(memberTags, profile.FeaturedTags)
+			result.Profiles[profile.ActorID] = profile
+		}
+
+		if len(members) == 0 {
+			continue
+		}
+
+		// The topics its name and description name come first; only a pack they name none for falls back
+		// to its members' featured hashtags
+		starterPack := model.StarterPack{Remote: remotePack, Members: members}
+
+		if len(remotePack.Topics) > 0 {
+			starterPack.Topics = slices.Clone(remotePack.Topics)
+			starterPack.TopicsDerived = remotePack.TopicsDerived
+		} else if inferred := model.InferStarterPackTopics(memberTags); len(inferred) > 0 {
+			starterPack.Topics = inferred
+			starterPack.TopicsInferred = true
+		}
+
+		starterPack.MatchedTags = interests.match(starterPack.Topics)
+
+		switch {
+
+		// A pack whose topics match is offered
+		case len(starterPack.MatchedTags) > 0:
+
+		// A pack with no topic at all is offered only on request, after every match
+		case includeUntopiced && (len(starterPack.Topics) == 0):
+			starterPack.MatchedTags = make([]string, 0)
+
+		default:
+			continue
+		}
+
+		packs = append(packs, starterPack)
+	}
+
+	return packs, nil
 }
 
 // starterPackOwners returns a pack (with no members yet) for each publication whose list's topics match one of

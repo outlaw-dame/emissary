@@ -10,7 +10,15 @@ import (
 func TestDomain_DiscoverySources(t *testing.T) {
 
 	domain := NewDomain()
-	require.Equal(t, DiscoverySourceNames(), domain.DiscoverySources())
+	require.Equal(t, DiscoverySourcesDefault(), domain.DiscoverySources())
+
+	// fedidevs.com is opt-in: never read by default, read when named
+	require.NotContains(t, domain.DiscoverySources(), DiscoverySourceFediDevs)
+	require.Contains(t, DiscoverySourceNames(), DiscoverySourceFediDevs)
+	require.Len(t, DiscoverySourcesDefault(), len(DiscoverySourceNames())-1)
+
+	domain.Data = mapof.String{DomainDataDiscoverySources: "fedidevs,inkwell"}
+	require.Equal(t, []string{DiscoverySourceInkwell, DiscoverySourceFediDevs}, domain.DiscoverySources())
 
 	domain.Data = mapof.String{DomainDataDiscoverySources: " None "}
 	require.Empty(t, domain.DiscoverySources())

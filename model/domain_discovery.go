@@ -6,8 +6,8 @@ import (
 )
 
 // DomainDataDiscoverySources is the Domain.Data key listing the sources (comma-separated names) that suggest
-// accounts to recommend.  Empty means every source in DiscoverySourceNames; DomainDiscoveryNone
-// turns discovery off.
+// accounts to recommend.  Empty means every source in DiscoverySourcesDefault (all but the opt-in ones);
+// DomainDiscoveryNone turns discovery off.
 const DomainDataDiscoverySources = "discoverySources"
 
 // DomainDiscoveryNone switches discovery off
@@ -34,6 +34,7 @@ const (
 	DiscoverySourceCastopod    = "castopod"    // The Castopod podcast index
 	DiscoverySourceMicroblog   = "microblog"   // Micro.blog's Discover feed
 	DiscoverySourceInkwell     = "inkwell"     // inkwell.social's sitemap of writers
+	DiscoverySourceFediDevs    = "fedidevs"    // fedidevs.com's starter packs (opt-in: read only when listed by name)
 )
 
 // DiscoverySourceNames returns every discovery source, in the order they are scheduled
@@ -47,7 +48,27 @@ func DiscoverySourceNames() []string {
 		DiscoverySourceCastopod,
 		DiscoverySourceMicroblog,
 		DiscoverySourceInkwell,
+		DiscoverySourceFediDevs,
 	}
+}
+
+// discoverySourcesOptIn are the sources a Domain reads only when it names them in DomainDataDiscoverySources,
+// never by default.  fedidevs.com states no licence for its data, so it stays off until its maintainer agrees.
+var discoverySourcesOptIn = []string{DiscoverySourceFediDevs}
+
+// DiscoverySourcesDefault returns the sources a Domain reads when it names none: every source but the
+// opt-in ones
+func DiscoverySourcesDefault() []string {
+
+	result := make([]string, 0, len(DiscoverySourceNames()))
+
+	for _, name := range DiscoverySourceNames() {
+		if !slices.Contains(discoverySourcesOptIn, name) {
+			result = append(result, name)
+		}
+	}
+
+	return result
 }
 
 // DiscoverySources returns the discovery sources this Domain reads, in DiscoverySourceNames' order.  A name
@@ -59,7 +80,7 @@ func (domain Domain) DiscoverySources() []string {
 	switch value {
 
 	case "":
-		return DiscoverySourceNames()
+		return DiscoverySourcesDefault()
 
 	case DomainDiscoveryNone:
 		return []string{}

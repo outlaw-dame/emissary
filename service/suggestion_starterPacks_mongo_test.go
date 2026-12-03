@@ -114,7 +114,7 @@ func TestSuggestion_StarterPacks(t *testing.T) {
 	viewer := model.NewUser()
 	require.NoError(t, service.userService.LoadByID(session, viewerID, &viewer))
 
-	list, err := service.StarterPacks(session, &viewer, 10, now)
+	list, err := service.StarterPacks(session, &viewer, 10, now, false)
 	require.NoError(t, err)
 
 	owners := make([]primitive.ObjectID, 0, len(list.Packs))
@@ -146,12 +146,12 @@ func TestSuggestion_StarterPacks(t *testing.T) {
 	require.Empty(t, session.tasks.Drain(), "a starter pack never queues a read")
 
 	// A User who follows no hashtag is offered nothing, and a limit is kept
-	list, err = service.StarterPacks(session, &viewer, 1, now)
+	list, err = service.StarterPacks(session, &viewer, 1, now, false)
 	require.NoError(t, err)
 	require.Len(t, list.Packs, 1)
 
 	other := model.NewUser()
-	list, err = service.StarterPacks(session, &other, 10, now)
+	list, err = service.StarterPacks(session, &other, 10, now, false)
 	require.NoError(t, err)
 	require.Empty(t, list.Packs)
 }

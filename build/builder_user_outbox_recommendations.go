@@ -62,6 +62,12 @@ func (w Outbox) RecommendsSummary() string {
 	return w._user.RecommendsSummary
 }
 
+// RecommendsTopic returns the hashtag that describes this User's Recommends list, without "#", or "" when the
+// owner chose none (FEP-7aa9's `topic`, Mastodon's Collection `tag`)
+func (w Outbox) RecommendsTopic() string {
+	return w._user.RecommendsTopicName()
+}
+
 // AllowRecommend returns TRUE unless this User turned off "Let publications recommend me"
 func (w Outbox) AllowRecommend() bool {
 	return !w._user.NoRecommend

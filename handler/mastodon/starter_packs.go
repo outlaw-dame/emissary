@@ -26,22 +26,36 @@ const (
 // own entity at Emissary's own path, and nothing in it pretends to be a Mastodon value.  The list itself, as
 // Mastodon describes it, is at GET /api/v1/collections/{collection_id}.
 type starterPackEntity struct {
-	ID          string           `json:"id"`            // The pack's ID, which is also its Collection ID
-	URI         string           `json:"uri"`           // The FEP-7aa9 FeaturedCollection's id
-	URL         string           `json:"url"`           // The owner's profile, where the list is shown
-	Name        string           `json:"name"`          // The list's name
-	Description string           `json:"description"`   // The list's description (plain text), or ""
-	Account     object.Account   `json:"account"`       // The publication that keeps the list
-	Topics      []string         `json:"topics"`        // The list's topics, without "#": its own topic, or else the publication's featured hashtags
-	MatchedTags []string         `json:"matched_tags"`  // The hashtags the User follows that the topics match, in the User's spelling, without "#"
-	Reason      string           `json:"reason"`        // A plain-text sentence, such as "Based on your interest in #Writing"
-	MemberCount int              `json:"members_count"` // How many accounts follow (the length of `accounts`)
-	Accounts    []object.Account `json:"accounts"`      // The accounts on the list that may be suggested to the User, in the owner's order
+	ID             string             `json:"id"`                        // The pack's ID: a local list's Collection ID, or a remote pack's own ID
+	URI            string             `json:"uri"`                       // A local list's FEP-7aa9 FeaturedCollection id, or a remote pack's page
+	URL            string             `json:"url"`                       // Where the pack is shown: the owner's profile, or the remote pack's page
+	Name           string             `json:"name"`                      // The pack's name
+	Description    string             `json:"description"`               // The pack's description (plain text), or ""
+	Account        *object.Account    `json:"account,omitempty"`         // The publication that keeps a local list; absent for a remote pack, whose curator is not known here
+	Source         string             `json:"source"`                    // "local" for a Recommends list on this server, or the website a remote pack comes from
+	Attribution    *starterPackCredit `json:"attribution,omitempty"`     // Whom a client must credit when it shows a remote pack
+	Topics         []string           `json:"topics"`                    // The pack's topics, without "#"
+	TopicsDerived  bool               `json:"topics_derived,omitempty"`  // TRUE when the topics were derived from a remote pack's name and description, because its source sets none
+	TopicsInferred bool               `json:"topics_inferred,omitempty"` // TRUE when the topics were inferred from the members' featured hashtags, because nothing else names any
+	MatchedTags    []string           `json:"matched_tags"`              // The hashtags the User follows that the topics match, in the User's spelling, without "#"
+	Reason         string             `json:"reason"`                    // A plain-text sentence, such as "Based on your interest in #Writing"
+	MemberCount    int                `json:"members_count"`             // How many accounts follow (the length of `accounts`)
+	Accounts       []object.Account   `json:"accounts"`                  // The accounts on the pack that may be suggested to the User, in the pack's order
+}
+
+// starterPackSourceLocal names a pack kept on this server
+const starterPackSourceLocal = "local"
+
+// starterPackCredit names the website a remote pack comes from, and its page, which a client must link
+type starterPackCredit struct {
+	Name string `json:"name"` // The website, such as "fedidevs.com"
+	URL  string `json:"url"`  // The pack's page there
 }
 
 // GetStarterPacks serves GET /api/v1/emissary/starter_packs: the Recommends lists whose topics match hashtags
 // the User follows, best first (most matched hashtags, then most members), each with the accounts on it that
-// may be suggested to this User.  It authorizes exactly as follow suggestions do (a Bearer token through the
+// may be suggested to this User.  `include_untopiced=true` (`1`, `on`) adds remote packs that name no topic at
+// all, after every match.  It authorizes exactly as follow suggestions do (a Bearer token through the
 // same Authorizer, a User, and `read`, `read:accounts`, or `read:collections`).  `limit` defaults to 10 and caps
 // at 20.  There is no "follow all": a client follows each account through POST /api/v1/accounts/:id/follow,
 // as Mastodon offers no bulk follow.
@@ -73,7 +87,8 @@ func GetStarterPacks(serverFactory *server.Factory) echo.HandlerFunc {
 			return derp.Wrap(err, location, "Loading User", auth.UserID)
 		}
 
-		list, err := factory.Suggestion().StarterPacks(session, &user, starterPacksLimit(ctx.QueryParam("limit")), time.Now())
+		includeUntopiced := suggestionsIncludeInterests(ctx.QueryParam("include_untopiced"))
+		list, err := factory.Suggestion().StarterPacks(session, &user, starterPacksLimit(ctx.QueryParam("limit")), time.Now(), includeUntopiced)
 
 		if err != nil {
 			return derp.Wrap(err, location, "Computing starter packs", auth.UserID)
@@ -106,21 +121,41 @@ func buildStarterPacks(host string, list service.StarterPackList) []starterPackE
 			continue
 		}
 
-		owner := pack.Owner
+		entity := starterPackEntity{
+			ID:             pack.ID(),
+			Name:           pack.Name(),
+			Source:         starterPackSourceLocal,
+			Topics:         slices.Clone(pack.Topics),
+			TopicsDerived:  pack.TopicsDerived,
+			TopicsInferred: pack.TopicsInferred,
+			MatchedTags:    slices.Clone(pack.MatchedTags),
+			Reason:         model.StarterPackReason(pack.MatchedTags),
+			MemberCount:    len(accounts),
+			Accounts:       accounts,
+		}
 
-		result = append(result, starterPackEntity{
-			ID:          owner.UserID.Hex(),
-			URI:         owner.ActivityPubRecommendsCollectionURL(),
-			URL:         owner.ProfileURL,
-			Name:        pack.Name(),
-			Description: strings.TrimSpace(owner.RecommendsSummary),
-			Account:     owner.Toot(host),
-			Topics:      slices.Clone(pack.Topics),
-			MatchedTags: slices.Clone(pack.MatchedTags),
-			Reason:      model.StarterPackReason(pack.MatchedTags),
-			MemberCount: len(accounts),
-			Accounts:    accounts,
-		})
+		if pack.IsRemote() {
+			credit := model.RemotePackCredit(pack.Remote.Source)
+			entity.URI = pack.Remote.SourceURL
+			entity.URL = pack.Remote.SourceURL
+			entity.Description = pack.Remote.Description
+			entity.Source = credit
+			entity.Attribution = &starterPackCredit{Name: credit, URL: pack.Remote.SourceURL}
+
+			// A pack with no topic is sent only on request, and says where it is from instead of why
+			if entity.Reason == "" {
+				entity.Reason = "A starter pack from " + credit
+			}
+		} else {
+			owner := pack.Owner
+			account := owner.Toot(host)
+			entity.URI = owner.ActivityPubRecommendsCollectionURL()
+			entity.URL = owner.ProfileURL
+			entity.Description = strings.TrimSpace(owner.RecommendsSummary)
+			entity.Account = &account
+		}
+
+		result = append(result, entity)
 	}
 
 	return result
@@ -141,12 +176,19 @@ func starterPackAccount(host string, list service.StarterPackList, member model.
 		return user.Toot(host), true
 	}
 
-	if profile, known := list.Profiles[member.ActorID]; known && profile.IsBot {
+	profile, known := list.Profiles[member.ActorID]
+
+	if known && profile.IsBot {
 		return object.Account{}, false
 	}
 
-	item := list.Items[member.ActorID]
-	return model.RemoteActorAccount(member.ActorID, item.ActorName, item.ActorIconURL, time.Time{}, host), true
+	name, iconURL := profile.Name, profile.IconURL
+
+	if item, exists := list.Items[member.ActorID]; exists {
+		name, iconURL = item.ActorName, item.ActorIconURL
+	}
+
+	return model.RemoteActorAccount(member.ActorID, name, iconURL, time.Time{}, host), true
 }
 
 // starterPacksLimit reads the "limit" parameter: 10 when absent or invalid, at most 20

@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/benpate/rosetta/schema"
@@ -90,4 +91,21 @@ func TestUserSchema_RecommendsTopic(t *testing.T) {
 	value, err := s.Get(&user, "recommendsTopic")
 	require.NoError(t, err)
 	require.Equal(t, "Poetry", value)
+
+	// One hashtag, stored without "#", as the owner spelled it
+	require.NoError(t, s.Set(&user, "recommendsTopic", " #Écriture "))
+	require.Equal(t, "Écriture", user.RecommendsTopic)
+
+	// Clearing it is allowed
+	require.NoError(t, s.Set(&user, "recommendsTopic", ""))
+	require.Equal(t, "", user.RecommendsTopic)
+
+	// Anything that is not one hashtag is refused, and the stored value is kept
+	user.RecommendsTopic = "Poetry"
+
+	for _, invalid := range []string{"two words", "#a#b", "!!!", strings.Repeat("a", RecommendsTopicMaxLength+1)} {
+		require.Error(t, s.Set(&user, "recommendsTopic", invalid), invalid)
+	}
+
+	require.Equal(t, "Poetry", user.RecommendsTopic)
 }
