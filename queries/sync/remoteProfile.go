@@ -44,6 +44,12 @@ func RemoteProfile(ctx context.Context, database *mongo.Database) error {
 			}),
 		},
 
+		// Profiles by WebFinger handle: the members of a RemotePack, which a pack's page names by handle
+		"idx_RemoteProfile_Handle": mongo.IndexModel{
+			Keys:    bson.D{{Key: "handle", Value: 1}},
+			Options: options.Index().SetPartialFilterExpression(bson.M{"deleteDate": 0}),
+		},
+
 		// Profiles due for a refresh, oldest first
 		"idx_RemoteProfile_Fetched": mongo.IndexModel{
 			Keys:    bson.D{{Key: "fetchedDate", Value: 1}},

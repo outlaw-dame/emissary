@@ -86,15 +86,16 @@ const SuggestionRecommendedByMax = 5
 // SuggestionCandidate is one account that may be suggested to a User, with every reason found for it.  The
 // suggestion service builds one per account, merging every source that names it.
 type SuggestionCandidate struct {
-	ActorID       string               // The account's ActivityPub actor id (a local User's ActivityPubURL, or a remote actor's id)
-	LocalUserID   primitive.ObjectID   // The local User, when the account is on this server; zero otherwise
-	Sources       []string             // Mastodon's reasons that apply (SuggestionSource* constants only)
-	RecommendedBy []primitive.ObjectID // The publications the User follows or subscribes to whose Recommends lists include it, in order
-	FriendCount   int                  // How many local accounts the User follows publicly follow it
-	PopularRank   int                  // Its rank among FediDB's popular accounts (1 is first); 0 when not ranked
-	Interests     []string             // The hashtags the User follows that the account features, in the User's spelling and follow order (Emissary's extension only)
-	ActiveUntil   int64                // Unix seconds until which a remote account counts as active (RemoteProfile.ActiveUntil); 0 for a local account
-	Order         int                  // When it was first found, so that equal candidates keep a stable order
+	ActorID          string               // The account's ActivityPub actor id (a local User's ActivityPubURL, or a remote actor's id)
+	LocalUserID      primitive.ObjectID   // The local User, when the account is on this server; zero otherwise
+	Sources          []string             // Mastodon's reasons that apply (SuggestionSource* constants only)
+	RecommendedBy    []primitive.ObjectID // The publications the User follows or subscribes to whose Recommends lists include it, in order
+	FriendCount      int                  // How many local accounts the User follows publicly follow it
+	PopularRank      int                  // Its rank among FediDB's popular accounts (1 is first); 0 when not ranked
+	Interests        []string             // The hashtags the User follows whose topic the account features (the same tag or a synonym), in the User's spelling and follow order (Emissary's extension only)
+	RelatedInterests []string             // The hashtags the User follows whose topic is only related to one the account features, and not also in Interests (Emissary's extension only)
+	ActiveUntil      int64                // Unix seconds until which a remote account counts as active (RemoteProfile.ActiveUntil); 0 for a local account
+	Order            int                  // When it was first found, so that equal candidates keep a stable order
 }
 
 // IsLocal returns TRUE when the candidate is a User on this server
@@ -152,9 +153,28 @@ func (candidate *SuggestionCandidate) AddInterest(name string) {
 	candidate.Interests = append(candidate.Interests, name)
 }
 
-// HasInterests returns TRUE when the account features at least one hashtag the User follows
+// AddRelatedInterest records a hashtag the User follows whose topic is only related to one the account
+// features, once (compared without regard to case), unless it is already a full interest
+func (candidate *SuggestionCandidate) AddRelatedInterest(name string) {
+
+	name = strings.TrimSpace(name)
+
+	if name == "" {
+		return
+	}
+
+	for _, existing := range append(slices.Clone(candidate.Interests), candidate.RelatedInterests...) {
+		if strings.EqualFold(existing, name) {
+			return
+		}
+	}
+
+	candidate.RelatedInterests = append(candidate.RelatedInterests, name)
+}
+
+// HasInterests returns TRUE when the account features a topic the User follows, or one related to it
 func (candidate SuggestionCandidate) HasInterests() bool {
-	return len(candidate.Interests) > 0
+	return (len(candidate.Interests) > 0) || (len(candidate.RelatedInterests) > 0)
 }
 
 // IsInterestOnly returns TRUE when the account's only reason is the User's interests: no Mastodon source, and no
@@ -198,6 +218,11 @@ func CompareSuggestionCandidates(a SuggestionCandidate, b SuggestionCandidate) i
 
 	if len(a.Interests) != len(b.Interests) {
 		return len(b.Interests) - len(a.Interests)
+	}
+
+	// A related topic counts only after every same-topic match
+	if len(a.RelatedInterests) != len(b.RelatedInterests) {
+		return len(b.RelatedInterests) - len(a.RelatedInterests)
 	}
 
 	// Two candidates with as many matched interests: the more recently active first
@@ -263,6 +288,19 @@ func SuggestionReason(names []string, total int) string {
 	}
 
 	return "Recommended by " + strings.Join(names, ", ") + ", and " + strconv.Itoa(others) + " others"
+}
+
+// SuggestionRelatedInterestReason returns the plain-text sentence for an account whose topics are only related
+// to the hashtags the User follows, naming the first
+func SuggestionRelatedInterestReason(names []string) string {
+
+	for _, name := range names {
+		if name = strings.TrimLeft(strings.TrimSpace(name), "#"); name != "" {
+			return "Related to your interest in #" + name
+		}
+	}
+
+	return ""
 }
 
 // SuggestionInterestReason returns the plain-text sentence that names the hashtags the User follows that an

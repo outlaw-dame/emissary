@@ -89,3 +89,42 @@ func TestRoutes_SuggestionsAnswerHere(t *testing.T) {
 		require.JSONEq(t, `{"error":"The access token is invalid"}`, recorder.Body.String(), path)
 	}
 }
+
+// TestRoutes_CollectionsAndStarterPacksAnswerHere confirms that Emissary's own handlers answer Mastodon's
+// Collections reads and Emissary's starter packs, never toot-echo's (whose Collection cannot write null)
+func TestRoutes_CollectionsAndStarterPacksAnswerHere(t *testing.T) {
+
+	// The toot API leaves both Collections reads unset, so toot-echo registers nothing at those paths
+	require.Nil(t, handler.Mastodon(nil).GetCollection)
+	require.Nil(t, handler.Mastodon(nil).GetAccount_Collections)
+
+	e := makeTestRoutes()
+
+	names := make(map[string]string)
+
+	for _, registered := range e.Routes() {
+		names[registered.Method+" "+registered.Path] = registered.Name
+	}
+
+	require.Contains(t, names["GET /api/v1/collections/:id"], "handler/mastodon.GetCollectionHandler.")
+	require.Contains(t, names["HEAD /api/v1/collections/:id"], "handler/mastodon.GetCollectionHandler.")
+	require.Contains(t, names["GET /api/v1/accounts/:id/collections"], "handler/mastodon.GetAccountCollectionsHandler.")
+	require.Contains(t, names["GET /api/v1/emissary/starter_packs"], "handler/mastodon.GetStarterPacks.")
+	require.Contains(t, names["HEAD /api/v1/emissary/starter_packs"], "handler/mastodon.GetStarterPacks.")
+
+	// Starter packs are a User's own, so a request with no Bearer token is refused before the (nil) Factory is
+	// touched
+	e.HTTPErrorHandler = errorHandler
+
+	recorder := httptest.NewRecorder()
+	e.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "https://social.example/api/v1/emissary/starter_packs", nil))
+	require.Equal(t, http.StatusUnauthorized, recorder.Code)
+	require.JSONEq(t, `{"error":"The access token is invalid"}`, recorder.Body.String())
+
+	// A Collections read with a malformed token is refused too
+	request := httptest.NewRequest(http.MethodGet, "https://social.example/api/v1/collections/abc", nil)
+	request.Header.Set("Authorization", "Basic abc")
+	recorder = httptest.NewRecorder()
+	e.ServeHTTP(recorder, request)
+	require.Equal(t, http.StatusUnauthorized, recorder.Code)
+}

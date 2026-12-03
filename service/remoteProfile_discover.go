@@ -128,6 +128,12 @@ func (service *RemoteProfile) Discover(session data.Session, sourceName string) 
 	defer cancel()
 
 	fetcher := newDiscoveryHTTP(ctx, service.userAgent, service.activityService.AllowPrivateIPs())
+
+	// A source that publishes starter packs stores its packs, and queues their members
+	if sourceName == model.DiscoverySourceFediDevs {
+		return service.discoverPacks(session, discoverFediDevs(fetcher, time.Now()), time.Now()), nil
+	}
+
 	count := 0
 
 	for source, candidates := range discoverSource(fetcher, sourceName, domain.DiscoveryDirectoryHosts()) {
@@ -1070,6 +1076,11 @@ type discoveryHTTP struct {
 	allowPrivateIPs bool
 	robots          map[string]*robotstxt.RobotsData
 	mutex           sync.Mutex
+
+	// testTransport replaces the SSRF-guarded transport in tests only, so a test can answer over TLS from
+	// httptest.  It is never set in production, and every rule above it (https only, the host's robots.txt,
+	// same-host redirects, the size cap, the deadlines) still applies.
+	testTransport http.RoundTripper
 }
 
 func newDiscoveryHTTP(ctx context.Context, userAgent string, allowPrivateIPs bool) *discoveryHTTP {
@@ -1138,7 +1149,7 @@ func (client *discoveryHTTP) GetText(rawURL string, maxSize int64) (string, erro
 	// RULE: A redirect may not leave the host whose robots.txt was read, nor leave https
 	txn := remote.Get(rawURL).
 		AllowHosts(parsed.Hostname()).
-		WithRoundTripper(httpsOnly).
+		WithRoundTripper(client.roundTripper).
 		UserAgent(client.userAgent).
 		Accept("application/json", "text/html").
 		AllowPrivateIPs(client.allowPrivateIPs).
@@ -1168,6 +1179,16 @@ type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripperFunc) RoundTrip(request *http.Request) (*http.Response, error) {
 	return f(request)
+}
+
+// roundTripper returns the transport wrapper every request uses: https only, over the guarded transport
+func (client *discoveryHTTP) roundTripper(next http.RoundTripper) http.RoundTripper {
+
+	if client.testTransport != nil {
+		next = client.testTransport
+	}
+
+	return httpsOnly(next)
 }
 
 // robotsAllow returns TRUE when the host's robots.txt lets Emissary read the URL.  A robots.txt that cannot
@@ -1205,7 +1226,7 @@ func (client *discoveryHTTP) loadRobots(robotsURL string) *robotstxt.RobotsData 
 
 	txn := remote.Get(robotsURL).
 		AllowHosts(hostnameOf(robotsURL)).
-		WithRoundTripper(httpsOnly).
+		WithRoundTripper(client.roundTripper).
 		UserAgent(client.userAgent).
 		Accept("text/plain").
 		AllowPrivateIPs(client.allowPrivateIPs).

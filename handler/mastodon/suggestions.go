@@ -46,9 +46,11 @@ type suggestionEntity struct {
 // ignores it; a value in `sources` that a client does not know can fail the whole response.  Each list is
 // left out when empty, so an account that only publications recommend is sent exactly as before interests.
 type suggestionExtension struct {
-	RecommendedBy []object.Account `json:"recommended_by,omitempty"` // The publications the User follows or subscribes to that recommend this account, at most five
-	Interests     []string         `json:"interests,omitempty"`      // The hashtags the User follows that this account features, in the User's spelling, without "#" (only with include_interests=true)
-	Reason        string           `json:"reason"`                   // A plain-text sentence, such as "Recommended by The Slow Hour" or "Based on your interest in #writing"
+	RecommendedBy    []object.Account `json:"recommended_by,omitempty"`    // The publications the User follows or subscribes to that recommend this account, at most five
+	Interests        []string         `json:"interests,omitempty"`         // The hashtags the User follows whose topic this account features (the same tag or a synonym), in the User's spelling, without "#" (only with include_interests=true)
+	RelatedInterests []string         `json:"related_interests,omitempty"` // The hashtags the User follows whose topic is only related to one this account features (only with include_interests=true)
+	Topics           []string         `json:"topics,omitempty"`            // The topics (model.CanonicalTopic) through which `interests` matched, such as "ai" for a followed #MachineLearning
+	Reason           string           `json:"reason"`                      // A plain-text sentence, such as "Recommended by The Slow Hour" or "Based on your interest in #writing"
 }
 
 // suggestionsIncludeInterests reads the "include_interests" parameter, which Qwerty's apps send to receive
@@ -515,6 +517,7 @@ func suggestionsForClient(candidates []model.SuggestionCandidate, includeInteres
 		}
 
 		candidate.Interests = nil
+		candidate.RelatedInterests = nil
 		result = append(result, candidate)
 	}
 
@@ -543,20 +546,45 @@ func suggestionExtensionFor(candidate model.SuggestionCandidate, publications ma
 
 	if len(recommendedBy) > 0 {
 		return &suggestionExtension{
-			RecommendedBy: recommendedBy,
-			Interests:     slices.Clone(candidate.Interests),
-			Reason:        model.SuggestionReason(names, len(candidate.RecommendedBy)),
+			RecommendedBy:    recommendedBy,
+			Interests:        slices.Clone(candidate.Interests),
+			RelatedInterests: slices.Clone(candidate.RelatedInterests),
+			Topics:           interestTopics(candidate.Interests),
+			Reason:           model.SuggestionReason(names, len(candidate.RecommendedBy)),
 		}
 	}
 
-	if candidate.HasInterests() {
+	if len(candidate.Interests) > 0 {
 		return &suggestionExtension{
-			Interests: slices.Clone(candidate.Interests),
-			Reason:    model.SuggestionInterestReason(candidate.Interests),
+			Interests:        slices.Clone(candidate.Interests),
+			RelatedInterests: slices.Clone(candidate.RelatedInterests),
+			Topics:           interestTopics(candidate.Interests),
+			Reason:           model.SuggestionInterestReason(candidate.Interests),
+		}
+	}
+
+	if len(candidate.RelatedInterests) > 0 {
+		return &suggestionExtension{
+			RelatedInterests: slices.Clone(candidate.RelatedInterests),
+			Reason:           model.SuggestionRelatedInterestReason(candidate.RelatedInterests),
 		}
 	}
 
 	return nil
+}
+
+// interestTopics returns the topic (model.CanonicalTopic) of each matched hashtag, each once, in order
+func interestTopics(names []string) []string {
+
+	result := make([]string, 0, len(names))
+
+	for _, name := range names {
+		if topic := model.CanonicalTopic(name); (topic != "") && !slices.Contains(result, topic) {
+			result = append(result, topic)
+		}
+	}
+
+	return result
 }
 
 // suggestionAccountName returns the name an account is shown by

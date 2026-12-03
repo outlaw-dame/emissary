@@ -19,6 +19,10 @@ const RecommendsNameMaxLength = 100
 // RecommendsSummaryMaxLength is the longest description (in characters) of a publication's Recommends list
 const RecommendsSummaryMaxLength = 500
 
+// RecommendsTopicMaxLength is the longest topic (in characters) a publication may give its Recommends list.  It
+// is one hashtag, so Mastodon's own limit on a hashtag's name applies.
+const RecommendsTopicMaxLength = 100
+
 // Recommendation is one row in a publication's Recommends list: another account that the publication
 // recommends to its readers, with an optional note saying why.  Each publication keeps one list, made of its
 // live Recommendation rows (in Rank order); the list's name and description live on the owner's User record

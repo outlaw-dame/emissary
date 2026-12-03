@@ -66,6 +66,20 @@ func User(ctx context.Context, database *mongo.Database) error {
 				}),
 		},
 
+		// idx_User_RecommendsTopic serves starter packs (Suggestion.starterPackOwners), which match the topic
+		// of a publication's Recommends list without regard to case, so it carries the same collation as
+		// idx_User_Hashtags, and the same partial filter, which every query of live Users implies.
+		"idx_User_RecommendsTopic": mongo.IndexModel{
+			Keys: bson.D{
+				{Key: "recommendsTopic", Value: 1},
+			},
+			Options: options.Index().
+				SetCollation(&options.Collation{Locale: "en", Strength: 2}).
+				SetPartialFilterExpression(bson.M{
+					"deleteDate": 0,
+				}),
+		},
+
 		// idx_User_Primary allows one live primary user per domain, whichever server writes it
 		"idx_User_Primary": mongo.IndexModel{
 			Keys: bson.D{

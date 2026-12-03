@@ -107,6 +107,10 @@ Related and still open: `idx_SearchResult_Notified` indexes `notifiedDate`, whic
 
 `UpsertSuggestionDismissal` ([suggestionDismissal.go](suggestionDismissal.go)) writes with `$setOnInsert`, so a second dismissal keeps the first date, and `idx_SuggestionDismissal_User_Actor` (unique on `userId, actorId`) turns two servers' simultaneous inserts into one row and a duplicate-key error, which the query reads as "already recorded". Rows carry no `deleteDate` and are never soft-deleted, so the index has no partial filter and the service reads the collection without `notDeleted`. It is a new collection, so the index needed no reconcile.
 
+## A RemotePack is one upsert per page, guarded by its read date
+
+`UpsertRemotePack` ([remotePack.go](remotePack.go)) follows `UpsertRemoteProfile`: it matches the unique `sourceUrl` (`idx_RemotePack_Source`) AND `fetchedDate <= this read`, so a late, older read never overwrites a newer one, and a duplicate-key error (another server created the row at the same moment, or the stored copy is newer) is retried once as an update, which then applies or matches nothing. `sourceUrl` and `deleteDate` reach an inserted row from the filter. `PurgeRemotePacks` hard-deletes a source's packs not listed for 30 days. `TestUpsertRemotePack_ConcurrentReadsMakeOnePack` races sixteen writers.
+
 ## A remote profile read is claimed before it is queued
 
 `ClaimRemoteProfileQueue` ([remoteProfileQueued.go](remoteProfileQueued.go)) upserts `{actorId, queuedDate: {$lt: cutoff}}`, so it updates only a row older than the window, and inserts when there is none. Under `idx_RemoteProfileQueued_Actor` (unique on `actorId`), every racing writer but one either misses the filter and has its insert refused, or is refused outright, and reads the duplicate-key error as "someone else claimed it". `actorId` reaches an inserted row from the filter's equality; never repeat it in `$setOnInsert`.

@@ -252,25 +252,10 @@ func (service *Suggestion) Query(session data.Session, user *model.User, maxResu
 		}
 	}
 
-	// Remove everyone the User follows, and the User themself
-	candidates := merger.list()
-	candidates = slices.DeleteFunc(candidates, func(candidate model.SuggestionCandidate) bool {
-		return followed[candidate.ActorID] || (candidate.ActorID == user.ActivityPubURL())
-	})
+	candidates, err := service.removeExcluded(session, user, merger.list(), followed, &result, now)
 
-	// Remove what the User dismissed, and what their rules (or the server's) block or mute
-	if candidates, err = service.removeDismissedAndFiltered(session, user.UserID, candidates, now); err != nil {
-		return result, derp.Wrap(err, location, "Applying dismissals and rules", user.UserID)
-	}
-
-	// Remove accounts that refuse to be recommended
-	if candidates, err = service.removeRefusing(session, user.UserID, candidates, &result, now); err != nil {
-		return result, derp.Wrap(err, location, "Checking consent", user.UserID)
-	}
-
-	// Remove local accounts that block the User
-	if candidates, err = service.removeBlockingViewer(session, user, candidates, now); err != nil {
-		return result, derp.Wrap(err, location, "Checking candidates' blocks", user.UserID)
+	if err != nil {
+		return result, derp.Wrap(err, location, "Removing excluded accounts", user.UserID)
 	}
 
 	slices.SortStableFunc(candidates, model.CompareSuggestionCandidates)
@@ -281,6 +266,39 @@ func (service *Suggestion) Query(session data.Session, user *model.User, maxResu
 
 	result.Candidates = candidates
 	return result, nil
+}
+
+// removeExcluded removes every candidate that may not be suggested to this User: the User themself, every
+// account they follow or asked to follow (`followed`, from followedActors), what they dismissed, what their
+// rules (or the server's) block or mute, accounts that refuse to be recommended, and local accounts that block
+// the User.  Follow suggestions and starter packs both use it, so the two never disagree about who may be shown.
+func (service *Suggestion) removeExcluded(session data.Session, user *model.User, candidates []model.SuggestionCandidate, followed map[string]bool, result *SuggestionList, now time.Time) ([]model.SuggestionCandidate, error) {
+
+	const location = "service.Suggestion.removeExcluded"
+
+	// Remove everyone the User follows, and the User themself
+	candidates = slices.DeleteFunc(candidates, func(candidate model.SuggestionCandidate) bool {
+		return followed[candidate.ActorID] || (candidate.ActorID == user.ActivityPubURL())
+	})
+
+	// Remove what the User dismissed, and what their rules (or the server's) block or mute
+	candidates, err := service.removeDismissedAndFiltered(session, user.UserID, candidates, now)
+
+	if err != nil {
+		return nil, derp.Wrap(err, location, "Applying dismissals and rules", user.UserID)
+	}
+
+	// Remove accounts that refuse to be recommended
+	if candidates, err = service.removeRefusing(session, user.UserID, candidates, result, now); err != nil {
+		return nil, derp.Wrap(err, location, "Checking consent", user.UserID)
+	}
+
+	// Remove local accounts that block the User
+	if candidates, err = service.removeBlockingViewer(session, user, candidates, now); err != nil {
+		return nil, derp.Wrap(err, location, "Checking candidates' blocks", user.UserID)
+	}
+
+	return candidates, nil
 }
 
 // followedActors returns every account the User follows or has asked to follow (any Following, whatever its
@@ -548,24 +566,40 @@ func (service *Suggestion) addInterests(session data.Session, user *model.User, 
 			continue
 		}
 
-		for _, name := range interests.match(localUser.FeaturedTags()) {
-			merger.get(localUser.ProfileURL).AddInterest(name)
+		full, related := interests.matchWeighted(localUser.FeaturedTags())
+
+		if (len(full) == 0) && (len(related) == 0) {
+			continue
+		}
+
+		candidate := merger.get(localUser.ProfileURL)
+
+		for _, name := range full {
+			candidate.AddInterest(name)
+		}
+
+		for _, name := range related {
+			candidate.AddRelatedInterest(name)
 		}
 	}
 
 	for _, profile := range profiles {
 
-		matches := interests.match(profile.FeaturedTags)
+		full, related := interests.matchWeighted(profile.FeaturedTags)
 
-		if (len(matches) == 0) || (profile.ActorID == "") {
+		if ((len(full) == 0) && (len(related) == 0)) || (profile.ActorID == "") {
 			continue
 		}
 
 		candidate := merger.get(profile.ActorID)
 		candidate.ActiveUntil = profile.ActiveUntil
 
-		for _, name := range matches {
+		for _, name := range full {
 			candidate.AddInterest(name)
+		}
+
+		for _, name := range related {
+			candidate.AddRelatedInterest(name)
 		}
 
 		if _, exists := result.Profiles[profile.ActorID]; !exists {
@@ -585,14 +619,9 @@ func (service *Suggestion) removeDismissedAndFiltered(session data.Session, user
 	}
 
 	actorIDs := make([]string, 0, len(candidates))
-	keysByActor := make(map[string][]string, len(candidates))
-	allKeys := make([]string, 0, len(candidates)*3)
 
 	for _, candidate := range candidates {
 		actorIDs = append(actorIDs, candidate.ActorID)
-		keys := model.ActorMatchKeys(candidate.ActorID)
-		keysByActor[candidate.ActorID] = keys
-		allKeys = append(allKeys, keys...)
 	}
 
 	dismissed, err := service.dismissedActors(session, userID, actorIDs)
@@ -601,20 +630,49 @@ func (service *Suggestion) removeDismissedAndFiltered(session data.Session, user
 		return nil, derp.Wrap(err, "service.Suggestion.removeDismissedAndFiltered", "Loading dismissals")
 	}
 
-	rules, err := service.ruleService.QueryByMatchKeys(session, userID, uniqueStrings(allKeys))
+	filtered, err := service.filteredActors(session, userID, actorIDs, now)
 
 	if err != nil {
 		return nil, derp.Wrap(err, "service.Suggestion.removeDismissedAndFiltered", "Loading rules")
 	}
 
 	return slices.DeleteFunc(candidates, func(candidate model.SuggestionCandidate) bool {
-
-		if dismissed[candidate.ActorID] {
-			return true
-		}
-
-		return model.NewRuleDispositionForKeys(keysByActor[candidate.ActorID], rules, now.Unix()).IsFiltered()
+		return dismissed[candidate.ActorID] || filtered[candidate.ActorID]
 	}), nil
+}
+
+// filteredActors returns which of the provided accounts an ACTOR or DOMAIN rule of the User (or of the whole
+// server) blocks or mutes today, reading every rule in one query
+func (service *Suggestion) filteredActors(session data.Session, userID primitive.ObjectID, actorIDs []string, now time.Time) (map[string]bool, error) {
+
+	result := make(map[string]bool)
+
+	if len(actorIDs) == 0 {
+		return result, nil
+	}
+
+	keysByActor := make(map[string][]string, len(actorIDs))
+	allKeys := make([]string, 0, len(actorIDs)*3)
+
+	for _, actorID := range actorIDs {
+		keys := model.ActorMatchKeys(actorID)
+		keysByActor[actorID] = keys
+		allKeys = append(allKeys, keys...)
+	}
+
+	rules, err := service.ruleService.QueryByMatchKeys(session, userID, uniqueStrings(allKeys))
+
+	if err != nil {
+		return nil, derp.Wrap(err, "service.Suggestion.filteredActors", "Loading rules", userID)
+	}
+
+	for actorID, keys := range keysByActor {
+		if model.NewRuleDispositionForKeys(keys, rules, now.Unix()).IsFiltered() {
+			result[actorID] = true
+		}
+	}
+
+	return result, nil
 }
 
 // removeBlockingViewer removes the local candidates who block the User: an unexpired BLOCK rule that the
@@ -650,6 +708,51 @@ func (service *Suggestion) removeBlockingViewer(session data.Session, user *mode
 	return slices.DeleteFunc(candidates, func(candidate model.SuggestionCandidate) bool {
 		return candidate.IsLocal() && blocking[candidate.LocalUserID]
 	}), nil
+}
+
+// ViewerExclusions returns, of the provided accounts, which this viewer must not be shown, by the same rules
+// that follow suggestions and starter packs apply: `filtered` holds every account an ACTOR or DOMAIN rule of the
+// viewer (or of the server) blocks or mutes (filteredActors), and `blocking` every local account that blocks
+// the viewer (removeBlockingViewer), both keyed by actor id.  A candidate is local when its LocalUserID is set;
+// a remote account's blocks are not visible here.  It reads two queries at most, whatever the number of
+// accounts.  The Mastodon Collections routes use it, so a list never shows a viewer an account they shut out.
+func (service *Suggestion) ViewerExclusions(session data.Session, viewer *model.User, candidates []model.SuggestionCandidate, now time.Time) (map[string]bool, map[string]bool, error) {
+
+	const location = "service.Suggestion.ViewerExclusions"
+
+	actorIDs := make([]string, 0, len(candidates))
+
+	for _, candidate := range candidates {
+		actorIDs = append(actorIDs, candidate.ActorID)
+	}
+
+	filtered, err := service.filteredActors(session, viewer.UserID, uniqueStrings(actorIDs), now)
+
+	if err != nil {
+		return nil, nil, derp.Wrap(err, location, "Applying the viewer's rules", viewer.UserID)
+	}
+
+	allowed, err := service.removeBlockingViewer(session, viewer, slices.Clone(candidates), now)
+
+	if err != nil {
+		return nil, nil, derp.Wrap(err, location, "Checking blocks", viewer.UserID)
+	}
+
+	kept := make(map[string]bool, len(allowed))
+
+	for _, candidate := range allowed {
+		kept[candidate.ActorID] = true
+	}
+
+	blocking := make(map[string]bool)
+
+	for _, candidate := range candidates {
+		if !kept[candidate.ActorID] {
+			blocking[candidate.ActorID] = true
+		}
+	}
+
+	return filtered, blocking, nil
 }
 
 // removeRefusing removes every account that does not want to be suggested.  A local User must be public,
@@ -802,21 +905,27 @@ func (merger *suggestionMerger) list() []model.SuggestionCandidate {
 	return result
 }
 
+// suggestionMaxInterestSpellings bounds the spellings one interest query asks the database for
+const suggestionMaxInterestSpellings = 600
+
 // suggestionInterests is the User's followed hashtags, as interest matching reads them: each normalized value
-// mapped to the User's own spelling, in the User's follow order (newest first)
+// mapped to the User's own spelling and to its topic (model.CanonicalTopic), in the User's follow order (newest
+// first).  Matching goes through the topic thesaurus, so a followed #MachineLearning matches a featured #AI.
 type suggestionInterests struct {
-	names  map[string]string // NormalizeHashtag value => the User's spelling
-	order  map[string]int    // NormalizeHashtag value => its place in the User's follows
-	values []string          // NormalizeHashtag values, in the User's follow order
+	names   map[string]string // NormalizeHashtag value => the User's spelling
+	order   map[string]int    // NormalizeHashtag value => its place in the User's follows
+	topicOf map[string]string // NormalizeHashtag value => its topic (model.CanonicalTopic)
+	values  []string          // NormalizeHashtag values, in the User's follow order
 }
 
 // newSuggestionInterests reads the User's TagFollows (newest first, as TagFollow.QueryByUser returns them)
 func newSuggestionInterests(follows []model.TagFollow) suggestionInterests {
 
 	result := suggestionInterests{
-		names:  make(map[string]string, len(follows)),
-		order:  make(map[string]int, len(follows)),
-		values: make([]string, 0, len(follows)),
+		names:   make(map[string]string, len(follows)),
+		order:   make(map[string]int, len(follows)),
+		topicOf: make(map[string]string, len(follows)),
+		values:  make([]string, 0, len(follows)),
 	}
 
 	for _, follow := range follows {
@@ -839,6 +948,7 @@ func newSuggestionInterests(follows []model.TagFollow) suggestionInterests {
 
 		result.names[value] = name
 		result.order[value] = len(result.values)
+		result.topicOf[value] = model.CanonicalTopic(value)
 		result.values = append(result.values, value)
 	}
 
@@ -851,8 +961,9 @@ func (interests suggestionInterests) isEmpty() bool {
 }
 
 // spellings returns every spelling a stored tag may have for the User's followed hashtags: the normalized value,
-// the User's own spelling, and model.ToToken of it (which RemoteProfile.FeaturedTags and SearchTags use, and
-// which keeps hyphens that NormalizeHashtag drops).  It only widens the query; match decides.
+// the User's own spelling, model.ToToken of it (which RemoteProfile.FeaturedTags and SearchTags use, and which
+// keeps hyphens that NormalizeHashtag drops), every name the thesaurus knows its topic by, and every name of
+// each related topic, at most suggestionMaxInterestSpellings.  It only widens the query; match decides.
 func (interests suggestionInterests) spellings() []string {
 
 	result := make([]string, 0, len(interests.values)*3)
@@ -860,41 +971,67 @@ func (interests suggestionInterests) spellings() []string {
 	for _, value := range interests.values {
 		name := interests.names[value]
 		result = append(result, value, name, model.ToToken(name))
+		result = append(result, model.TopicSpellings(value)...)
 	}
 
-	return uniqueStrings(result)
-}
-
-// match returns the User's spelling of each followed hashtag among the provided tags, each once, in the User's
-// follow order (newest first)
-func (interests suggestionInterests) match(tags []string) []string {
-
-	found := make([]string, 0)
-
-	for _, tag := range tags {
-
-		value, ok := model.NormalizeHashtag(tag)
-
-		if !ok {
-			continue
-		}
-
-		if _, followed := interests.names[value]; followed && !slices.Contains(found, value) {
-			found = append(found, value)
+	for _, value := range interests.values {
+		for _, related := range model.RelatedTopics(value) {
+			result = append(result, model.TopicSpellings(related)...)
 		}
 	}
 
-	slices.SortFunc(found, func(a string, b string) int {
-		return interests.order[a] - interests.order[b]
-	})
+	result = uniqueStrings(result)
 
-	result := make([]string, 0, len(found))
-
-	for _, value := range found {
-		result = append(result, interests.names[value])
+	if len(result) > suggestionMaxInterestSpellings {
+		result = result[:suggestionMaxInterestSpellings]
 	}
 
 	return result
+}
+
+// match returns the User's spelling of each followed hashtag whose topic is one of the provided tags' topics
+// (the same tag, or a synonym: full weight), each once, in the User's follow order (newest first)
+func (interests suggestionInterests) match(tags []string) []string {
+	full, _ := interests.matchWeighted(tags)
+	return full
+}
+
+// matchWeighted returns the User's spelling of each followed hashtag that the provided tags match: those whose
+// topic is the same (model.TopicMatchFull), and, apart, those whose topic is only related
+// (model.TopicMatchRelated) and not also matched in full.  Each list is in the User's follow order.
+func (interests suggestionInterests) matchWeighted(tags []string) ([]string, []string) {
+
+	weight := make(map[string]int, len(interests.values))
+
+	for _, tag := range tags {
+
+		topic := model.CanonicalTopic(tag)
+
+		if topic == "" {
+			continue
+		}
+
+		for _, value := range interests.values {
+			weight[value] = max(weight[value], model.TopicWeight(topic, interests.topicOf[value]))
+		}
+	}
+
+	full := make([]string, 0)
+	related := make([]string, 0)
+
+	for _, value := range interests.values {
+
+		switch weight[value] {
+
+		case model.TopicMatchFull:
+			full = append(full, interests.names[value])
+
+		case model.TopicMatchRelated:
+			related = append(related, interests.names[value])
+		}
+	}
+
+	return full, related
 }
 
 // suggestionPublications returns the publications among the User's followed and subscribed local accounts,

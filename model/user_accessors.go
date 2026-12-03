@@ -48,6 +48,7 @@ func UserSchema() schema.Element {
 			"allowRecommend":       schema.Boolean{}, // Virtual: the inverse of noRecommend, for a toggle that reads "Let publications recommend me"
 			"recommendsName":       schema.String{Format: "no-html", MaxLength: RecommendsNameMaxLength},
 			"recommendsSummary":    schema.String{Format: "text", MaxLength: RecommendsSummaryMaxLength},
+			"recommendsTopic":      schema.String{Format: SchemaFormatHashtag, MaxLength: RecommendsTopicMaxLength},
 		},
 	}
 }
@@ -141,6 +142,9 @@ func (user *User) GetPointer(name string) (any, bool) {
 
 	case "recommendsSummary":
 		return &user.RecommendsSummary, true
+
+	case "recommendsTopic":
+		return &user.RecommendsTopic, true
 
 	case "followerCount":
 		return &user.FollowerCount, true
