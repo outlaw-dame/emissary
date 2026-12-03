@@ -2052,8 +2052,10 @@ func (service *Stream) Move(session data.Session, stream *model.Stream, movedTo 
  * SearchResulter Interface
  ******************************************/
 
-// SearchResult returns a SearchResult object that represents this Stream in the search index
-func (service *Stream) SearchResult(stream *model.Stream) model.SearchResult {
+// SearchResult returns a SearchResult object that represents this Stream in the search index.
+// A Stream that may not be searched returns a deleted marker, which SearchResult.Sync turns into
+// removing its row.
+func (service *Stream) SearchResult(session data.Session, stream *model.Stream) model.SearchResult {
 
 	result := model.NewSearchResult()
 
@@ -2066,9 +2068,11 @@ func (service *Stream) SearchResult(stream *model.Stream) model.SearchResult {
 			// Try to generate the searchResult.FullText using the Template for this Stream
 			if template, err := service.templateService.Load(stream.TemplateID); err == nil {
 
-				// If SearchOptions are not empty, then Streams using this Template are searchable
-				if len(template.SearchOptions) > 0 {
+				// If SearchOptions are not empty, then Streams using this Template are searchable,
+				// RULE: ...but only while their local author consents to search (FEP-5feb `indexable`)
+				if len(template.SearchOptions) > 0 && service.authorConsentsToSearch(session, stream) {
 
+					result.AuthorID = stream.AttributedTo.UserID
 					result.URL = stream.URL
 					result.Tags = slice.Map(model.TagNames(stream.Tags, vocab.LinkTypeHashtag), model.ToToken)
 					result.Type = firstOf(template.SearchOptions.Execute("type", stream), template.SocialRole)
@@ -2099,6 +2103,31 @@ func (service *Stream) SearchResult(stream *model.Stream) model.SearchResult {
 	result.URL = stream.URL
 	result.DeleteDate = time.Now().Unix()
 	return result
+}
+
+// authorConsentsToSearch reports whether a Stream's local author lets it be searched.  A Stream with
+// no local author is not held to it.  Any failure to read the author fails closed: the Stream is left
+// out of the index, and its next save indexes it again.
+func (service *Stream) authorConsentsToSearch(session data.Session, stream *model.Stream) bool {
+
+	authorID := stream.AttributedTo.UserID
+
+	if authorID.IsZero() {
+		return true
+	}
+
+	author := model.NewUser()
+
+	if err := service.userService.LoadByID(session, authorID, &author); err != nil {
+
+		if !derp.IsNotFound(err) {
+			derp.Report(derp.Wrap(err, "service.Stream.authorConsentsToSearch", "Loading author", stream.StreamID, authorID))
+		}
+
+		return false
+	}
+
+	return model.UserConsentsToSearch(&author)
 }
 
 // Hostname returns the hostname (domain only) for this service

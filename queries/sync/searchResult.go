@@ -34,6 +34,17 @@ func searchResultIndexes() indexer.IndexSet {
 			Options: options.Index().SetUnique(true),
 		},
 
+		// idx_SearchResult_Author serves the removal of one author's rows when they stop consenting
+		// to search (service.SearchResult.SyncAuthorConsent).  Rows with no local author add nothing.
+		"idx_SearchResult_Author": mongo.IndexModel{
+			Keys: bson.D{
+				{Key: "authorId", Value: 1},
+			},
+			Options: options.Index().SetPartialFilterExpression(bson.M{
+				"authorId": bson.M{"$exists": true},
+			}),
+		},
+
 		"idx_SearchResult_Notified": mongo.IndexModel{
 			Keys: bson.D{
 				{Key: "notifiedDate", Value: 1},

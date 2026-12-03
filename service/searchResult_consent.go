@@ -1,0 +1,194 @@
+package service
+
+import (
+	"github.com/EmissarySocial/emissary/model"
+	"github.com/EmissarySocial/emissary/tools/postcommit"
+	"github.com/benpate/data"
+	"github.com/benpate/data/option"
+	"github.com/benpate/derp"
+	"github.com/benpate/exp"
+	"github.com/benpate/rosetta/mapof"
+	"github.com/benpate/turbine/queue"
+	"go.mongodb.org/mongo-driver/bson/primitive"
+)
+
+// TaskSearchAuthorConsent brings the search index in line with one User's search consent (args: userId).
+// User.Save queues it when `isIndexable` turns off; it reads the setting when it runs.
+const TaskSearchAuthorConsent = "SearchResult-AuthorConsent"
+
+// searchConsentBatchSize is how many URLs one delete names when clearing a User's older rows
+const searchConsentBatchSize = 100
+
+// PublishAuthorConsent queues TaskSearchAuthorConsent for one User, once the caller's transaction commits.
+// It is signed per User, so a burst of saves queues one task, and the task reads the User's current
+// setting when it runs, so a stale one converges.
+func (service *SearchResult) PublishAuthorConsent(session data.Session, userID primitive.ObjectID) {
+
+	signature := TaskSearchAuthorConsent + ":" + service.hostname + ":" + userID.Hex()
+
+	postcommit.Publish(
+		session,
+		service.queue,
+		TaskSearchAuthorConsent,
+		mapof.Any{
+			"hostname": service.hostname,
+			"userId":   userID.Hex(),
+		},
+		queue.WithSignature(signature),
+	)
+}
+
+// SyncAuthorConsent removes every row of a User who does not consent to search now (FEP-5feb: a post
+// "MUST be removed from search" when `indexable` turns false): rows naming them as their author, their
+// own profile row, and rows indexed before AuthorID existed, found through the URLs of their Streams.
+// A User who does consent keeps their rows, and each Stream is indexed again on its next save; nothing
+// is re-indexed here.  It is idempotent, so a repeated or stale run changes nothing more.
+func (service *SearchResult) SyncAuthorConsent(session data.Session, userID primitive.ObjectID) error {
+
+	const location = "service.SearchResult.SyncAuthorConsent"
+
+	// Read the User's setting as it is now.  A User who no longer exists consents to nothing.
+	user := model.NewUser()
+
+	if err := service.userService.LoadByID(session, userID, &user); err != nil {
+
+		if !derp.IsNotFound(err) {
+			return derp.Wrap(err, location, "Loading User", userID)
+		}
+
+	} else if model.UserConsentsToSearch(&user) {
+		return nil
+	}
+
+	// Remove every row that names this author
+	if err := service.collection(session).HardDelete(exp.Equal("authorId", userID)); err != nil {
+		return derp.Wrap(err, location, "Removing the User's search results", userID)
+	}
+
+	// Remove their profile row, which rows indexed before AuthorID existed do not name
+	if user.ProfileURL != "" {
+		if err := service.collection(session).HardDelete(exp.Equal("url", user.ProfileURL)); err != nil {
+			return derp.Wrap(err, location, "Removing the User's profile from search", userID)
+		}
+	}
+
+	// Remove older rows by the URLs of the Streams the User wrote
+	streams, err := service.streamService.Range(session, exp.Equal("attributedTo.userId", userID), option.Fields("url"))
+
+	if err != nil {
+		return derp.Wrap(err, location, "Listing the User's Streams", userID)
+	}
+
+	urls := make([]string, 0, searchConsentBatchSize)
+
+	for stream := range streams {
+
+		if stream.URL == "" {
+			continue
+		}
+
+		urls = append(urls, stream.URL)
+
+		if len(urls) == searchConsentBatchSize {
+
+			if err := service.deleteByURLs(session, urls); err != nil {
+				return derp.Wrap(err, location, "Removing the User's older search results", userID)
+			}
+
+			urls = urls[:0]
+		}
+	}
+
+	if err := service.deleteByURLs(session, urls); err != nil {
+		return derp.Wrap(err, location, "Removing the User's older search results", userID)
+	}
+
+	return nil
+}
+
+// deleteByURLs hard-deletes the rows for the provided URLs, in one statement
+func (service *SearchResult) deleteByURLs(session data.Session, urls []string) error {
+
+	if len(urls) == 0 {
+		return nil
+	}
+
+	return service.collection(session).HardDelete(exp.In("url", urls))
+}
+
+// AuthorConsents reports whether the local author of a SearchResult consents, now, to its being
+// offered to search.  Only local rows have a local author.  A row indexed before AuthorID existed
+// finds its author through its Stream (or its profile), and a local row whose record is gone has
+// nobody to consent for it.  This reads the User record, so it is correct on every server.
+func (service *SearchResult) AuthorConsents(session data.Session, searchResult *model.SearchResult) (bool, error) {
+
+	const location = "service.SearchResult.AuthorConsents"
+
+	if !searchResult.Local {
+		return true, nil
+	}
+
+	authorID := searchResult.AuthorID
+
+	if authorID.IsZero() {
+
+		found, err := service.legacyAuthorID(session, searchResult, &authorID)
+
+		if err != nil {
+			return false, derp.Wrap(err, location, "Finding the author", searchResult.URL)
+		}
+
+		if !found {
+			return false, nil
+		}
+
+		// A local Stream with no local author is not held to anyone's consent
+		if authorID.IsZero() {
+			return true, nil
+		}
+	}
+
+	consenting, err := service.userService.ConsentingToSearch(session, []primitive.ObjectID{authorID})
+
+	if err != nil {
+		return false, derp.Wrap(err, location, "Reading the author's consent", authorID)
+	}
+
+	return consenting[authorID], nil
+}
+
+// legacyAuthorID finds the author of a local row that does not name one.  It reports FALSE when the
+// Stream or User behind the row no longer exists.
+func (service *SearchResult) legacyAuthorID(session data.Session, searchResult *model.SearchResult, authorID *primitive.ObjectID) (bool, error) {
+
+	if searchResult.Type == "Person" {
+
+		user := model.NewUser()
+
+		if err := service.userService.LoadByProfileURL(session, searchResult.URL, &user); err != nil {
+
+			if derp.IsClientError(err) {
+				return false, nil
+			}
+
+			return false, err
+		}
+
+		*authorID = user.UserID
+		return true, nil
+	}
+
+	stream := model.NewStream()
+
+	if err := service.streamService.LoadByURL(session, searchResult.URL, &stream); err != nil {
+
+		if derp.IsClientError(err) {
+			return false, nil
+		}
+
+		return false, err
+	}
+
+	*authorID = stream.AttributedTo.UserID
+	return true, nil
+}
