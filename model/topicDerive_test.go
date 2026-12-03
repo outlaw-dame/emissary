@@ -25,6 +25,8 @@ func TestDeriveTopics(t *testing.T) {
 		{"hashtag-only aliases never count as words", "5 ml of rust", "Java beans", []string{}},
 		{"but they count as hashtags", "", "#ML and #Rust", []string{"ai", "rust"}},
 		{"mail is not ml, and said is not ai", "Mail said", "", []string{}},
+		{"ai is a word in other languages, so it counts only as a hashtag", "J'ai trouvé des musiciens", "Benvenuti ai giochi", []string{}},
+		{"AI written as a hashtag still counts", "Ricercatori", "#AI e altro", []string{"ai"}},
 		{"plurals that the vocabulary lists", "Photographers on Mastodon", "", []string{"photography"}},
 		{"case and accents never decide", "ÉCRITURE et Photographers", "", []string{"photography"}},
 		{"a language the vocabulary does not cover contributes nothing", "Entwickler aus Berlin", "Menschen, die über Softwareentwicklung schreiben", []string{}},

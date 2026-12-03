@@ -43,7 +43,7 @@ func TopicThesaurus() []ThesaurusTopic {
 		{Topic: "gaming", Aliases: []string{"videogames", "videogame", "gamer", "gamers", "pcgaming"}, Related: []string{"gamedev"}},
 		{Topic: "photography", Aliases: []string{"photographer", "photographers", "fotografie", "fotografia", "photographie", "streetphotography"}, HashtagOnly: []string{"photo", "photos"}, Related: []string{"art"}},
 		{Topic: "music", Aliases: []string{"musician", "musicians"}},
-		{Topic: "ai", Aliases: []string{"artificialintelligence", "machinelearning", "deeplearning", "genai", "generativeai", "llm", "llms"}, HashtagOnly: []string{"ml"}, Related: []string{"datascience", "tech"}},
+		{Topic: "ai", Aliases: []string{"artificialintelligence", "machinelearning", "deeplearning", "genai", "generativeai", "llm", "llms"}, HashtagOnly: []string{"ai", "ml"}, Related: []string{"datascience", "tech"}},
 		{Topic: "sports", Aliases: []string{"sport"}},
 		{Topic: "academia", Aliases: []string{"academicchatter", "academics", "phdlife"}, HashtagOnly: []string{"academic"}, Related: []string{"science", "history"}},
 		{Topic: "anime", Aliases: []string{"manga"}, Related: []string{"comics"}},
