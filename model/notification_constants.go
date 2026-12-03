@@ -33,6 +33,11 @@ const NotificationTypeFeature = "FEATURE"
 // or one they voted on.  Mastodon's "poll" notification.
 const NotificationTypePoll = "POLL"
 
+// NotificationTypeQuote identifies a Notification created because someone quoted one of the recipient's
+// posts, and the recipient's quote policy approved it (FEP-044f, or an FEP-dd4b Announce with commentary).
+// It has its own channel, QUOTE, and is Mastodon's "quote" notification.
+const NotificationTypeQuote = "QUOTE"
+
 // NotificationTypeDirect identifies a Notification created because someone sent the
 // recipient a PRIVATE message, and outranks REPLY and MENTION in the classification ladder
 const NotificationTypeDirect = "DIRECT"
@@ -51,6 +56,7 @@ func AllNotificationTypes() []string {
 		NotificationTypeRecommend,
 		NotificationTypeFeature,
 		NotificationTypePoll,
+		NotificationTypeQuote,
 	}
 }
 
@@ -101,6 +107,11 @@ const NotificationChannelRecommend = "RECOMMEND"
 // asked for this result by posting or voting.
 const NotificationChannelPoll = "POLL"
 
+// NotificationChannelQuote enables notifications for quotes of the recipient's posts.  It is on by
+// default, as Mastodon's quote notification is: a quote is commentary on what the recipient wrote, and
+// the recipient may want to revoke it.
+const NotificationChannelQuote = "QUOTE"
+
 // AllNotificationChannels returns every notification channel a User may enable,
 // in display order
 func AllNotificationChannels() sliceof.String {
@@ -116,6 +127,7 @@ func AllNotificationChannels() sliceof.String {
 		NotificationChannelReaction,
 		NotificationChannelRecommend,
 		NotificationChannelPoll,
+		NotificationChannelQuote,
 	}
 }
 
@@ -132,5 +144,6 @@ func DefaultNotificationChannels() sliceof.String {
 		NotificationChannelReply,
 		NotificationChannelRecommend,
 		NotificationChannelPoll,
+		NotificationChannelQuote,
 	}
 }

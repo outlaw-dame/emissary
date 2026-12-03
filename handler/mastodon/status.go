@@ -516,6 +516,10 @@ func statusForPostURL(factory *service.Factory, session data.Session, auth model
 	status := documentToStatus(post, account)
 	applyRemoteReply(&status, client, factory, session, post)
 
+	// What the post quotes, never shown as accepted unless the User's newsfeed verified it
+	quoteURL, quoteState := documentQuoteState(factory, session, auth.UserID, post)
+	status.Quote = quoteEntity(quoteURL, quoteState, quotedStatusLoader(client, factory, session, newAccountMemo()))
+
 	responseService := factory.Response()
 	response := model.NewResponse()
 

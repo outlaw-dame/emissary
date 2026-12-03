@@ -95,6 +95,7 @@ type Factory struct {
 	remoteProfileService     RemoteProfile
 	recommendationService    Recommendation
 	featureAuthService       FeatureAuthorization
+	quoteAuthService         QuoteAuthorization
 	suggestionService        Suggestion
 	responseService          Response
 	webPushService           WebPush
@@ -193,6 +194,7 @@ func NewFactory(serverFactory ServerFactory, domain config.Domain, port string, 
 	factory.remoteProfileService = NewRemoteProfile()
 	factory.recommendationService = NewRecommendation()
 	factory.featureAuthService = NewFeatureAuthorization()
+	factory.quoteAuthService = NewQuoteAuthorization()
 	factory.suggestionService = NewSuggestion()
 	factory.webPushService = NewWebPush()
 	factory.mobilePushService = NewMobilePush()
@@ -284,6 +286,7 @@ func (factory *Factory) Refresh(newConfig config.Domain, attachmentOriginals afe
 	factory.remoteProfileService.Refresh(factory)
 	factory.recommendationService.Refresh(factory)
 	factory.featureAuthService.Refresh(factory)
+	factory.quoteAuthService.Refresh(factory)
 	factory.suggestionService.Refresh(factory)
 	factory.webPushService.Refresh(factory)
 	factory.mobilePushService.Refresh(factory)
@@ -995,6 +998,11 @@ func (factory *Factory) Recommendation() *Recommendation {
 // FeatureAuthorization returns a fully populated FeatureAuthorization service
 func (factory *Factory) FeatureAuthorization() *FeatureAuthorization {
 	return &factory.featureAuthService
+}
+
+// QuoteAuthorization returns a fully populated QuoteAuthorization service (FEP-044f stamps)
+func (factory *Factory) QuoteAuthorization() *QuoteAuthorization {
+	return &factory.quoteAuthService
 }
 
 // Suggestion returns a fully populated Suggestion service (follow suggestions)

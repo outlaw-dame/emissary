@@ -51,6 +51,7 @@ func UserSchema() schema.Element {
 			"privacyOptOut":        schema.Boolean{},
 			"noRecommend":          schema.Boolean{},
 			"allowRecommend":       schema.Boolean{}, // Virtual: the inverse of noRecommend, for a toggle that reads "Let publications recommend me"
+			"quotePolicy":          schema.String{Enum: QuotePolicies()},
 			"recommendsName":       schema.String{Format: "no-html", MaxLength: RecommendsNameMaxLength},
 			"recommendsSummary":    schema.String{Format: "text", MaxLength: RecommendsSummaryMaxLength},
 			"recommendsTopic":      schema.String{Format: SchemaFormatHashtag, MaxLength: RecommendsTopicMaxLength},
@@ -143,9 +144,11 @@ func (user *User) GetPointer(name string) (any, bool) {
 	case "noRecommend":
 		return &user.NoRecommend, true
 
+	case "quotePolicy":
+		return &user.QuotePolicy, true
+
 	case "allowAiTraining":
 		return &user.AllowAITraining, true
-
 	case "privacyOptOut":
 		return &user.PrivacyOptOut, true
 

@@ -25,53 +25,56 @@ import (
 
 // Stream corresponds to a top-level path on any Domain.
 type Stream struct {
-	StreamID          primitive.ObjectID      `json:"streamId,omitzero"         bson:"_id"`                          // Unique identifier of this Stream.
-	ParentID          primitive.ObjectID      `json:"parentId,omitzero"         bson:"parentId"`                     // Unique identifier of the "parent" stream.
-	ParentIDs         id.Slice                `json:"parentIds,omitzero"        bson:"parentIds"`                    // List of all parent IDs, including the current parent.  This is used to generate "breadcrumbs" for the Stream.
-	Rank              int                     `json:"rank,omitzero"             bson:"rank"`                         // If Template uses a custom sort order, then this is the value used to determine the position of this Stream.
-	RankAlt           int                     `json:"rankAlt,omitzero"          bson:"rankAlt"`                      // Alternate sort criteria
-	NavigationID      string                  `json:"navigationId,omitzero"     bson:"navigationId"`                 // Unique identifier of the "top-level" Stream that this record falls within.
-	TemplateID        string                  `json:"templateId,omitzero"       bson:"templateId"`                   // Unique identifier (name) of the Template to use when building this Stream in HTML.
-	ParentTemplateID  string                  `json:"parentTemplateId,omitzero" bson:"parentTemplateId"`             // Unique identifier (name) of the parent's Template.
-	StateID           string                  `json:"stateId,omitzero"          bson:"stateId"`                      // Unique identifier of the State this Stream is in.  This is used to populate the State information from the Template service at load time.
-	SocialRole        string                  `json:"socialRole,omitzero"       bson:"socialRole,omitempty"`         // Role to use for this Stream in social integrations (Article, Note, Image, etc)
-	Groups            mapof.Object[id.Slice]  `json:"groups,omitzero"           bson:"groups,omitempty"`             // Groups maps roles into GroupIDs for this Stream.  This is used to determine access rights for the Stream.
-	Circles           mapof.Object[id.Slice]  `json:"circles,omitzero"          bson:"circles,omitempty"`            // Circles maps roles into CircleIDs for this Stream.  This is used to determine access rights for the Stream.
-	Products          mapof.Object[id.Slice]  `json:"products,omitzero"         bson:"products,omitempty"`           // Products maps roles into ProductIDs for this Stream.  This is used to determine access rights for the Stream.
-	PrivilegeIDs      Permissions             `json:"privilegeIds,omitzero"     bson:"privilegeIds,omitempty"`       // List of ALL Privilege IDs that grant ANY permissions to this Stream (denormalized from the Products and Circles maps)
-	DefaultAllow      Permissions             `json:"defaultAllow,omitzero"     bson:"defaultAllow,omitempty"`       // List of Groups that are allowed to perform the 'default' (view) action.  This is used to query general access to the Stream from the database, before performing server-based authentication.
-	URL               string                  `json:"url,omitzero"              bson:"url,omitempty"`                // URL of the original document
-	Token             string                  `json:"token,omitzero"            bson:"token,omitempty"`              // Unique value that identifies this element in the URL
-	Label             string                  `json:"label,omitzero"            bson:"label,omitempty"`              // Label/Title of the document
-	Summary           string                  `json:"summary,omitzero"          bson:"summary,omitempty"`            // Brief summary of the document
-	Icon              string                  `json:"icon,omitzero"             bson:"icon,omitempty"`               // Icon CSS/Token for the document
-	IconURL           string                  `json:"iconUrl,omitzero"          bson:"iconUrl,omitempty"`            // URL of this document's icon/thumbnail image
-	Context           string                  `json:"context,omitzero"          bson:"context,omitempty"`            // Context of this document (usually a URL)
-	InReplyTo         string                  `json:"inReplyTo,omitzero"        bson:"inReplyTo"`                    // If this stream is a reply to another stream or web page, then this links to the original document.
-	AttributedTo      PersonLink              `json:"attributedTo,omitzero"     bson:"attributedTo,omitempty"`       // List of people who are attributed to this document
-	Content           Content                 `json:"content,omitzero"          bson:"content,omitempty"`            // Body content object for this Stream.
-	ContentRestricted Content                 `json:"contentRestricted,omitzero" bson:"contentRestricted,omitempty"` // Body content below the paywall, readable only by the roles that can see restricted content. Never in summaries or federated documents.
-	Widgets           set.Slice[StreamWidget] `json:"widgets,omitzero"          bson:"widgets,omitempty"`            // Additional widgets to include when building this Stream.
-	Hashtags          sliceof.String          `json:"hashtags,omitzero"         bson:"hashtags,omitempty"`           // DEPRECATED: superseded by Tags. Dual-written for one release; see projects/TAGS-UNIFICATION.md
-	Tags              TagList                 `json:"tags"                      bson:"tags,omitempty"`               // All tags on this document -- #hashtags and @mentions -- with their AS2 types
-	Location          geo.Address             `json:"location,omitzero"         bson:"location,omitempty"`           // Location assigned to this stream
-	Data              mapof.Any               `json:"data,omitzero"             bson:"data,omitempty"`               // Set of data to populate into the Template.  This is validated by the JSON-Schema of the Template.
-	StartDate         datetime.DateTime       `json:"startDate,omitzero"        bson:"startDate,omitempty"`          // Date/Time to publish as a "start date" for this Stream (semantics are dependent on the Template)
-	EndDate           datetime.DateTime       `json:"endDate,omitzero"          bson:"endDate,omitempty"`            // Date/Time to publish as an "end date" for this Stream (semantics are dependent on the Template)
-	Syndication       delta.Slice[string]     `json:"syndication,omitzero"      bson:"syndication,omitempty"`        // List of external services that this Stream has been syndicated to.
-	MovedTo           string                  `json:"movedTo"                   bson:"movedTo,omitempty"`            // If present, then this stream has been moved to a new location.
-	Shuffle           int64                   `json:"shuffle,omitzero"          bson:"shuffle"`                      // Random number used to shuffle the order of Streams in a list.
-	PublishDate       int64                   `json:"publishDate,omitzero"      bson:"publishDate"`                  // Unix epoch SECONDS when this document is/was/will be first available on the domain (0 = unpublished; math.MaxInt64 = not yet scheduled).
-	UnPublishDate     int64                   `json:"unpublishDate,omitzero"    bson:"unpublishDate"`                // Unix epoch SECONDS when this document will no longer be available on the domain (math.MaxInt64 = never).
-	IsFeatured        bool                    `json:"isFeatured,omitzero"       bson:"isFeatured"`                   // TRUE if this Stream is featured by its parent container.
-	IsSubscribable    bool                    `json:"isSubscribable,omitzero"   bson:"isSubscribable"`               // TRUE if this Stream uses the Products service to determine access rights.
-	ReplyPolicy       string                  `json:"replyPolicy,omitzero"      bson:"replyPolicy,omitempty"`        // Who may reply: ReplyPolicyEveryone (or empty) or ReplyPolicyNobody.  Enforced when an inbound reply is recorded.
-	SearchScope       string                  `json:"searchScope,omitzero"      bson:"searchScope,omitempty"`        // Who may find this Stream in search (FEP-268d): SearchScopeInherit (empty), Public, Followers, or None.  Never wider than its author's default or its audience; see StreamSearchScope.
-	ReplyCount        int                     `json:"replyCount"                bson:"replyCount"`                   // Denormalized count of replies to this Stream (maintained by the Stream service's reply funnel).
-	LikeCount         int                     `json:"likeCount"                 bson:"likeCount"`                    // Denormalized count of "Like" responses to this Stream (maintained by the Response service).
-	DislikeCount      int                     `json:"dislikeCount"              bson:"dislikeCount"`                 // Denormalized count of "Dislike" responses to this Stream (maintained by the Response service).
-	ShareCount        int                     `json:"shareCount"                bson:"shareCount"`                   // Denormalized count of "Announce" (share) responses to this Stream (maintained by the Response service).
-	Poll              StreamPoll              `json:"poll,omitzero"             bson:"poll,omitempty"`               // A poll attached to this Stream, published as an ActivityPub Question.  Its votes live in the PollVote collection.
+	StreamID           primitive.ObjectID      `json:"streamId,omitzero"         bson:"_id"`                            // Unique identifier of this Stream.
+	ParentID           primitive.ObjectID      `json:"parentId,omitzero"         bson:"parentId"`                       // Unique identifier of the "parent" stream.
+	ParentIDs          id.Slice                `json:"parentIds,omitzero"        bson:"parentIds"`                      // List of all parent IDs, including the current parent.  This is used to generate "breadcrumbs" for the Stream.
+	Rank               int                     `json:"rank,omitzero"             bson:"rank"`                           // If Template uses a custom sort order, then this is the value used to determine the position of this Stream.
+	RankAlt            int                     `json:"rankAlt,omitzero"          bson:"rankAlt"`                        // Alternate sort criteria
+	NavigationID       string                  `json:"navigationId,omitzero"     bson:"navigationId"`                   // Unique identifier of the "top-level" Stream that this record falls within.
+	TemplateID         string                  `json:"templateId,omitzero"       bson:"templateId"`                     // Unique identifier (name) of the Template to use when building this Stream in HTML.
+	ParentTemplateID   string                  `json:"parentTemplateId,omitzero" bson:"parentTemplateId"`               // Unique identifier (name) of the parent's Template.
+	StateID            string                  `json:"stateId,omitzero"          bson:"stateId"`                        // Unique identifier of the State this Stream is in.  This is used to populate the State information from the Template service at load time.
+	SocialRole         string                  `json:"socialRole,omitzero"       bson:"socialRole,omitempty"`           // Role to use for this Stream in social integrations (Article, Note, Image, etc)
+	Groups             mapof.Object[id.Slice]  `json:"groups,omitzero"           bson:"groups,omitempty"`               // Groups maps roles into GroupIDs for this Stream.  This is used to determine access rights for the Stream.
+	Circles            mapof.Object[id.Slice]  `json:"circles,omitzero"          bson:"circles,omitempty"`              // Circles maps roles into CircleIDs for this Stream.  This is used to determine access rights for the Stream.
+	Products           mapof.Object[id.Slice]  `json:"products,omitzero"         bson:"products,omitempty"`             // Products maps roles into ProductIDs for this Stream.  This is used to determine access rights for the Stream.
+	PrivilegeIDs       Permissions             `json:"privilegeIds,omitzero"     bson:"privilegeIds,omitempty"`         // List of ALL Privilege IDs that grant ANY permissions to this Stream (denormalized from the Products and Circles maps)
+	DefaultAllow       Permissions             `json:"defaultAllow,omitzero"     bson:"defaultAllow,omitempty"`         // List of Groups that are allowed to perform the 'default' (view) action.  This is used to query general access to the Stream from the database, before performing server-based authentication.
+	URL                string                  `json:"url,omitzero"              bson:"url,omitempty"`                  // URL of the original document
+	Token              string                  `json:"token,omitzero"            bson:"token,omitempty"`                // Unique value that identifies this element in the URL
+	Label              string                  `json:"label,omitzero"            bson:"label,omitempty"`                // Label/Title of the document
+	Summary            string                  `json:"summary,omitzero"          bson:"summary,omitempty"`              // Brief summary of the document
+	Icon               string                  `json:"icon,omitzero"             bson:"icon,omitempty"`                 // Icon CSS/Token for the document
+	IconURL            string                  `json:"iconUrl,omitzero"          bson:"iconUrl,omitempty"`              // URL of this document's icon/thumbnail image
+	Context            string                  `json:"context,omitzero"          bson:"context,omitempty"`              // Context of this document (usually a URL)
+	InReplyTo          string                  `json:"inReplyTo,omitzero"        bson:"inReplyTo"`                      // If this stream is a reply to another stream or web page, then this links to the original document.
+	AttributedTo       PersonLink              `json:"attributedTo,omitzero"     bson:"attributedTo,omitempty"`         // List of people who are attributed to this document
+	Content            Content                 `json:"content,omitzero"          bson:"content,omitempty"`              // Body content object for this Stream.
+	ContentRestricted  Content                 `json:"contentRestricted,omitzero" bson:"contentRestricted,omitempty"`   // Body content below the paywall, readable only by the roles that can see restricted content. Never in summaries or federated documents.
+	Widgets            set.Slice[StreamWidget] `json:"widgets,omitzero"          bson:"widgets,omitempty"`              // Additional widgets to include when building this Stream.
+	Hashtags           sliceof.String          `json:"hashtags,omitzero"         bson:"hashtags,omitempty"`             // DEPRECATED: superseded by Tags. Dual-written for one release; see projects/TAGS-UNIFICATION.md
+	Tags               TagList                 `json:"tags"                      bson:"tags,omitempty"`                 // All tags on this document -- #hashtags and @mentions -- with their AS2 types
+	Location           geo.Address             `json:"location,omitzero"         bson:"location,omitempty"`             // Location assigned to this stream
+	Data               mapof.Any               `json:"data,omitzero"             bson:"data,omitempty"`                 // Set of data to populate into the Template.  This is validated by the JSON-Schema of the Template.
+	StartDate          datetime.DateTime       `json:"startDate,omitzero"        bson:"startDate,omitempty"`            // Date/Time to publish as a "start date" for this Stream (semantics are dependent on the Template)
+	EndDate            datetime.DateTime       `json:"endDate,omitzero"          bson:"endDate,omitempty"`              // Date/Time to publish as an "end date" for this Stream (semantics are dependent on the Template)
+	Syndication        delta.Slice[string]     `json:"syndication,omitzero"      bson:"syndication,omitempty"`          // List of external services that this Stream has been syndicated to.
+	MovedTo            string                  `json:"movedTo"                   bson:"movedTo,omitempty"`              // If present, then this stream has been moved to a new location.
+	Shuffle            int64                   `json:"shuffle,omitzero"          bson:"shuffle"`                        // Random number used to shuffle the order of Streams in a list.
+	PublishDate        int64                   `json:"publishDate,omitzero"      bson:"publishDate"`                    // Unix epoch SECONDS when this document is/was/will be first available on the domain (0 = unpublished; math.MaxInt64 = not yet scheduled).
+	UnPublishDate      int64                   `json:"unpublishDate,omitzero"    bson:"unpublishDate"`                  // Unix epoch SECONDS when this document will no longer be available on the domain (math.MaxInt64 = never).
+	IsFeatured         bool                    `json:"isFeatured,omitzero"       bson:"isFeatured"`                     // TRUE if this Stream is featured by its parent container.
+	IsSubscribable     bool                    `json:"isSubscribable,omitzero"   bson:"isSubscribable"`                 // TRUE if this Stream uses the Products service to determine access rights.
+	ReplyPolicy        string                  `json:"replyPolicy,omitzero"      bson:"replyPolicy,omitempty"`          // Who may reply: ReplyPolicyEveryone (or empty) or ReplyPolicyNobody.  Enforced when an inbound reply is recorded.
+	QuotePolicy        string                  `json:"quotePolicy,omitzero"      bson:"quotePolicy,omitempty"`          // Who may quote THIS post, when its author chose (QuotePolicyEveryone, QuotePolicyFollowers, QuotePolicyNobody); empty uses QuotePolicyDefault.  See EffectiveQuotePolicy.
+	QuotePolicyDefault string                  `json:"quotePolicyDefault,omitzero" bson:"quotePolicyDefault,omitempty"` // The quote policy this post inherits: its Artifact's (shareWithChildren), or its author's account default when it was created.  Empty means everyone.
+	SearchScope        string                  `json:"searchScope,omitzero"      bson:"searchScope,omitempty"`          // Who may find this Stream in search (FEP-268d): SearchScopeInherit (empty), Public, Followers, or None.  Never wider than its author's default or its audience; see StreamSearchScope.
+	ReplyCount         int                     `json:"replyCount"                bson:"replyCount"`                     // Denormalized count of replies to this Stream (maintained by the Stream service's reply funnel).
+	QuoteCount         int                     `json:"quoteCount"                bson:"quoteCount"`                     // Denormalized count of live QuoteAuthorizations for this Stream (maintained by the QuoteAuthorization service).
+	LikeCount          int                     `json:"likeCount"                 bson:"likeCount"`                      // Denormalized count of "Like" responses to this Stream (maintained by the Response service).
+	DislikeCount       int                     `json:"dislikeCount"              bson:"dislikeCount"`                   // Denormalized count of "Dislike" responses to this Stream (maintained by the Response service).
+	ShareCount         int                     `json:"shareCount"                bson:"shareCount"`                     // Denormalized count of "Announce" (share) responses to this Stream (maintained by the Response service).
+	Poll               StreamPoll              `json:"poll,omitzero"             bson:"poll,omitempty"`                 // A poll attached to this Stream, published as an ActivityPub Question.  Its votes live in the PollVote collection.
 
 	// Deprecated: Permissions maps UserIDs/GroupIDs into Roles for this Stream.
 	// Permissions mapof.Object[sliceof.String] `json:"" bson:"permissions,omitempty"`
@@ -308,23 +311,90 @@ func (stream Stream) RefusesReplies() bool {
 	return stream.ReplyPolicy == ReplyPolicyNobody
 }
 
-// InteractionPolicyJSONLD returns this Stream's reply policy as GoToSocial's "interactionPolicy":
-// Public when anyone may reply, and otherwise only its author.  Closed is never an empty list, which
-// JSON-LD canonicalization would read as a missing policy, meaning Public.
+// EffectiveQuotePolicy returns who may quote this Stream: the post's own choice, else the policy it
+// inherits (its Artifact's, or its author's default when it was created), else everyone.  A Stream that
+// is not public may be quoted by nobody, whatever was chosen, so a quote never shows a post to a wider
+// audience than the post's own (FEP-044f, "Security considerations"), as Mastodon downgrades a private
+// post's policy.
+func (stream Stream) EffectiveQuotePolicy() string {
+
+	if !stream.DefaultAllowAnonymous() {
+		return QuotePolicyNobody
+	}
+
+	return ChosenQuotePolicy(stream.QuotePolicy, stream.QuotePolicyDefault)
+}
+
+// ChosenQuotePolicy returns the first valid policy of `choices`, or everyone when none is.  An unknown value
+// (from a newer server, or a hand-edited record) is passed over rather than read as "nobody" or "everyone".
+func ChosenQuotePolicy(choices ...string) string {
+
+	for _, choice := range choices {
+		switch choice {
+		case QuotePolicyEveryone, QuotePolicyFollowers, QuotePolicyNobody:
+			return choice
+		}
+	}
+
+	return QuotePolicyEveryone
+}
+
+// AcceptsQuotes returns TRUE if anyone besides the author may quote this Stream (FEP-044f), at least
+// with the right relationship: it is public, and its policy is not "nobody".  A paywalled Stream is
+// quotable too, because every quote shows only what the Stream publishes (PublishedContentHTML): the
+// preview and a "Continue reading" link.  Whether it is published is checked where a QuoteRequest is
+// answered, because that depends on the clock.
+func (stream Stream) AcceptsQuotes() bool {
+	return stream.EffectiveQuotePolicy() != QuotePolicyNobody
+}
+
+// QuoteApprovalJSONLD returns who is approved to quote this Stream at once, as FEP-044f's
+// canQuote.automaticApproval: Public for everyone, the author's followers collection for followers (as
+// Mastodon writes it), and otherwise only the author.  Emissary never publishes manualApproval, because it
+// has no manual review.
+func (stream Stream) QuoteApprovalJSONLD() []string {
+
+	switch stream.EffectiveQuotePolicy() {
+
+	case QuotePolicyEveryone:
+		return []string{vocab.NamespaceActivityStreamsPublic}
+
+	case QuotePolicyFollowers:
+		if stream.AttributedTo.ProfileURL != "" {
+			return []string{stream.AttributedTo.ProfileURL + "/pub/followers"}
+		}
+	}
+
+	return []string{stream.AttributedTo.ProfileURL}
+}
+
+// InteractionPolicyJSONLD returns this Stream's reply and quote policies as GoToSocial's
+// "interactionPolicy": for replies, Public when anyone may reply and otherwise only its author; for quotes,
+// QuoteApprovalJSONLD.  Closed is never an empty list, which JSON-LD canonicalization would read as a
+// missing policy: for canReply that means Public, and for canQuote it means nobody (FEP-044f), which
+// Mastodon reads the same way.
 // RULE: Public is the full IRI, because GoToSocial matches no compact form (REPLY-CONTROLS §1.3)
 func (stream Stream) InteractionPolicyJSONLD() mapof.Any {
 
-	automaticApproval := []string{vocab.NamespaceActivityStreamsPublic}
-
-	if !stream.AcceptsReplies() {
-		automaticApproval = []string{stream.AttributedTo.ProfileURL}
-	}
-
 	return mapof.Any{
 		vocab.PropertyCanReply: mapof.Any{
-			vocab.PropertyAutomaticApproval: automaticApproval,
+			vocab.PropertyAutomaticApproval: stream.approvalList(stream.AcceptsReplies()),
+		},
+		vocab.PropertyCanQuote: mapof.Any{
+			vocab.PropertyAutomaticApproval: stream.QuoteApprovalJSONLD(),
 		},
 	}
+}
+
+// approvalList returns an automaticApproval list: Public when the interaction is open, and otherwise
+// the author alone (FEP-044f: "SHOULD contain the object author's identifier as its single value")
+func (stream Stream) approvalList(open bool) []string {
+
+	if open {
+		return []string{vocab.NamespaceActivityStreamsPublic}
+	}
+
+	return []string{stream.AttributedTo.ProfileURL}
 }
 
 // DefaultAllowAnonymous returns TRUE if a Stream's default action (VIEW)
@@ -550,6 +620,10 @@ func (stream Stream) Toot(host string) object.Status {
 		FavouritesCount: stream.LikeCount,
 		ReblogsCount:    stream.ShareCount,
 		RepliesCount:    stream.ReplyCount,
+		QuotesCount:     stream.QuoteCount,
+
+		// Who may quote this Stream (FEP-044f), as Mastodon 4.5 shows it
+		QuoteApproval: stream.QuoteApprovalToot(),
 	}
 }
 
@@ -701,6 +775,8 @@ func (stream *Stream) Update(other Stream) {
 	stream.UnPublishDate = other.UnPublishDate
 	stream.IsFeatured = other.IsFeatured
 	stream.ReplyPolicy = other.ReplyPolicy
+	stream.QuotePolicy = other.QuotePolicy
+	stream.QuotePolicyDefault = other.QuotePolicyDefault
 	stream.SearchScope = other.SearchScope
 	stream.Journal = other.Journal
 }

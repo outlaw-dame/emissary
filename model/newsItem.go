@@ -28,6 +28,9 @@ type NewsItem struct {
 	URL                 string                     `json:"url"         bson:"url"`                                   // URL of this NewsItem
 	Context             string                     `json:"context"     bson:"context,omitempty"`                     // The context of this NewsItem (e.g. the conversation thread)
 	InReplyTo           string                     `json:"inReplyTo"   bson:"inReplyTo,omitempty"`                   // URL this message is in reply to
+	Quote               string                     `json:"quote"       bson:"quote,omitempty"`                       // URL of the post this one quotes (FEP-044f `quote`, a compatible property, or an FEP-dd4b Announce's object)
+	QuoteState          string                     `json:"quoteState"  bson:"quoteState,omitempty"`                  // Whether the quoted author consented: one of the QuoteState* values
+	QuoteAuthorization  string                     `json:"quoteAuthorization" bson:"quoteAuthorization,omitempty"`   // URL of the FEP-044f stamp this post names, which VerifyQuote checked
 	Response            id.Map                     `json:"response"    bson:"response,omitempty"`                    // Map of responses: Like, Dislike, Announce, etc.
 	StateID             string                     `json:"stateId"     bson:"stateId"`                               // StateID of this message (UNREAD,READ,MUTED,NEW-REPLIES)
 	PublishDate         int64                      `json:"publishDate" bson:"publishDate,omitempty"`                 // Unix epoch SECONDS when this NewsItem was published
@@ -51,7 +54,7 @@ func NewNewsItem() NewsItem {
 
 // NewsItemFields returns the database fields required to populate a NewsItem
 func NewsItemFields() []string {
-	return []string{"_id", "userId", "socialRole", "origin", "url", "folderId", "matchedTags", "publishDate", "rank", "response", "stateId", "readDate", "createDate", "updateDate"}
+	return []string{"_id", "userId", "socialRole", "origin", "url", "folderId", "matchedTags", "publishDate", "rank", "response", "stateId", "readDate", "quote", "quoteState", "quoteAuthorization", "createDate", "updateDate"}
 }
 
 // Fields returns the database fields required to populate a NewsItem

@@ -144,6 +144,34 @@ func TestApplyInheritedPermissions_SearchScope(t *testing.T) {
 	require.Equal(t, model.SearchScopeNone, model.StreamSearchScope(&child, &author), "a private item is never searchable")
 }
 
+// TestApplyInheritedPermissions_QuotePolicy pins that a child takes its parent's own quote choice as its default,
+// keeps its own choice over it, and keeps the default it already has (its author's) while the parent chooses
+// nothing ("Your default")
+func TestApplyInheritedPermissions_QuotePolicy(t *testing.T) {
+
+	parent := model.NewStream()
+
+	child := model.NewStream()
+	child.QuotePolicyDefault = model.QuotePolicyFollowers // the author's account default, stamped at creation
+
+	applyInheritedPermissions(&child, &parent)
+	require.Equal(t, model.QuotePolicyFollowers, child.QuotePolicyDefault, "a parent on \"Your default\" leaves the author's default in place")
+
+	parent.QuotePolicy = model.QuotePolicyNobody
+	applyInheritedPermissions(&child, &parent)
+	require.Equal(t, model.QuotePolicyNobody, child.QuotePolicyDefault)
+
+	child.QuotePolicy = model.QuotePolicyEveryone
+	applyInheritedPermissions(&child, &parent)
+	require.Equal(t, model.QuotePolicyEveryone, child.QuotePolicy, "the child's own choice survives")
+	require.Equal(t, model.QuotePolicyEveryone, model.ChosenQuotePolicy(child.QuotePolicy, child.QuotePolicyDefault))
+
+	// A parent's own choice is part of its sharing, so changing it pushes to the children
+	a, b := model.NewStream(), model.NewStream()
+	b.QuotePolicy = model.QuotePolicyFollowers
+	require.False(t, sameSharing(&a, &b))
+}
+
 // TestStreamSharingChanged_SkipsWithoutAComparison pins that a new Stream, or one whose Template does not
 // share with children, never reads its saved copy and never pushes.
 func TestStreamSharingChanged_SkipsWithoutAComparison(t *testing.T) {
@@ -154,11 +182,11 @@ func TestStreamSharingChanged_SkipsWithoutAComparison(t *testing.T) {
 	service := NewStream()
 	stream := model.NewStream()
 
-	changed, err := service.sharingChanged(session, &model.Template{}, &stream, false)
+	changed, _, err := service.sharingChanged(session, &model.Template{}, &stream, false)
 	require.Nil(t, err)
 	require.False(t, changed, "a Template without shareWithChildren")
 
-	changed, err = service.sharingChanged(session, &model.Template{ShareWithChildren: true}, &stream, true)
+	changed, _, err = service.sharingChanged(session, &model.Template{ShareWithChildren: true}, &stream, true)
 	require.Nil(t, err)
 	require.False(t, changed, "a new Stream has no children")
 }

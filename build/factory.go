@@ -64,6 +64,7 @@ type Factory interface {
 	TagFollow() *service.TagFollow
 	Recommendation() *service.Recommendation
 	FeatureAuthorization() *service.FeatureAuthorization
+	QuoteAuthorization() *service.QuoteAuthorization
 	Privilege() *service.Privilege
 	Template() *service.Template
 	Theme() *service.Theme

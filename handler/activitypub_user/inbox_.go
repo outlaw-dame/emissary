@@ -131,6 +131,17 @@ func PostInbox(ctx *steranko.Context, factory *service.Factory, session data.Ses
 		return ctx.String(http.StatusOK, "")
 	}
 
+	// A FEP-044f QuoteRequest is answered by a post-commit task, before anything is stored or routed, because it
+	// names its object by a URL that storing or routing would fetch (see inbox_quote.go)
+	if handled, err := inbox_QuoteRequest(context, activity); handled {
+
+		if err != nil {
+			return derp.Wrap(err, location, "Handling FEP-044f QuoteRequest", activity.ID())
+		}
+
+		return ctx.String(http.StatusAccepted, "")
+	}
+
 	// RULE: A muted actor's plain (non-MLS) direct message is accepted but never stored (4B):
 	// invisible to the sender, gone for the viewer, and idempotent on redelivery (no row, no dedup
 	// hit). Returning here also skips notifications and routing, which follow storage.

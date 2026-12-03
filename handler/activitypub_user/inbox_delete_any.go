@@ -2,6 +2,7 @@ package activitypub_user
 
 import (
 	"github.com/EmissarySocial/emissary/handler/activitypub"
+	"github.com/EmissarySocial/emissary/service"
 	"github.com/benpate/derp"
 	"github.com/benpate/hannibal/streams"
 	"github.com/benpate/hannibal/vocab"
@@ -12,6 +13,32 @@ func init() {
 	inboxRouter.Add(vocab.ActivityTypeDelete, vocab.Any, func(context Context, activity streams.Document) error {
 
 		const location = "handler.activitypub_user.inbox_DeleteAny"
+
+		// RULE: A Delete of a FEP-044f QuoteAuthorization revokes it, public or not: every quote in this User's
+		// newsfeed that relies on it is no longer approved.  Only an embedded stamp is recognized, so nothing is
+		// fetched, and only one on the sender's own origin counts (D19).
+		if object := activity.Get(vocab.PropertyObject); !object.IsString() && service.IsQuoteAuthorizationType(object.Type()) {
+
+			if !activitypub.IsSameOrigin(activity.ActorID(), object.ID()) {
+				return derp.Forbidden(location, "Actor and QuoteAuthorization must share the same origin", activity.ActorID(), object.ID())
+			}
+
+			if err := context.factory.NewsFeed().RevokeQuoteAuthorization(context.session, context.user.UserID, object.ID()); err != nil {
+				return derp.Wrap(err, location, "Revoking quotes", object.ID())
+			}
+
+			_ = context.factory.ActivityStream().UserClient(context.user.UserID).Delete(object.ID())
+			return nil
+		}
+
+		// RULE: A Delete may also name a stamp by its URL alone, with no type to recognize it by.  Every item
+		// that relies on a stamp with that URL, on the sender's own origin, is revoked: one indexed update that
+		// matches nothing for any other Delete, and nothing is fetched.  The Delete then goes on as usual.
+		if object := activity.Get(vocab.PropertyObject); object.IsString() && activitypub.IsSameOrigin(activity.ActorID(), object.ID()) {
+			if err := context.factory.NewsFeed().RevokeQuoteAuthorization(context.session, context.user.UserID, object.ID()); err != nil {
+				return derp.Wrap(err, location, "Revoking quotes", object.ID())
+			}
+		}
 
 		// RULE: No further processing required for non-public activities
 		if activity.NotPublic() {

@@ -51,6 +51,8 @@ func notificationTitle(notification *model.Notification) string {
 		return actor + " added you to a Collection"
 	case model.NotificationTypePoll:
 		return "A poll has ended"
+	case model.NotificationTypeQuote:
+		return actor + " quoted your post"
 	default:
 		return actor
 	}

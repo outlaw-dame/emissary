@@ -751,6 +751,8 @@ func makeApplicationRoutes(factory *server.Factory, e *echo.Echo) {
 	e.HEAD("/@:userId/pub/featuredCollections/recommends", handler.WithUser(factory, ap_user.GetRecommendsCollection))
 	e.GET("/@:userId/pub/featureAuthorizations/:authorizationId", handler.WithUser(factory, ap_user.GetFeatureAuthorization))
 	e.HEAD("/@:userId/pub/featureAuthorizations/:authorizationId", handler.WithUser(factory, ap_user.GetFeatureAuthorization))
+	e.GET("/@:userId/pub/quoteAuthorizations/:authorizationId", handler.WithUser(factory, ap_user.GetQuoteAuthorization))
+	e.HEAD("/@:userId/pub/quoteAuthorizations/:authorizationId", handler.WithUser(factory, ap_user.GetQuoteAuthorization))
 	e.GET("/@:userId/pub/followers", handler.WithUser(factory, ap_user.GetFollowersCollection))
 	e.HEAD("/@:userId/pub/followers", handler.WithUser(factory, ap_user.GetFollowersCollection))
 	e.GET("/@:userId/pub/following", handler.WithUser(factory, ap_user.GetFollowingCollection))

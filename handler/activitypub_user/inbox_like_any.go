@@ -1,10 +1,12 @@
 package activitypub_user
 
 import (
+	"strings"
 	"time"
 
 	"github.com/EmissarySocial/emissary/handler/activitypub"
 	"github.com/EmissarySocial/emissary/model"
+	"github.com/EmissarySocial/emissary/service"
 	"github.com/EmissarySocial/emissary/tools/postcommit"
 	"github.com/benpate/derp"
 	"github.com/benpate/hannibal/streams"
@@ -39,6 +41,15 @@ func inbox_LikeOrAnnounce(context Context, activity streams.Document) error {
 	// Accept only when the activity is a private message to us, a self-message, or comes from an
 	// actor we Follow (see COLLECTIONS-REDESIGN.md D8). `following` is nil for the first two cases.
 	following, accepted := isMessageAllowed(context, activity, actorID)
+
+	// RULE: An FEP-dd4b quote of one of this server's posts is accepted from anyone, because its consent is
+	// decided by the quoted post's policy (QuoteAuthorization.ReceiveQuoteAnnounce), not by who the User
+	// follows.  Only the object's id is read here; the task loads it.
+	isQuote := service.IsQuoteAnnounce(activity)
+
+	if !accepted && isQuote && isLocalObject(context, activity.Object().ID()) {
+		accepted = true
+	}
 
 	if !accepted {
 		// SILENT DROP: return success (not an error — a 5xx makes the sender retry a delivery we
@@ -86,6 +97,10 @@ func inbox_LikeOrAnnounce(context Context, activity streams.Document) error {
 	// fetch used to roll this transaction back and lose the delivery, and every failure made the relay
 	// back off from this host.  The task retries a failed fetch instead.
 	args := reactionTaskArgs(context.factory.Hostname(), context.user.UserID.Hex(), activity, following, disposition.IsMuted())
+
+	if isQuote {
+		args["quote"] = true
+	}
 	postcommit.Publish(context.session, context.factory.Queue(), "ProcessInboxReaction", args)
 
 	// Success.
@@ -111,6 +126,19 @@ func reactionTaskArgs(hostname string, userID string, activity streams.Document,
 	}
 
 	return args
+}
+
+// isLocalObject returns TRUE when an object id names something on this server (by origin alone; nothing is
+// loaded)
+func isLocalObject(context Context, objectID string) bool {
+
+	host := context.factory.Host()
+
+	if (objectID == "") || (host == "") {
+		return false
+	}
+
+	return strings.HasPrefix(objectID, host+"/")
 }
 
 // isMessageAllowed decides whether an inbound activity is allowed into this User's inbox, per D8.

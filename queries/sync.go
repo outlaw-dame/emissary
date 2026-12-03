@@ -218,6 +218,10 @@ func SyncDomainIndexes(ctx context.Context, session *mongo.Database) { // NOSONA
 		derp.Report(err)
 	}
 
+	if err := sync.QuoteAuthorization(ctx, session); err != nil {
+		derp.Report(err)
+	}
+
 	if err := sync.SearchResult(ctx, session); err != nil {
 		derp.Report(err)
 	}

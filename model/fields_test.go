@@ -81,6 +81,7 @@ func TestFieldProjections(t *testing.T) {
 		{"TagFollow", TagFollow{}, TagFollowFields()},
 		{"Recommendation", Recommendation{}, RecommendationFields()},
 		{"FeatureAuthorization", FeatureAuthorization{}, FeatureAuthorizationFields()},
+		{"QuoteAuthorization", QuoteAuthorization{}, QuoteAuthorizationFields()},
 		{"SuggestionDismissal", SuggestionDismissal{}, SuggestionDismissalFields()},
 		{"UserSummary", UserSummary{}, UserSummaryFields()},
 		{"Webhook", Webhook{}, WebhookFields()},

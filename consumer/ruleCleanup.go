@@ -53,6 +53,12 @@ func RuleCleanup(factory *service.Factory, session data.Session, args mapof.Any)
 		if err := ruleCleanup_newsfeed(factory, session, userID, args); err != nil {
 			return queue.Error(derp.Wrap(err, location, "Purging NewsItems"))
 		}
+
+		// A blocked or muted account may no longer quote this User's posts: its stamps are revoked, and
+		// each revocation sends one Delete (FEP-044f).  This reads only local rows.
+		if err := factory.QuoteAuthorization().RevokeForMatchKey(session, userID, matchKey); err != nil {
+			return queue.Error(derp.Wrap(err, location, "Revoking QuoteAuthorizations"))
+		}
 	}
 
 	// BLOCK-only passes: notifications, collection entries, and relationship pausing

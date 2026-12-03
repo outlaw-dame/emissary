@@ -105,6 +105,12 @@ func (consumer Consumer) Run(task queue.Task) queue.Result {
 	case "ProcessInboxReaction":
 		return WithUser(consumer.serverFactory, args, ProcessInboxReaction)
 
+	case service.TaskProcessQuoteRequest:
+		return WithUser(consumer.serverFactory, args, ProcessQuoteRequest)
+
+	case service.TaskVerifyQuote:
+		return WithUser(consumer.serverFactory, args, VerifyQuote)
+
 	case "PollFollowing-Record":
 		return WithFollowing(consumer.serverFactory, args, PollFollowing_Record)
 

@@ -114,6 +114,9 @@ func ExecutableStep(stepInfo step.Step) Step {
 	case step.RemoveFeatureSelf:
 		return StepRemoveFeatureSelf(s)
 
+	case step.DetachQuote:
+		return StepDetachQuote(s)
+
 	case step.EditPoll:
 		return StepEditPoll(s)
 
