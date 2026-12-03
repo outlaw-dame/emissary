@@ -80,11 +80,19 @@ func idList(value streams.Document, maximum int) []string {
 func robotsValue(value streams.Document) string {
 
 	values := make([]string, 0)
+	length := 0
 
 	for item := range value.Range() {
+
+		// Stop once the bound is reached, so a long remote list is not joined whole
+		if length > xRobotsTagMaxLength {
+			break
+		}
+
 		if item.IsString() {
 			if text := strings.TrimSpace(item.String()); text != "" {
 				values = append(values, text)
+				length += len(text) + 2
 			}
 		}
 	}
@@ -95,7 +103,8 @@ func robotsValue(value streams.Document) string {
 		result = result[:xRobotsTagMaxLength]
 	}
 
-	return result
+	// Never keep half of a character, or invalid UTF-8 from the remote server
+	return strings.ToValidUTF8(result, "")
 }
 
 // isTruthy reads SPC the way FEP-5e53 writes it (1), and also TRUE and "1"

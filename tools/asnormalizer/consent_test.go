@@ -1,7 +1,9 @@
 package asnormalizer
 
 import (
+	"encoding/json"
 	"fmt"
+	"unicode/utf8"
 	"testing"
 
 	"github.com/EmissarySocial/emissary/model"
@@ -110,4 +112,69 @@ func TestConsentSignals_NamesMatchModel(t *testing.T) {
 	require.Equal(t, model.PropertySearchableBy, propertySearchableBy)
 	require.Equal(t, model.PropertyXRobotsTag, propertyXRobotsTag)
 	require.Equal(t, model.PropertySPC, propertySPC)
+}
+
+// TestRobotsValue_BoundsAndValidUTF8 cuts a long value at its bound without leaving half a character, and
+// drops invalid UTF-8, which a database string cannot hold
+func TestRobotsValue_BoundsAndValidUTF8(t *testing.T) {
+
+	long := make([]any, 0, 10000)
+	for range 10000 {
+		long = append(long, "noéai")
+	}
+
+	value := robotsValue(streams.NewDocument(long))
+	require.LessOrEqual(t, len(value), xRobotsTagMaxLength)
+	require.True(t, utf8.ValidString(value))
+
+	require.Equal(t, "noai", robotsValue(streams.NewDocument("noai\xff")))
+}
+
+// FuzzConsentSignals reads any JSON value as each signal without panicking, and keeps only bounded,
+// well-formed results
+func FuzzConsentSignals(f *testing.F) {
+
+	for _, seed := range []string{
+		`"https://www.w3.org/ns/activitystreams#Public"`,
+		`["a", {"id": "b"}, [], {}, null, 1, true]`,
+		`"noai, noimageai"`,
+		`["noai", ["noindex"], {"x": 1}]`,
+		`1`, `"1"`, `"true"`, `false`, `null`, `{}`, `[]`,
+	} {
+		f.Add(seed)
+	}
+
+	f.Fuzz(func(t *testing.T, input string) {
+
+		var value any
+		if err := json.Unmarshal([]byte(input), &value); err != nil {
+			return
+		}
+
+		result := make(map[string]any)
+		applyConsentSignals(streams.NewDocument(map[string]any{
+			propertySearchableBy: value,
+			propertyXRobotsTag:   value,
+			propertySPC:          value,
+			propertySecGPC:       value,
+		}), result)
+
+		if ids, ok := result[propertySearchableBy]; ok {
+			list := ids.([]string)
+			require.NotEmpty(t, list, "[] is never kept")
+			require.LessOrEqual(t, len(list), searchableByMaxValues)
+		}
+
+		if robots, ok := result[propertyXRobotsTag]; ok {
+			text := robots.(string)
+			require.NotEmpty(t, text)
+			require.LessOrEqual(t, len(text), xRobotsTagMaxLength)
+			require.True(t, utf8.ValidString(text))
+			require.LessOrEqual(t, len(model.ParseRobotsDirectives(text)), 16)
+		}
+
+		if spc, ok := result[propertySPC]; ok {
+			require.Equal(t, true, spc)
+		}
+	})
 }
