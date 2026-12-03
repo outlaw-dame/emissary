@@ -499,41 +499,6 @@ func (service *Collection) LoadLocalByURL(session data.Session, url string, coll
 	return nil
 }
 
-// AddToContext adds itemURI to the local conversation context published at contextURL.  It does
-// nothing when the context is on another server, no longer exists, or is not a context.  Adding is
-// idempotent (SaveUnique, behind the unique (collectionId, uri) index), so a reply that also
-// arrives through an inbox is still listed once.
-func (service *Collection) AddToContext(session data.Session, contextURL string, itemURI string, inReplyTo string) error {
-
-	const location = "service.Collection.AddToContext"
-
-	if contextURL == "" || itemURI == "" {
-		return nil
-	}
-
-	collection := model.NewCollection()
-
-	if err := service.LoadLocalByURL(session, contextURL, &collection); err != nil {
-
-		if derp.IsNotFound(err) {
-			return nil
-		}
-
-		return derp.Wrap(err, location, "Loading context collection", "context: "+contextURL)
-	}
-
-	// RULE: Only a conversation context takes items through this path
-	if collection.CollectionType != model.CollectionTypeContext {
-		return nil
-	}
-
-	if err := service.AddItem(session, &collection, itemURI, inReplyTo); err != nil {
-		return derp.Wrap(err, location, "Adding item to context", "context: "+contextURL, "item: "+itemURI)
-	}
-
-	return nil
-}
-
 // RemoveFromContext takes a deleted Stream out of the local conversation context published at
 // contextURL.  A Stream that started the conversation owns its context, so the whole context goes
 // with it (FEP-7888: deleting a context MAY delete what is in it).  Any other Stream only inherited

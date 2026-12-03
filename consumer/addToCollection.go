@@ -130,6 +130,18 @@ func addToCollection_Continue(factory *service.Factory, session data.Session, ac
 		return queue.Failure(derp.Forbidden(location, "Actor does not have permission to add to this collection", "collectionID: "+collectionID.Hex(), "userID: "+userID.Hex(), "actorID: "+actorID))
 	}
 
+	// RULE: A conversation context is curated (FEP-7888): a document that names it has only
+	// claimed to belong.  Its owner's rules decide, in code, so every context in the database is
+	// covered whatever its stored Write policy.  A refusal is permanent and not an error.
+	if collection.CollectionType == model.CollectionTypeContext {
+
+		if _, err := factory.Stream().AdmitToContext(session, &collection, url, inReplyTo, actorID); err != nil {
+			return queue.Error(derp.Wrap(err, location, "Adding item to context", collectionID.Hex(), url))
+		}
+
+		return queue.Success()
+	}
+
 	// Create a new CollectionItem record
 	if err := collectionService.AddItem(session, &collection, url, inReplyTo); err != nil {
 		return queue.Error(derp.Wrap(err, location, "Adding item to collection", collectionID.Hex(), userID.Hex(), url))
