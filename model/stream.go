@@ -66,6 +66,7 @@ type Stream struct {
 	IsFeatured        bool                    `json:"isFeatured,omitzero"       bson:"isFeatured"`                   // TRUE if this Stream is featured by its parent container.
 	IsSubscribable    bool                    `json:"isSubscribable,omitzero"   bson:"isSubscribable"`               // TRUE if this Stream uses the Products service to determine access rights.
 	ReplyPolicy       string                  `json:"replyPolicy,omitzero"      bson:"replyPolicy,omitempty"`        // Who may reply: ReplyPolicyEveryone (or empty) or ReplyPolicyNobody.  Enforced when an inbound reply is recorded.
+	SearchScope       string                  `json:"searchScope,omitzero"      bson:"searchScope,omitempty"`        // Who may find this Stream in search (FEP-268d): SearchScopeInherit (empty), Public, Followers, or None.  Never wider than its author's default or its audience; see StreamSearchScope.
 	ReplyCount        int                     `json:"replyCount"                bson:"replyCount"`                   // Denormalized count of replies to this Stream (maintained by the Stream service's reply funnel).
 	LikeCount         int                     `json:"likeCount"                 bson:"likeCount"`                    // Denormalized count of "Like" responses to this Stream (maintained by the Response service).
 	DislikeCount      int                     `json:"dislikeCount"              bson:"dislikeCount"`                 // Denormalized count of "Dislike" responses to this Stream (maintained by the Response service).
@@ -700,6 +701,7 @@ func (stream *Stream) Update(other Stream) {
 	stream.UnPublishDate = other.UnPublishDate
 	stream.IsFeatured = other.IsFeatured
 	stream.ReplyPolicy = other.ReplyPolicy
+	stream.SearchScope = other.SearchScope
 	stream.Journal = other.Journal
 }
 

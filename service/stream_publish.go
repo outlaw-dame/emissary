@@ -130,6 +130,11 @@ func (service *Stream) publish_outbox(session data.Session, user *model.User, st
 		activity[vocab.PropertyCC] = cc
 	}
 
+	// The wrapper repeats how the author's content may be used (FEP-5e53), so a server that reads only the
+	// activity still sees it.  Changing these settings later federates only an actor Update; old posts are
+	// not sent again.
+	model.ApplyConsentSignals(activity, model.ActivityConsentSignals(object))
+
 	// Publish to the User's outbox
 	if err := service.publish_outbox_user(session, user, stream, activity); err != nil {
 		return derp.Wrap(err, location, "Publishing to User's outbox")

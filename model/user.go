@@ -60,6 +60,8 @@ type User struct {
 	IsBridgeBluesky      delta.Bool                 `json:"isBridgeBluesky"      bson:"isBridgeBluesky"`             // If TRUE, then allow this user to be bridged to Bluesky
 	IsIndexable          bool                       `json:"isIndexable"          bson:"isIndexable"`                 // If TRUE, then this user's profile can be indexed by search engines.
 	IsDiscoverable       bool                       `json:"isDiscoverable"       bson:"isDiscoverable"`              // If TRUE, this user agreed to be featured in directories, recommendations, and other people's Collections (Mastodon's `discoverable`). FALSE until they opt in.
+	AllowAITraining      bool                       `json:"allowAiTraining"      bson:"allowAiTraining,omitempty"`   // If TRUE, this user allows their profile and posts to be used to train AI. FALSE (the default) publishes "noai, noimageai" and Content-Usage "train-ai=n".
+	PrivacyOptOut        bool                       `json:"privacyOptOut"        bson:"privacyOptOut,omitempty"`     // If TRUE, this user asked that their content not be sold or shared, published as FEP-5e53's SPC (their Global Privacy Control). Off unless they turn it on.
 	AccountType          string                     `json:"accountType"          bson:"accountType,omitempty"`       // Kind of account (see AccountType* constants). Empty reads as AccountTypeStandard.
 	NoRecommend          bool                       `json:"noRecommend"          bson:"noRecommend,omitempty"`       // If TRUE, this user refused to be added to any publication's Recommends list (forms edit it as the inverted, virtual "allowRecommend").
 	RecommendsName       string                     `json:"recommendsName"       bson:"recommendsName,omitempty"`    // Name of this publication's Recommends list (plain text). Federated only as the name of its FeaturedCollection.
@@ -450,6 +452,9 @@ func (user User) GetJSONLD() mapof.Any {
 			}
 		})
 	}
+
+	// Search and AI-use consent (FEP-268d searchableBy, FEP-5e53 xRobotsTag and SPC), from stored settings alone
+	user.applyConsentSignals(result)
 
 	return result
 }

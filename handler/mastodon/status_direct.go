@@ -39,7 +39,7 @@ func postDirectStatus(factory *service.Factory, session data.Session, authorizat
 	}
 
 	content := factory.Content().New(model.ContentFormatText, transaction.Status)
-	activity := newDirectActivity(factory.Host(), user.ActivityPubURL(), content.HTML, transaction.SpoilerText, inReplyTo, mentions, recipients)
+	activity := newDirectActivityWithSignals(factory.Host(), user.ActivityPubURL(), content.HTML, transaction.SpoilerText, inReplyTo, mentions, recipients, model.DirectMessageConsentSignals(user))
 
 	// A poll makes the message a Question, as Mastodon sends a poll in a direct message.  It keeps the
 	// message's addressing, so only the conversation's participants receive it, and only they can vote.
@@ -67,6 +67,13 @@ func postDirectStatus(factory *service.Factory, session data.Session, authorizat
 // newDirectActivity builds the Create activity for a direct message: a Note whose only audience
 // is its recipients, with no Public and no followers collection in its addressing.
 func newDirectActivity(host string, actorURL string, contentHTML string, spoilerText string, inReplyTo string, mentions model.TagList, recipients []string) streams.Document {
+	return newDirectActivityWithSignals(host, actorURL, contentHTML, spoilerText, inReplyTo, mentions, recipients, nil)
+}
+
+// newDirectActivityWithSignals is newDirectActivity with the author's consent signals (FEP-268d, FEP-5e53):
+// all of them on the Note, and xRobotsTag and SPC repeated on the Create, each with the context that
+// declares them.  Nil signals add nothing.
+func newDirectActivityWithSignals(host string, actorURL string, contentHTML string, spoilerText string, inReplyTo string, mentions model.TagList, recipients []string, signals mapof.Any) streams.Document {
 
 	to := make([]any, 0, len(recipients))
 
@@ -102,12 +109,18 @@ func newDirectActivity(host string, actorURL string, contentHTML string, spoiler
 		note[propertySensitive] = true
 	}
 
-	return streams.NewDocument(mapof.Any{
+	model.ApplyConsentSignals(note, signals)
+
+	activity := mapof.Any{
 		vocab.PropertyType:   vocab.ActivityTypeCreate,
 		vocab.PropertyActor:  actorURL,
 		vocab.PropertyTo:     to,
 		vocab.PropertyObject: note,
-	})
+	}
+
+	model.ApplyConsentSignals(activity, model.ActivityConsentSignals(signals))
+
+	return streams.NewDocument(activity)
 }
 
 // directRecipients returns a direct message's resolved @mention tags and the actor URLs it is

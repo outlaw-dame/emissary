@@ -273,7 +273,8 @@ func searchAuthorIDs(streams []model.Stream) []primitive.ObjectID {
 }
 
 // authorConsentsToSearch reports whether a Stream found by search may be shown: a website page is not
-// held to consent, and a User's own post needs its author in the consenting set.
+// held to consent, and a User's own post needs its author in the consenting set and a search scope that
+// does not narrow it.
 func authorConsentsToSearch(stream *model.Stream, consenting map[primitive.ObjectID]bool) bool {
 
 	authorID := model.StreamSearchAuthor(stream)
@@ -282,5 +283,6 @@ func authorConsentsToSearch(stream *model.Stream, consenting map[primitive.Objec
 		return true
 	}
 
-	return consenting[authorID]
+	// RULE: A post whose own search scope (FEP-268d) is narrower than public is not shown
+	return consenting[authorID] && model.StreamSearchScopeAllowsPublic(stream)
 }

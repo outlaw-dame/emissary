@@ -301,8 +301,8 @@ func makeApplicationRoutes(factory *server.Factory, e *echo.Echo) {
 	// A route that must refuse HEAD registers refuseHead explicitly.  server_routes_head_test.go checks all three.
 
 	// Common routes (but not .well-known)
-	e.GET("/robots.txt", handler.RobotsTxt) // https://developers.google.com/search/docs/advanced/robots/create-robots-txt
-	e.HEAD("/robots.txt", handler.RobotsTxt)
+	e.GET("/robots.txt", handler.WithFactory(factory, handler.RobotsTxt)) // https://developers.google.com/search/docs/advanced/robots/create-robots-txt
+	e.HEAD("/robots.txt", handler.WithFactory(factory, handler.RobotsTxt))
 	e.GET("/sitemap.xml", handler.TBD) // https://developers.google.com/search/docs/advanced/sitemaps/build-sitemap
 	e.HEAD("/sitemap.xml", handler.TBD)
 	e.GET("/humans.txt", handler.TBD) // http://humanstxt.org/

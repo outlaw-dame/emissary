@@ -146,9 +146,16 @@ func TestUser_FeaturedCollectionsProperty(t *testing.T) {
 		require.Equal(t, user.ActivityPubFeaturedCollectionsURL(), document[PropertyFeaturedCollections])
 
 		// The term is declared inline, so no JSON-LD reader has to fetch FEP-7aa9's context to read the actor
+		// (The consent signals' terms are appended after it, so look for the entry that defines it.)
 		context := document["@context"].([]any)
-		last := context[len(context)-1].(map[string]any)
-		require.Equal(t, NamespaceFeaturedCollections+PropertyFeaturedCollections, last[PropertyFeaturedCollections].(map[string]any)["@id"])
+		var term map[string]any
+		for _, entry := range context {
+			if entry, ok := entry.(map[string]any); ok && entry[PropertyFeaturedCollections] != nil {
+				term = entry
+			}
+		}
+		require.NotNil(t, term)
+		require.Equal(t, NamespaceFeaturedCollections+PropertyFeaturedCollections, term[PropertyFeaturedCollections].(map[string]any)["@id"])
 		require.NotContains(t, context, ContextFeaturedCollections)
 	}
 }

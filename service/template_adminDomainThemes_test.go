@@ -82,6 +82,11 @@ func (builder adminSettingsBuilder) IsMobile() bool {
 	return false
 }
 
+// AllowAICrawlers returns FALSE, the default: robots.txt asks AI crawlers to stay away
+func (builder adminSettingsBuilder) AllowAICrawlers() bool {
+	return false
+}
+
 // IsDomainStartup returns FALSE, so that no startup banner is drawn
 func (builder adminSettingsBuilder) IsDomainStartup() bool {
 	return false
@@ -108,6 +113,10 @@ func TestAdminDomainThemes_SettingsCard(t *testing.T) {
 	require.Contains(t, html, "Minimal description")
 	require.Contains(t, html, `hx-get="/admin/domain/themes"`)
 	require.NotContains(t, html, "hx-post", "the card changes nothing by itself")
+
+	// The AI-crawler card opens its own modal, and reads the default as blocked
+	require.Contains(t, html, `hx-get="/admin/domain/crawlers"`)
+	require.Contains(t, html, "Asked to stay away")
 
 	// A Domain that has never chosen a theme shows the default one
 	html = renderAdminDomain(t, templateService, "index", adminSettingsBuilder{newAdminThemesBuilder("", "")})

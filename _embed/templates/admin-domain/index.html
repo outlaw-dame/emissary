@@ -16,6 +16,14 @@
 		</div>
 	</div>
 
-	<div class="card padding-sm width-1-3"></div>
+	<div hx-get="/admin/domain/crawlers" class="clickable card padding-sm padding-horizontal width-1-3 flex-row flex-align-center">
+		<div class="flex-grow">
+			<div class="text-sm text-gray">{{icon "robot"}} AI Crawlers</div>
+			<div class="text-lg bold">{{if .AllowAICrawlers}}Allowed{{else}}Asked to stay away{{end}}</div>
+			<div class="text-sm">robots.txt</div>
+
+			<button class="text-xs pos-absolute-top-right">Edit</button>
+		</div>
+	</div>
 	<div class="card padding-sm width-1-3"></div>
 </div>

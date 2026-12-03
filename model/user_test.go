@@ -175,6 +175,11 @@ func TestUser_CalcProfileFingerprint(t *testing.T) {
 	// interactionPolicy.canFeature published from it
 	changes("isDiscoverable", func(u *User) { u.IsDiscoverable = true })
 
+	// The consent signals (FEP-268d searchableBy, FEP-5e53 xRobotsTag and SPC) federate one Update when a
+	// User changes them, and none otherwise: each is derived from a stored setting alone
+	changes("allowAiTraining", func(u *User) { u.AllowAITraining = true })
+	changes("privacyOptOut", func(u *User) { u.PrivacyOptOut = true })
+
 	// Fields peers can NOT see -> fingerprint unchanged -> no Update on login-adjacent
 	// saves. location and isPublic are deliberate: neither appears in GetJSONLD today,
 	// and isPublic affects only the Update's ADDRESSING.

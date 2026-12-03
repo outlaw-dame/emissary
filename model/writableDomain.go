@@ -92,6 +92,23 @@ func (writableDomain *WritableDomain) GetPointer(name string) (any, bool) {
  * Setter Interfaces
  *********************************/
 
+// SetBool writes the named property. Implements schema.BoolSetter.
+func (writableDomain *WritableDomain) SetBool(name string, value bool) bool {
+
+	switch name {
+
+	case "allowAiCrawlers":
+		writableDomain.AllowAICrawlers = value
+		return true
+
+	case "blockAiCrawlers":
+		writableDomain.AllowAICrawlers = !value
+		return true
+	}
+
+	return false
+}
+
 // SetString writes the named property. Implements schema.StringSetter.
 func (writableDomain *WritableDomain) SetString(name string, value string) bool {
 
