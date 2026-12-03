@@ -41,15 +41,9 @@ func GetCollection(ctx *steranko.Context, factory *service.Factory, session data
 	}
 
 	// Serve "the collection", which is the full reply chain that matches this collection url.
-	// RULE: Items carry their Collection's ParentID, never the UserID: a conversation context's
-	// items belong to the Stream that started it, so a query keyed on the UserID served every
-	// context empty.  A Collection with no parent (one created through C2S) keeps the UserID.
 	collectionItemService := factory.CollectionItem()
 	itemRecord := record
-
-	if itemRecord.ParentID.IsZero() {
-		itemRecord.ParentID = user.UserID
-	}
+	itemRecord.ParentID = userCollectionItemParentID(&record, user.UserID)
 
 	return collection.Serve(ctx,
 		collectionURL,
@@ -57,6 +51,21 @@ func GetCollection(ctx *steranko.Context, factory *service.Factory, session data
 		collectionItemService.CollectionIteratorFor(session, &itemRecord, exp.All()),
 		collection.WithAttributedTo(userActivityPubURL),
 	)
+}
+
+// userCollectionItemParentID returns the parentId that keys the items this route serves for a
+// Collection.  RULE: A conversation context's items carry its ParentID (the Stream that started
+// it), so a query keyed on the UserID served every context empty.  Every other Collection keeps the
+// UserID, as before: a Stream's Likes, Dislikes, and Shares are created readable by Public whatever
+// the Stream's own sharing, and are served (with the Stream's permissions) only by the Stream's own
+// routes.  Keyed on their ParentID here, any of them would be listed to anyone who named its id.
+func userCollectionItemParentID(record *model.Collection, userID primitive.ObjectID) primitive.ObjectID {
+
+	if (record.CollectionType == model.CollectionTypeContext) && !record.ParentID.IsZero() {
+		return record.ParentID
+	}
+
+	return userID
 }
 
 // canViewCollection returns TRUE if the requesting actor may read the given Collection: the
