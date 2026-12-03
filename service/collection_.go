@@ -373,7 +373,7 @@ func (service *Collection) AddItem(session data.Session, collection *model.Colle
 	// idempotent across servers.  `totalItems` is counted when the collection is served, never
 	// stored here: see CountItems.
 	if err := service.collectionItemService.SaveUnique(session, &collectionItem, ""); err != nil {
-		return derp.Wrap(err, location, "Saving collection item", collectionItem)
+		return derp.Wrap(err, location, "Saving collection item", "collectionId: "+collection.CollectionID.Hex(), "uri: "+itemURI)
 	}
 
 	// Success
