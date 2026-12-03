@@ -1,5 +1,5 @@
 {{- /*
-	shares-list.html renders the "Boosts" notification list (ANNOUNCE).  The shares-list
+	shares-list.html renders the "Boosts" notification list (ANNOUNCE, and QUOTE: a quote of the User's post).  The shares-list
 	action bakes ?type=ANNOUNCE into the request, so the .Notifications query is already
 	filtered to that type; ?createDate= drives the infinite scroll.  The row markup is inlined
 	here (rather than a shared row partial) so this page can format its own content.
@@ -25,7 +25,8 @@
 
 		{{- else -}}
 		{{- $actor := $notification.Actor -}}
-		<a href="{{$notification.ObjectURL}}"
+		<!-- A quote opens the quoted post's Quotes, where its author can detach it from the quote -->
+		<a href="{{if and (eq $notification.Type `QUOTE`) (ne `` $notification.InReplyTo)}}{{$notification.InReplyTo}}?tab=quotes{{else}}{{$notification.ObjectURL}}{{end}}"
 			class="text-nocolor notification flex-row flex-align-center padding-vertical hover-trigger {{if $notification.NotRead}}unread{{end}}"
 			role="link">
 
@@ -49,7 +50,7 @@
 					<span class="bold">
 						{{- if ne "" $actor.Name -}}{{$actor.Name}}{{- else -}}{{$actor.UsernameOrID}}{{- end}}
 					</span>
-					<span>shared your post</span>
+					<span>{{if eq $notification.Type "QUOTE"}}quoted your post{{else}}shared your post{{end}}</span>
 					{{- template "label-chips" $notification.Labels.Annotations -}}
 				</div>
 				{{- if ne "" $notification.ObjectSummary -}}

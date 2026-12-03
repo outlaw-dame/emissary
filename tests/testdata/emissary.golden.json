@@ -6936,7 +6936,8 @@
 				"isBridgeBluesky (toggle, schema.Boolean)",
 				"isDiscoverable (toggle, schema.Boolean)",
 				"isIndexable (toggle, schema.Boolean)",
-				"isPublic (toggle, schema.Boolean)"
+				"isPublic (toggle, schema.Boolean)",
+				"quotePolicy (select, schema.String)"
 			],
 			"scenarios": {
 				"absent": {
@@ -6945,7 +6946,8 @@
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"quotePolicy": "string"
 					}
 				},
 				"empty": {
@@ -6954,7 +6956,8 @@
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"quotePolicy": "string"
 					}
 				},
 				"hostile": {
@@ -6963,7 +6966,8 @@
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"quotePolicy": "string"
 					}
 				},
 				"typical": {
@@ -6977,7 +6981,8 @@
 						"isBridgeBluesky": "bool",
 						"isDiscoverable": "bool",
 						"isIndexable": "bool",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"quotePolicy": "string"
 					}
 				}
 			}

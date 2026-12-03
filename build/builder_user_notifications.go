@@ -235,6 +235,11 @@ func notificationTabTypes(notificationType string) []string {
 	case model.NotificationTypeLike:
 		return []string{model.NotificationTypeLike, model.NotificationTypeDislike}
 
+	case model.NotificationTypeAnnounce:
+		// The Boosts tab also lists quotes of the User's posts, each linking to the post's Quotes, where the
+		// User can detach their post from one
+		return []string{model.NotificationTypeAnnounce, model.NotificationTypeQuote}
+
 	case model.NotificationTypeFollow:
 		// The Followers tab also lists the publications that recommended the User, and the Collections that
 		// added them
