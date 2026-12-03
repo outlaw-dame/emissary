@@ -19,23 +19,82 @@ const TaskSearchAuthorConsent = "SearchResult-AuthorConsent"
 // searchConsentBatchSize is how many URLs one delete names when clearing a User's older rows
 const searchConsentBatchSize = 100
 
+// searchConsentRecheckDelay is how long after the first cleanup the second one runs
+const searchConsentRecheckDelay = 10 * 60
+
 // PublishAuthorConsent queues TaskSearchAuthorConsent for one User, once the caller's transaction commits.
 // It is signed per User, so a burst of saves queues one task, and the task reads the User's current
 // setting when it runs, so a stale one converges.
+//
+// RULE: It queues the cleanup twice: now, and again searchConsentRecheckDelay later.  A Stream save
+// on another server that read the author's consent just before it turned off can write its row back
+// after the first cleanup; the second removes it.  The read-time checks (FilterConsenting,
+// AuthorConsents) keep such a row from being shown or sent in between, so this only shortens how
+// long it is stored.
 func (service *SearchResult) PublishAuthorConsent(session data.Session, userID primitive.ObjectID) {
 
 	signature := TaskSearchAuthorConsent + ":" + service.hostname + ":" + userID.Hex()
 
-	postcommit.Publish(
-		session,
-		service.queue,
-		TaskSearchAuthorConsent,
-		mapof.Any{
-			"hostname": service.hostname,
-			"userId":   userID.Hex(),
-		},
+	arguments := mapof.Any{
+		"hostname": service.hostname,
+		"userId":   userID.Hex(),
+	}
+
+	postcommit.Publish(session, service.queue, TaskSearchAuthorConsent, arguments,
 		queue.WithSignature(signature),
 	)
+
+	postcommit.Publish(session, service.queue, TaskSearchAuthorConsent, arguments,
+		queue.WithSignature(signature+":recheck"),
+		queue.WithDelaySeconds(searchConsentRecheckDelay),
+	)
+}
+
+// FilterConsenting returns the provided rows without those whose author does not consent to search
+// now (FEP-5feb).  It reads every author on the page in one query (User.ConsentingToSearch), so a
+// search page or an outbox page costs one more query, whatever its length.  A row is checked by its
+// `authorId`, which is set exactly when a User's consent governs it; a row without one (a website
+// page, a remote row, or a row indexed before 2026-12-03, which upgrade slot 41 and the cleanup task
+// already cleared for authors who do not consent) is kept.  It never changes the order of the rows,
+// and returns a new slice.
+func (service *SearchResult) FilterConsenting(session data.Session, rows []model.SearchResult) ([]model.SearchResult, error) {
+
+	authorIDs := make([]primitive.ObjectID, 0, len(rows))
+
+	for index := range rows {
+		if !rows[index].AuthorID.IsZero() {
+			authorIDs = append(authorIDs, rows[index].AuthorID)
+		}
+	}
+
+	consenting := map[primitive.ObjectID]bool{}
+
+	if len(authorIDs) > 0 {
+
+		var err error
+		consenting, err = service.userService.ConsentingToSearch(session, authorIDs)
+
+		if err != nil {
+			return nil, derp.Wrap(err, "service.SearchResult.FilterConsenting", "Reading authors' search consent", len(authorIDs))
+		}
+	}
+
+	return keepConsentingRows(rows, consenting), nil
+}
+
+// keepConsentingRows returns, in order, the rows that name no author or whose author is in the
+// consenting set
+func keepConsentingRows(rows []model.SearchResult, consenting map[primitive.ObjectID]bool) []model.SearchResult {
+
+	result := make([]model.SearchResult, 0, len(rows))
+
+	for index := range rows {
+		if authorID := rows[index].AuthorID; authorID.IsZero() || consenting[authorID] {
+			result = append(result, rows[index])
+		}
+	}
+
+	return result
 }
 
 // SyncAuthorConsent removes every row of a User who does not consent to search now (FEP-5feb: a post

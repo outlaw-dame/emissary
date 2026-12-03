@@ -248,3 +248,31 @@ func TestSearchConsentChanged(t *testing.T) {
 	require.False(t, searchConsentChanged(false, true, &model.User{IsIndexable: true}), "still on")
 	require.False(t, searchConsentChanged(true, false, &model.User{IsIndexable: false}), "a new User has no rows")
 }
+
+// TestSearchResult_FilterConsenting: a page of rows loses the rows of authors who do not consent now,
+// read in one query, and keeps rows that name no author
+func TestSearchResult_FilterConsenting(t *testing.T) {
+
+	_, session := newReplicaSetSession(t)
+	_, _, searchResultService := newSearchConsentServices()
+
+	consenting := saveSearchConsentUser(t, session, true)
+	refusing := saveSearchConsentUser(t, session, false)
+
+	rows := []model.SearchResult{
+		saveSearchConsentRow(t, session, searchConsentHost+"/kept", "Note", consenting.UserID),
+		saveSearchConsentRow(t, session, searchConsentHost+"/raced", "Note", refusing.UserID),
+		saveSearchConsentRow(t, session, searchConsentHost+"/page", "Page", primitive.NilObjectID),
+		saveSearchConsentRow(t, session, searchConsentHost+"/gone", "Note", primitive.NewObjectID()),
+	}
+
+	kept, err := searchResultService.FilterConsenting(session, rows)
+	require.NoError(t, err)
+
+	urls := make([]string, 0, len(kept))
+	for _, row := range kept {
+		urls = append(urls, row.URL)
+	}
+
+	require.Equal(t, []string{searchConsentHost + "/kept", searchConsentHost + "/page"}, urls)
+}
