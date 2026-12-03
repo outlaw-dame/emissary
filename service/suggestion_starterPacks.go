@@ -101,10 +101,16 @@ func (service *Suggestion) StarterPacks(session data.Session, user *model.User, 
 	// today (remoteStarterPacks), and none carries a reason a person gave, so removeRefusing holds it to
 	// IsRecommendableAt.  An account a local list also names keeps that list's reason.
 	candidates := merger.list()
+	listed := make(map[string]bool, len(candidates))
+
+	for _, candidate := range candidates {
+		listed[candidate.ActorID] = true
+	}
 
 	for _, pack := range remotePacks {
 		for _, member := range pack.Members {
-			if !slices.ContainsFunc(candidates, func(candidate model.SuggestionCandidate) bool { return candidate.ActorID == member.ActorID }) {
+			if !listed[member.ActorID] {
+				listed[member.ActorID] = true
 				candidates = append(candidates, model.SuggestionCandidate{ActorID: member.ActorID, Sources: make([]string, 0), Order: len(candidates)})
 			}
 		}
@@ -356,9 +362,12 @@ func (service *Suggestion) starterPackOwners(session data.Session, user *model.U
 		exp.In("recommendsTopic", topicSpellings),
 	} {
 
+		// RULE: Only publications keep a Recommends list.  Filtering here, not only in isStarterPackOwner,
+		// keeps the capped query from filling up with the many other Users whose profile hashtags match.
 		criteria := exp.Equal("isPublic", true).
 			AndEqual("isDiscoverable", true).
 			AndNotEqual("_id", user.UserID).
+			AndIn("accountType", model.PublicationAccountTypes()).
 			And(match)
 
 		users, err := service.userService.Query(session, criteria,
