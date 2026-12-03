@@ -14,7 +14,8 @@ import (
 
 // TestVersion41_RemovesNonConsentingAuthors runs the migration twice: every row of a User whose
 // isIndexable is not TRUE, or who is deleted, goes (named by authorId, their profile, or one of their
-// live Streams' URLs), and a consenting User's rows and a remote row stay
+// live outbox posts' URLs), a website page they wrote keeps its row, and a consenting User's rows and a
+// remote row stay
 func TestVersion41_RemovesNonConsentingAuthors(t *testing.T) {
 
 	database := newUpgradeTestDatabase(t)
@@ -30,16 +31,26 @@ func TestVersion41_RemovesNonConsentingAuthors(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Stored as the Stream service stores them, with a deleteDate
+	// Stored as the Stream service stores them, with a deleteDate.  Outbox posts in each shape on disk
+	// (SetLocationOutbox, a Qwerty Article nested in a collection, the Mastodon API), and a website page
+	// the refusing User wrote, which keeps its row.
+	collection, page := primitive.NewObjectID(), primitive.NewObjectID()
+
 	_, err = database.Collection("Stream").InsertMany(ctx, []any{
-		bson.M{"url": "https://example.com/refusing-post", "attributedTo": bson.M{"userId": refusing}, "deleteDate": 0},
-		bson.M{"url": "https://example.com/unset-post", "attributedTo": bson.M{"userId": unset}, "deleteDate": 0},
-		bson.M{"url": "https://example.com/consenting-post", "attributedTo": bson.M{"userId": consenting}, "deleteDate": 0},
+		bson.M{"url": "https://example.com/refusing-post", "navigationId": "profile", "parentId": refusing, "parentIds": bson.A{}, "attributedTo": bson.M{"userId": refusing}, "deleteDate": 0},
+		bson.M{"url": "https://example.com/refusing-article", "navigationId": "profile", "parentId": collection, "parentIds": bson.A{collection}, "attributedTo": bson.M{"userId": refusing}, "deleteDate": 0},
+		bson.M{"url": "https://example.com/refusing-status", "parentId": refusing, "attributedTo": bson.M{"userId": refusing}, "deleteDate": 0},
+		bson.M{"_id": page, "url": "https://example.com/refusing-page", "navigationId": page.Hex(), "parentIds": bson.A{}, "attributedTo": bson.M{"userId": refusing}, "deleteDate": 0},
+		bson.M{"url": "https://example.com/unset-post", "navigationId": "profile", "parentId": unset, "attributedTo": bson.M{"userId": unset}, "deleteDate": 0},
+		bson.M{"url": "https://example.com/consenting-post", "navigationId": "profile", "parentId": consenting, "attributedTo": bson.M{"userId": consenting}, "deleteDate": 0},
 	})
 	require.NoError(t, err)
 
 	_, err = database.Collection("SearchResult").InsertMany(ctx, []any{
 		bson.M{"url": "https://example.com/refusing-post"},
+		bson.M{"url": "https://example.com/refusing-article"},
+		bson.M{"url": "https://example.com/refusing-status"},
+		bson.M{"url": "https://example.com/refusing-page"},
 		bson.M{"url": "https://example.com/refusing-new", "authorId": refusing},
 		bson.M{"url": "https://example.com/@refusing"},
 		bson.M{"url": "https://example.com/unset-post"},
@@ -56,6 +67,7 @@ func TestVersion41_RemovesNonConsentingAuthors(t *testing.T) {
 	}
 
 	require.ElementsMatch(t, []string{
+		"https://example.com/refusing-page",
 		"https://example.com/consenting-post",
 		"https://example.com/consenting-new",
 		"https://example.com/@consenting",
@@ -94,7 +106,7 @@ func TestVersion41_Batches(t *testing.T) {
 		profileURL := fmt.Sprintf("https://example.com/@%d", index)
 		postURL := fmt.Sprintf("https://example.com/post-%d", index)
 		users = append(users, bson.M{"_id": primitive.NewObjectID(), "profileUrl": profileURL, "deleteDate": 0})
-		streams = append(streams, bson.M{"url": postURL, "attributedTo": bson.M{"userId": author}, "deleteDate": 0})
+		streams = append(streams, bson.M{"url": postURL, "navigationId": "profile", "parentId": author, "attributedTo": bson.M{"userId": author}, "deleteDate": 0})
 		rows = append(rows, bson.M{"url": profileURL}, bson.M{"url": postURL})
 	}
 

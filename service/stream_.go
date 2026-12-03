@@ -2072,7 +2072,7 @@ func (service *Stream) SearchResult(session data.Session, stream *model.Stream) 
 				// RULE: ...but only while their local author consents to search (FEP-5feb `indexable`)
 				if len(template.SearchOptions) > 0 && service.authorConsentsToSearch(session, stream) {
 
-					result.AuthorID = stream.AttributedTo.UserID
+					result.AuthorID = model.StreamSearchAuthor(stream)
 					result.URL = stream.URL
 					result.Tags = slice.Map(model.TagNames(stream.Tags, vocab.LinkTypeHashtag), model.ToToken)
 					result.Type = firstOf(template.SearchOptions.Execute("type", stream), template.SocialRole)
@@ -2105,12 +2105,12 @@ func (service *Stream) SearchResult(session data.Session, stream *model.Stream) 
 	return result
 }
 
-// authorConsentsToSearch reports whether a Stream's local author lets it be searched.  A Stream with
-// no local author is not held to it.  Any failure to read the author fails closed: the Stream is left
+// authorConsentsToSearch reports whether a Stream's author lets it be searched.  Only a User's own
+// posts are held to it (model.StreamSearchAuthor); a website page is not.  Any failure to read the author fails closed: the Stream is left
 // out of the index, and its next save indexes it again.
 func (service *Stream) authorConsentsToSearch(session data.Session, stream *model.Stream) bool {
 
-	authorID := stream.AttributedTo.UserID
+	authorID := model.StreamSearchAuthor(stream)
 
 	if authorID.IsZero() {
 		return true

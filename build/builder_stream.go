@@ -300,23 +300,25 @@ func (w Stream) Author() model.PersonLink {
 }
 
 // IsIndexable returns TRUE if search engines may index this page: the Stream is published, anonymous
-// visitors may view it, and its local author consents to search (`isIndexable`, FEP-5feb).  It
-// overrides Common.IsIndexable, so includes-head emits "noindex" for everything else.  It reads the
-// author once per call, and includes-head calls it once per page.
+// visitors may view it, and, when it is one of a User's own posts (model.StreamSearchAuthor), that
+// User consents to search (`isIndexable`, FEP-5feb).  It overrides Common.IsIndexable, so
+// includes-head emits "noindex" for everything else.  It reads the author at most once per call, and
+// only for outbox content; includes-head calls it once per page.
 func (w Stream) IsIndexable() bool {
 	return streamIsIndexable(w._stream, func(userID primitive.ObjectID, author *model.User) error {
 		return w._factory.User().LoadByID(w._session, userID, author)
 	})
 }
 
-// streamIsIndexable applies Stream.IsIndexable's rule with the provided author loader.  A Stream with
-// no local author keeps the default (indexable).  An author who cannot be loaded fails closed.
+// streamIsIndexable applies Stream.IsIndexable's rule with the provided author loader.  A website page
+// (no author whose consent applies) is judged by publication and sharing alone, and loads nobody.  An
+// author who cannot be loaded fails closed.
 func streamIsIndexable(stream *model.Stream, loadAuthor func(primitive.ObjectID, *model.User) error) bool {
 
-	authorID := stream.AttributedTo.UserID
+	authorID := model.StreamSearchAuthor(stream)
 
 	if authorID.IsZero() {
-		return true
+		return model.StreamIsSearchable(stream, nil)
 	}
 
 	author := model.NewUser()

@@ -72,8 +72,9 @@ func (service *SearchResult) SyncAuthorConsent(session data.Session, userID prim
 		}
 	}
 
-	// Remove older rows by the URLs of the Streams the User wrote
-	streams, err := service.streamService.Range(session, exp.Equal("attributedTo.userId", userID), option.Fields("url"))
+	// Remove older rows by the URLs of the User's own posts.  A website page they wrote is not held to
+	// their consent (model.StreamIsOutboxContent), so its row stays.
+	streams, err := service.streamService.Range(session, exp.Equal("attributedTo.userId", userID), option.Fields(model.StreamOutboxContentFields()...))
 
 	if err != nil {
 		return derp.Wrap(err, location, "Listing the User's Streams", userID)
@@ -83,7 +84,7 @@ func (service *SearchResult) SyncAuthorConsent(session data.Session, userID prim
 
 	for stream := range streams {
 
-		if stream.URL == "" {
+		if (stream.URL == "") || !model.StreamIsOutboxContent(&stream) {
 			continue
 		}
 
@@ -142,7 +143,7 @@ func (service *SearchResult) AuthorConsents(session data.Session, searchResult *
 			return false, nil
 		}
 
-		// A local Stream with no local author is not held to anyone's consent
+		// A website page is not held to anyone's consent
 		if authorID.IsZero() {
 			return true, nil
 		}
@@ -189,6 +190,6 @@ func (service *SearchResult) legacyAuthorID(session data.Session, searchResult *
 		return false, err
 	}
 
-	*authorID = stream.AttributedTo.UserID
+	*authorID = model.StreamSearchAuthor(&stream)
 	return true, nil
 }

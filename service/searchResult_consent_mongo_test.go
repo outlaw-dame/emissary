@@ -52,8 +52,23 @@ func saveSearchConsentUser(t *testing.T, session data.Session, indexable bool) m
 	return user
 }
 
-// saveSearchConsentStream stores a published, public Stream written by the provided User
+// saveSearchConsentStream stores a published, public post in the provided User's outbox
 func saveSearchConsentStream(t *testing.T, session data.Session, authorID primitive.ObjectID) model.Stream {
+	return saveSearchConsentStreamAt(t, session, authorID, func(stream *model.Stream) {
+		stream.NavigationID = model.StreamNavigationProfile
+		stream.ParentID = authorID
+	})
+}
+
+// saveSearchConsentPage stores a published, public top-level website page written by the provided User
+func saveSearchConsentPage(t *testing.T, session data.Session, authorID primitive.ObjectID) model.Stream {
+	return saveSearchConsentStreamAt(t, session, authorID, func(stream *model.Stream) {
+		stream.NavigationID = stream.StreamID.Hex()
+	})
+}
+
+// saveSearchConsentStreamAt stores a published, public Stream written by the provided User, placed by locate
+func saveSearchConsentStreamAt(t *testing.T, session data.Session, authorID primitive.ObjectID, locate func(*model.Stream)) model.Stream {
 	stream := model.NewStream()
 	stream.TemplateID = "searchable"
 	stream.Label = "A post"
@@ -61,6 +76,7 @@ func saveSearchConsentStream(t *testing.T, session data.Session, authorID primit
 	stream.PublishDate = time.Now().Add(-time.Hour).Unix()
 	stream.DefaultAllow = model.Permissions{model.MagicGroupIDAnonymous}
 	stream.AttributedTo.UserID = authorID
+	locate(&stream)
 	require.NoError(t, session.Collection("Stream").Save(&stream, "test"))
 	return stream
 }
@@ -109,8 +125,14 @@ func TestStream_SearchResult_RefusesNonIndexableAuthor(t *testing.T) {
 	require.True(t, streamService.SearchResult(session, &orphaned).IsDeleted())
 
 	// A Stream with no local author keeps the old rule
-	unattributed := saveSearchConsentStream(t, session, primitive.NilObjectID)
+	unattributed := saveSearchConsentPage(t, session, primitive.NilObjectID)
 	require.False(t, streamService.SearchResult(session, &unattributed).IsDeleted())
+
+	// So does a website page written by an admin who never turned on isIndexable, and its row names no author
+	page := saveSearchConsentPage(t, session, refusing.UserID)
+	result = streamService.SearchResult(session, &page)
+	require.False(t, result.IsDeleted(), "a website page is not held to its author's consent")
+	require.True(t, result.AuthorID.IsZero())
 }
 
 // TestUser_ConsentingToSearch: one query reads a page of authors, leaving out those who refuse,
@@ -172,6 +194,10 @@ func TestSearchResult_AuthorConsents(t *testing.T) {
 	require.True(t, check(saveSearchConsentRow(t, session, consenting.ProfileURL, "Person", primitive.NilObjectID)))
 	require.False(t, check(saveSearchConsentRow(t, session, refusing.ProfileURL, "Person", primitive.NilObjectID)))
 
+	// An older row of a website page is not held to its author's consent
+	refusingPage := saveSearchConsentPage(t, session, refusing.UserID)
+	require.True(t, check(saveSearchConsentRow(t, session, refusingPage.URL, "Page", primitive.NilObjectID)))
+
 	// A local row whose Stream is gone has nobody to consent for it
 	require.False(t, check(saveSearchConsentRow(t, session, searchConsentHost+"/"+primitive.NewObjectID().Hex(), "Note", primitive.NilObjectID)))
 
@@ -182,8 +208,8 @@ func TestSearchResult_AuthorConsents(t *testing.T) {
 }
 
 // TestSearchResult_SyncAuthorConsent: the cleanup task removes every row of an author who does not
-// consent when it runs (new rows, their profile, and older rows found through their Streams), leaves
-// everyone else's alone, does nothing for an author who consents again, and is safe to repeat
+// consent when it runs (new rows, their profile, and older rows found through their outbox posts),
+// leaves their website pages and everyone else's rows alone, does nothing for an author who consents again, and is safe to repeat
 func TestSearchResult_SyncAuthorConsent(t *testing.T) {
 
 	_, session := newReplicaSetSession(t)
@@ -197,6 +223,8 @@ func TestSearchResult_SyncAuthorConsent(t *testing.T) {
 	olderStream := saveSearchConsentStream(t, session, author.UserID)
 	olderRow := saveSearchConsentRow(t, session, olderStream.URL, "Note", primitive.NilObjectID)
 	othersRow := saveSearchConsentRow(t, session, searchConsentHost+"/other", "Note", other.UserID)
+	page := saveSearchConsentPage(t, session, author.UserID)
+	pageRow := saveSearchConsentRow(t, session, page.URL, "Page", primitive.NilObjectID)
 
 	for run := 0; run < 2; run++ {
 		require.NoError(t, searchResultService.SyncAuthorConsent(session, author.UserID))
@@ -206,6 +234,7 @@ func TestSearchResult_SyncAuthorConsent(t *testing.T) {
 	require.False(t, searchConsentRowExists(t, session, profileRow.URL))
 	require.False(t, searchConsentRowExists(t, session, olderRow.URL))
 	require.True(t, searchConsentRowExists(t, session, othersRow.URL))
+	require.True(t, searchConsentRowExists(t, session, pageRow.URL), "a website page the author wrote keeps its row")
 
 	// A stale task for an author who consents again removes nothing
 	require.NoError(t, searchResultService.SyncAuthorConsent(session, other.UserID))

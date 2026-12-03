@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/queries/sync"
 	"github.com/benpate/derp"
 	"go.mongodb.org/mongo-driver/bson"
@@ -15,11 +16,12 @@ import (
 // version41BatchSize is how many Users, and how many URLs, one delete names
 const version41BatchSize = 100
 
-// Version41 removes from the search index every row written by a User who does not consent to search
+// Version41 removes from the search index every post (and profile) of a User who does not consent to search
 // (`isIndexable` is not TRUE, or the User is deleted).  Until 2026-12-03 Stream.SearchResult indexed
 // posts without asking the author, so the index holds rows that FEP-5feb says must not be searchable.
 // Rows indexed before then do not name their author, so each User's rows are found by their profile URL
-// and the URLs of the live Streams they wrote.  It only deletes, so it is safe to run again.
+// and the URLs of the live Streams in their outbox (model.StreamIsOutboxContent); a website page they
+// wrote keeps its row.  It only deletes, so it is safe to run again.
 //
 // RULE: Every query here uses an index, a hundred Users at a time.  Upgrades run before index sync,
 // so the authorId index is built here first; the Stream query matches `deleteDate: 0`, which is what
@@ -122,10 +124,17 @@ func version41DeleteUserRows(ctx context.Context, streams *mongo.Collection, sea
 		}
 	}
 
-	// Rows indexed by the URL of a Stream the authors wrote (idx_Stream_AttributedTo, then idx_SearchResult_URL)
+	// Rows indexed by the URL of a post the authors wrote (idx_Stream_AttributedTo, then
+	// idx_SearchResult_URL).  Only their own posts are held to their consent, never a website page
+	// they wrote (model.StreamIsOutboxContent), so the rule is applied to each Stream here.
+	projection := bson.M{}
+	for _, field := range model.StreamOutboxContentFields() {
+		projection[field] = 1
+	}
+
 	cursor, err := streams.Find(ctx,
 		bson.M{"attributedTo.userId": bson.M{"$in": userIDs}, "deleteDate": 0},
-		options.Find().SetProjection(bson.M{"url": 1}),
+		options.Find().SetProjection(projection),
 	)
 
 	if err != nil {
@@ -149,15 +158,13 @@ func version41DeleteUserRows(ctx context.Context, streams *mongo.Collection, sea
 
 	for cursor.Next(ctx) {
 
-		var stream struct {
-			URL string `bson:"url"`
-		}
+		stream := model.NewStream()
 
 		if err := cursor.Decode(&stream); err != nil {
 			return err
 		}
 
-		if stream.URL == "" {
+		if (stream.URL == "") || !model.StreamIsOutboxContent(&stream) {
 			continue
 		}
 

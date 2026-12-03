@@ -258,13 +258,13 @@ func resolveOneAccount(factory *service.Factory, session data.Session, auth mode
 	return mapDocumentToAccount(factory, session, document), true
 }
 
-// searchAuthorIDs lists the local authors of the provided Streams
+// searchAuthorIDs lists the Users whose consent governs the provided Streams (model.StreamSearchAuthor)
 func searchAuthorIDs(streams []model.Stream) []primitive.ObjectID {
 
 	result := make([]primitive.ObjectID, 0, len(streams))
 
 	for index := range streams {
-		if authorID := streams[index].AttributedTo.UserID; !authorID.IsZero() {
+		if authorID := model.StreamSearchAuthor(&streams[index]); !authorID.IsZero() {
 			result = append(result, authorID)
 		}
 	}
@@ -272,11 +272,11 @@ func searchAuthorIDs(streams []model.Stream) []primitive.ObjectID {
 	return result
 }
 
-// authorConsentsToSearch reports whether a Stream found by search may be shown: a Stream with no
-// local author is not held to consent, and every other one needs its author in the consenting set.
+// authorConsentsToSearch reports whether a Stream found by search may be shown: a website page is not
+// held to consent, and a User's own post needs its author in the consenting set.
 func authorConsentsToSearch(stream *model.Stream, consenting map[primitive.ObjectID]bool) bool {
 
-	authorID := stream.AttributedTo.UserID
+	authorID := model.StreamSearchAuthor(stream)
 
 	if authorID.IsZero() {
 		return true

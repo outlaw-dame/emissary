@@ -12,12 +12,22 @@ import (
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
-// indexableTestStream returns a published Stream that anonymous visitors may view, written by authorID
+// indexableTestStream returns a published post in authorID's outbox that anonymous visitors may view
 func indexableTestStream(authorID primitive.ObjectID) model.Stream {
 	stream := model.NewStream()
 	stream.PublishDate = time.Now().Add(-time.Hour).Unix()
 	stream.DefaultAllow = model.Permissions{model.MagicGroupIDAnonymous}
+	stream.NavigationID = model.StreamNavigationProfile
+	stream.ParentID = authorID
 	stream.AttributedTo.UserID = authorID
+	return stream
+}
+
+// indexableTestPage returns a published, public top-level website page written by authorID
+func indexableTestPage(authorID primitive.ObjectID) model.Stream {
+	stream := indexableTestStream(authorID)
+	stream.NavigationID = stream.StreamID.Hex()
+	stream.ParentID = primitive.NilObjectID
 	return stream
 }
 
@@ -63,12 +73,37 @@ func TestStream_IsIndexable(t *testing.T) {
 	missing := indexableTestStream(primitive.NewObjectID())
 	require.False(t, streamIsIndexable(&missing, authorLoader(consenting)))
 
-	// A Stream with no local author keeps the default, and reads nobody
-	orphan := indexableTestStream(primitive.NilObjectID)
-	require.True(t, streamIsIndexable(&orphan, func(primitive.ObjectID, *model.User) error {
-		t.Fatal("a Stream with no local author must not load one")
+	// A Qwerty Article nested in a collection on the profile follows its author's consent
+	collectionID := primitive.NewObjectID()
+	article := indexableTestStream(refusing.UserID)
+	article.ParentID = collectionID
+	article.ParentIDs = []primitive.ObjectID{collectionID}
+	require.False(t, streamIsIndexable(&article, authorLoader(refusing)))
+
+	article.AttributedTo.UserID = consenting.UserID
+	require.True(t, streamIsIndexable(&article, authorLoader(consenting)))
+
+	// A website page an admin who never turned on isIndexable wrote stays indexable, and reads nobody
+	noLoad := func(primitive.ObjectID, *model.User) error {
+		t.Fatal("a website page must not load its author")
 		return nil
-	}))
+	}
+
+	page := indexableTestPage(refusing.UserID)
+	require.True(t, streamIsIndexable(&page, noLoad))
+
+	// ...but only while it is published and public
+	draftPage := indexableTestPage(refusing.UserID)
+	draftPage.PublishDate = time.Now().Add(time.Hour).Unix()
+	require.False(t, streamIsIndexable(&draftPage, noLoad))
+
+	privatePage := indexableTestPage(refusing.UserID)
+	privatePage.DefaultAllow = model.Permissions{}
+	require.False(t, streamIsIndexable(&privatePage, noLoad))
+
+	// A Stream with no local author (a theme's startup Stream) is judged the same way
+	orphan := indexableTestPage(primitive.NilObjectID)
+	require.True(t, streamIsIndexable(&orphan, noLoad))
 }
 
 // TestStream_NoIndexDirective renders the exact conditional both Emissary's and Qwertylicious'
