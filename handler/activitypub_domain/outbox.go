@@ -54,7 +54,15 @@ func GetOutboxCollection(ctx *steranko.Context, factory *service.Factory, sessio
 		return derp.Wrap(err, location, "Retrieving search results")
 	}
 
-	activities := slice.Map(results, mapSearchResult(actorID))
+	// RULE: never serve a post whose author does not consent to search now (FEP-5feb), even if a
+	// racing save wrote its row back.  One query for the page's authors.
+	consenting, err := searchResultService.FilterConsenting(session, results)
+
+	if err != nil {
+		return derp.Wrap(err, location, "Checking authors' search consent")
+	}
+
+	activities := slice.Map(results, withholdUnlisted(consenting, mapSearchResult(actorID)))
 
 	// Return results as an OrderedCollectionPage
 	ctx.Response().Header().Set("Content-Type", vocab.ContentTypeActivityPub)
@@ -83,6 +91,17 @@ func GetOutboxMessage(ctx *steranko.Context, factory *service.Factory, session d
 		return derp.Wrap(err, location, "Loading SearchResult", searchResultID)
 	}
 
+	// RULE: a post whose author does not consent to search now is served as if it did not exist
+	consents, err := searchResultService.AuthorConsents(session, &searchResult)
+
+	if err != nil {
+		return derp.Wrap(err, location, "Checking author's search consent", searchResultID)
+	}
+
+	if !consents {
+		return derp.NotFound(location, "SearchResult not found", searchResultID)
+	}
+
 	searchDomainService := factory.SearchDomain()
 	actorID := searchDomainService.ActivityPubURL()
 	jsonld := mapSearchResult(actorID)(searchResult)
@@ -90,6 +109,27 @@ func GetOutboxMessage(ctx *steranko.Context, factory *service.Factory, session d
 	// Return the SearchResult as a JSON-LD document
 	ctx.Response().Header().Set("Content-Type", vocab.ContentTypeActivityPub)
 	return ctx.JSON(http.StatusOK, jsonld)
+}
+
+// withholdUnlisted wraps a renderer so that a row missing from the allowed list renders as an item
+// with no `id`, which CollectionPage omits, but with its `published` date, which CollectionPage pages
+// from.  Dropping the row instead would end the collection at the page that held it.
+func withholdUnlisted(allowed []model.SearchResult, render func(model.SearchResult) model.JSONLD) func(model.SearchResult) model.JSONLD {
+
+	visible := make(map[primitive.ObjectID]bool, len(allowed))
+
+	for index := range allowed {
+		visible[allowed[index].SearchResultID] = true
+	}
+
+	return func(r model.SearchResult) model.JSONLD {
+
+		if !visible[r.SearchResultID] {
+			return model.JSONLD{vocab.PropertyPublished: r.CreateDate}
+		}
+
+		return render(r)
+	}
 }
 
 // mapSearchResult returns a function that renders a SearchResult as an Announce activity by the named Actor

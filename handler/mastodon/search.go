@@ -15,6 +15,7 @@ import (
 	"github.com/benpate/toot/object"
 	"github.com/benpate/toot/txn"
 	"github.com/benpate/uri"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
 const (
@@ -111,24 +112,48 @@ func searchStatuses(factory *service.Factory, session data.Session, auth model.A
 
 	statuses := make([]object.Status, 0, wanted)
 
-	for _, row := range rows {
+	// Rows are checked a page at a time, so each page reads its authors' consent in one query
+	for start := 0; (start < len(rows)) && (len(statuses) < wanted); start += wanted {
 
-		if len(statuses) >= wanted {
-			break
+		end := min(start+wanted, len(rows))
+		streams := make([]model.Stream, 0, end-start)
+
+		for _, row := range rows[start:end] {
+
+			// An index row can outlive the visibility it was created under, so check the Stream itself
+			stream := model.NewStream()
+
+			if err := factory.Stream().LoadByURL(session, row.URL, &stream); err != nil {
+				continue
+			}
+
+			if err := userCanStream(factory, session, &auth, &stream, "view"); err != nil {
+				continue
+			}
+
+			streams = append(streams, stream)
 		}
 
-		// An index row can outlive the visibility it was created under, so check the Stream itself
-		stream := model.NewStream()
+		// RULE: An index row can also outlive its author's consent to search (FEP-5feb), so ask the
+		// author's User record now.  It is the same record on every server.
+		consenting, err := factory.User().ConsentingToSearch(session, searchAuthorIDs(streams))
 
-		if err := factory.Stream().LoadByURL(session, row.URL, &stream); err != nil {
-			continue
+		if err != nil {
+			return nil, derp.Wrap(err, location, "Reading authors' search consent", query)
 		}
 
-		if err := userCanStream(factory, session, &auth, &stream, "view"); err != nil {
-			continue
-		}
+		for index := range streams {
 
-		statuses = append(statuses, tootStream(factory, session, &stream))
+			if len(statuses) >= wanted {
+				break
+			}
+
+			if !authorConsentsToSearch(&streams[index], consenting) {
+				continue
+			}
+
+			statuses = append(statuses, tootStream(factory, session, &streams[index]))
+		}
 	}
 
 	markReacted(factory, session, auth.UserID, statuses)
@@ -231,4 +256,31 @@ func resolveOneAccount(factory *service.Factory, session data.Session, auth mode
 	}
 
 	return mapDocumentToAccount(factory, session, document), true
+}
+
+// searchAuthorIDs lists the Users whose consent governs the provided Streams (model.StreamSearchAuthor)
+func searchAuthorIDs(streams []model.Stream) []primitive.ObjectID {
+
+	result := make([]primitive.ObjectID, 0, len(streams))
+
+	for index := range streams {
+		if authorID := model.StreamSearchAuthor(&streams[index]); !authorID.IsZero() {
+			result = append(result, authorID)
+		}
+	}
+
+	return result
+}
+
+// authorConsentsToSearch reports whether a Stream found by search may be shown: a website page is not
+// held to consent, and a User's own post needs its author in the consenting set.
+func authorConsentsToSearch(stream *model.Stream, consenting map[primitive.ObjectID]bool) bool {
+
+	authorID := model.StreamSearchAuthor(stream)
+
+	if authorID.IsZero() {
+		return true
+	}
+
+	return consenting[authorID]
 }

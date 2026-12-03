@@ -186,6 +186,9 @@ func (consumer Consumer) Run(task queue.Task) queue.Result {
 	case "SendSearchResult":
 		return WithSession(consumer.serverFactory, args, SendSearchResult)
 
+	case service.TaskSearchAuthorConsent:
+		return WithSession(consumer.serverFactory, args, SearchAuthorConsent)
+
 	case "SendSearchResult-SearchQuery":
 		return WithSession(consumer.serverFactory, args, SendSearchResult_SearchQuery)
 
