@@ -49,3 +49,37 @@ func DeriveLanguagesDefault(user *model.User, acceptLanguage string) {
 
 	user.LanguagesDefault = model.ParseAcceptLanguage(acceptLanguage, model.UserLanguagesDefaultMax)
 }
+
+// SetReadingPreferences stores the languages and regions a User chose, normalized, each only when it is not nil,
+// with a field-scoped write (queries.UserSetReadingPreferences) rather than a whole-document Save: neither is
+// federated or derived from anything else, and a Save would overwrite every other field with this request's
+// copy.  An empty list clears the choice.  It also updates the User in memory, so the caller answers with what
+// was stored.
+func (service *User) SetReadingPreferences(session data.Session, user *model.User, languages *[]string, regions *[]string) error {
+
+	const location = "service.User.SetReadingPreferences"
+
+	var languagesValue, regionsValue []string
+
+	if languages != nil {
+		languagesValue = model.NormalizeLanguages(*languages, model.UserLanguagesMax)
+	}
+
+	if regions != nil {
+		regionsValue = model.NormalizeRegions(*regions)
+	}
+
+	if err := queries.UserSetReadingPreferences(session.Context(), service.collection(session), user.UserID, languagesValue, regionsValue); err != nil {
+		return derp.Wrap(err, location, "Storing reading preferences", user.UserID)
+	}
+
+	if languages != nil {
+		user.Languages = languagesValue
+	}
+
+	if regions != nil {
+		user.Regions = regionsValue
+	}
+
+	return nil
+}

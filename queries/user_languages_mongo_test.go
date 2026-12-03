@@ -60,3 +60,34 @@ func TestUserSetLanguagesDefault_WritesOnce(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, ok)
 }
+
+// TestUserSetReadingPreferences_WritesOnlyItsFields changes the chosen languages and regions and nothing else,
+// so a profile edit saved at the same moment on another server keeps its fields, and a list not sent is left
+// alone
+func TestUserSetReadingPreferences_WritesOnlyItsFields(t *testing.T) {
+
+	database := newWatchTestDatabase(t)
+	ctx := context.Background()
+	collection := mongodb.NewSession(database).Collection("User")
+
+	userID := primitive.NewObjectID()
+	_, err := database.Collection("User").InsertOne(ctx, bson.M{"_id": userID, "deleteDate": 0, "displayName": "Ana", "regions": bson.A{"eu"}})
+	require.NoError(t, err)
+
+	require.NoError(t, UserSetReadingPreferences(ctx, collection, userID, []string{"pt", "en"}, nil))
+
+	stored := bson.M{}
+	require.NoError(t, database.Collection("User").FindOne(ctx, bson.M{"_id": userID}).Decode(&stored))
+	require.Equal(t, "Ana", stored["displayName"])
+	require.Equal(t, bson.A{"pt", "en"}, stored["languages"])
+	require.Equal(t, bson.A{"eu"}, stored["regions"], "a list not sent is left alone")
+
+	// An empty list removes the field, as a whole-document save of an empty list would
+	require.NoError(t, UserSetReadingPreferences(ctx, collection, userID, []string{}, []string{}))
+
+	stored = bson.M{}
+	require.NoError(t, database.Collection("User").FindOne(ctx, bson.M{"_id": userID}).Decode(&stored))
+	require.NotContains(t, stored, "languages")
+	require.NotContains(t, stored, "regions")
+	require.Equal(t, "Ana", stored["displayName"])
+}

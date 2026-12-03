@@ -79,6 +79,10 @@ func GetStarterPacks(serverFactory *server.Factory) echo.HandlerFunc {
 			return answerSuggestionsRefusal(ctx, err, location)
 		}
 
+		if hasInvalidLanguages(ctx.QueryParams()) {
+			return answerInvalidLanguages(ctx)
+		}
+
 		factory, session, cancel, err := statusSession(serverFactory, serverFactory.Hostname(ctx.Request()), location)
 
 		if err != nil {

@@ -87,6 +87,10 @@ func GetSuggestionsV2(serverFactory *server.Factory) echo.HandlerFunc {
 			return answerSuggestionsRefusal(ctx, err, location)
 		}
 
+		if hasInvalidLanguages(ctx.QueryParams()) {
+			return answerInvalidLanguages(ctx)
+		}
+
 		includeInterests := suggestionsIncludeInterests(ctx.QueryParam("include_interests"))
 		suggestions, err := loadSuggestions(serverFactory, ctx.Request(), auth, ctx.QueryParam("offset"), ctx.QueryParam("limit"), includeInterests)
 
@@ -113,6 +117,10 @@ func GetSuggestionsV1(serverFactory *server.Factory) echo.HandlerFunc {
 
 		if err != nil {
 			return answerSuggestionsRefusal(ctx, err, location)
+		}
+
+		if hasInvalidLanguages(ctx.QueryParams()) {
+			return answerInvalidLanguages(ctx)
 		}
 
 		suggestions, err := loadSuggestions(serverFactory, ctx.Request(), auth, ctx.QueryParam("offset"), ctx.QueryParam("limit"), false)

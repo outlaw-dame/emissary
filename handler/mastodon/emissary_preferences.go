@@ -3,6 +3,7 @@ package mastodon
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/server"
+	"github.com/EmissarySocial/emissary/service"
+	"github.com/benpate/data"
 	"github.com/benpate/derp"
 	"github.com/labstack/echo/v4"
 )
@@ -44,20 +47,27 @@ func (update preferencesUpdate) isEmpty() bool {
 	return (update.Languages == nil) && (update.Regions == nil)
 }
 
-// apply writes the update onto a User, normalized (model.User.NormalizeLanguageFields runs again on save)
-func (update preferencesUpdate) apply(user *model.User) {
-
-	if update.Languages != nil {
-		user.Languages = model.NormalizeLanguages(*update.Languages, model.UserLanguagesMax)
-	}
-
-	if update.Regions != nil {
-		user.Regions = model.NormalizeRegions(*update.Regions)
-	}
+// store writes the update's lists onto the User, normalized, as a field-scoped write
+// (service.User.SetReadingPreferences), so it never overwrites a field another request is saving
+func (update preferencesUpdate) store(factory *service.Factory, session data.Session, user *model.User) error {
+	return factory.User().SetReadingPreferences(session, user, update.Languages, update.Regions)
 }
 
 // preferencesMaxBody bounds the request body read for an update
 const preferencesMaxBody = 64 << 10
+
+// errPreferencesTooLarge is returned (with whatever the query string held) for a form or JSON body longer than
+// preferencesMaxBody, which is not read for the update
+var errPreferencesTooLarge = errors.New("request body is too large to read for reading preferences")
+
+// updateCredentialsRoute is the route toot-echo registers for Mastodon's update_credentials
+const updateCredentialsRoute = "/api/v1/accounts/update_credentials"
+
+// isMultipart returns TRUE when a request's body is multipart/form-data
+func isMultipart(request *http.Request) bool {
+	mediaType, _, _ := mime.ParseMediaType(request.Header.Get(echo.HeaderContentType))
+	return mediaType == echo.MIMEMultipartForm
+}
 
 // GetEmissaryPreferences serves GET /api/v1/emissary/preferences: the signed-in User's reading languages, where
 // they came from, and their regions.  It authorizes as follow suggestions do, with `read` or `read:accounts`.
@@ -102,7 +112,7 @@ func GetEmissaryPreferences(serverFactory *server.Factory) echo.HandlerFunc {
 	}
 }
 
-// PatchEmissaryPreferences serves PATCH (and PUT, POST) /api/v1/emissary/preferences: it replaces the
+// PatchEmissaryPreferences serves PATCH (and PUT) /api/v1/emissary/preferences: it replaces the
 // signed-in User's chosen languages and regions with the lists sent, as JSON (`{"languages": ["en"]}`) or a form
 // (`languages[]=en`), and answers as GET does.  It requires `write` or `write:accounts`, as update_credentials
 // does.
@@ -121,6 +131,10 @@ func PatchEmissaryPreferences(serverFactory *server.Factory) echo.HandlerFunc {
 		}
 
 		update, err := readPreferencesUpdate(ctx.Request(), "")
+
+		if errors.Is(err, errPreferencesTooLarge) {
+			return ctx.JSON(http.StatusRequestEntityTooLarge, map[string]string{"error": "The request body is too large"})
+		}
 
 		if err != nil {
 			return ctx.JSON(http.StatusUnprocessableEntity, map[string]string{"error": "Validation failed: languages and regions must be lists"})
@@ -141,11 +155,8 @@ func PatchEmissaryPreferences(serverFactory *server.Factory) echo.HandlerFunc {
 		}
 
 		if !update.isEmpty() {
-
-			update.apply(&user)
-
-			if err := factory.User().Save(session, &user, "Reading preferences updated via the Mastodon API"); err != nil {
-				return derp.Wrap(err, location, "Saving User", auth.UserID)
+			if err := update.store(factory, session, &user); err != nil {
+				return derp.Wrap(err, location, "Saving reading preferences", auth.UserID)
 			}
 		}
 
@@ -165,11 +176,42 @@ func PatchEmissaryPreferences(serverFactory *server.Factory) echo.HandlerFunc {
 // body (or the query string, as toot-echo also reads it), or `{"emissary": {"languages": [...], "regions":
 // [...]}}` in JSON.  toot's request type has no room for it, and toot is not ours to change, so this runs as
 // server-wide Echo middleware (after CORS and cross-origin protection) ahead of toot-echo's own handler: on any
-// other request, or one that carries no extension, it does nothing.  It authorizes the token exactly as the route will (Authorizer, then `write` or
-// `write:accounts`, then a User); a token it refuses is left for toot-echo to refuse, and nothing is saved.  It
-// saves the User's preferences first, then hands the request, its body restored byte for byte, to toot-echo,
-// whose handler loads the User again, so neither save overwrites the other.
+// other route, or a request that carries no extension, it does nothing.  It authorizes the token exactly as the
+// route will (Authorizer, then `write` or `write:accounts`, then a User); a token it refuses is left for
+// toot-echo to refuse, and nothing is saved.  It writes only the two lists (a field-scoped update), then hands
+// the request, its body restored byte for byte, to toot-echo, whose handler loads the User afterwards, so
+// neither write overwrites the other.
 func UpdateCredentialsPreferences(serverFactory *server.Factory) echo.MiddlewareFunc {
+
+	const location = "handler.mastodon.UpdateCredentialsPreferences"
+
+	authorize := func(request *http.Request) (model.Authorization, error) {
+		return authorizeSuggestions(serverFactory, request, hasDismissScope)
+	}
+
+	save := func(request *http.Request, auth model.Authorization, update preferencesUpdate) error {
+
+		factory, session, cancel, err := statusSession(serverFactory, serverFactory.Hostname(request), location)
+
+		if err != nil {
+			return err
+		}
+
+		defer cancel()
+
+		// Only the ID is needed: the write matches the User (and never a deleted one) in the database
+		user := model.NewUser()
+		user.UserID = auth.UserID
+
+		return update.store(factory, session, &user)
+	}
+
+	return updateCredentialsPreferences(authorize, save)
+}
+
+// updateCredentialsPreferences is UpdateCredentialsPreferences with its authorization and its write passed in,
+// so the request handling is tested without a database
+func updateCredentialsPreferences(authorize func(*http.Request) (model.Authorization, error), save func(*http.Request, model.Authorization, preferencesUpdate) error) echo.MiddlewareFunc {
 
 	const location = "handler.mastodon.UpdateCredentialsPreferences"
 
@@ -179,40 +221,59 @@ func UpdateCredentialsPreferences(serverFactory *server.Factory) echo.Middleware
 
 			request := ctx.Request()
 
-			if (request.Method != http.MethodPatch) || (strings.TrimSuffix(request.URL.Path, "/") != "/api/v1/accounts/update_credentials") {
+			// RULE: Match the route Echo chose, never the raw path, so this runs exactly when toot-echo's
+			// handler will (an escaped spelling of the path, which routes nowhere, is left alone)
+			if (request.Method != http.MethodPatch) || (ctx.Path() != updateCredentialsRoute) {
 				return next(ctx)
 			}
 
+			// A cheap check first: with no Bearer token there is nothing to save, and nothing is read
+			if !strings.HasPrefix(strings.ToLower(request.Header.Get("Authorization")), "bearer ") {
+				return next(ctx)
+			}
+
+			// RULE: A multipart body (an avatar or header upload) is parsed only for an authorized token, as
+			// toot-echo parses it only after authorizing, so an anonymous upload is never read or spooled here
+			var auth model.Authorization
+			authorized := false
+
+			if isMultipart(request) {
+
+				result, err := authorize(request)
+
+				if err != nil {
+					return next(ctx)
+				}
+
+				auth, authorized = result, true
+			}
+
+			// A form or JSON body too large to read for the extension still has its query string read
 			update, err := readPreferencesUpdate(request, "emissary")
 
-			if (err != nil) || update.isEmpty() {
+			if (err != nil) && !errors.Is(err, errPreferencesTooLarge) {
 				return next(ctx)
 			}
 
-			auth, err := authorizeSuggestions(serverFactory, request, hasDismissScope)
-
-			if err != nil {
+			if update.isEmpty() {
 				return next(ctx)
 			}
 
-			factory, session, cancel, err := statusSession(serverFactory, serverFactory.Hostname(request), location)
+			if !authorized {
 
-			if err != nil {
-				return next(ctx)
+				result, err := authorize(request)
+
+				if err != nil {
+					return next(ctx)
+				}
+
+				auth = result
 			}
 
-			defer cancel()
-
-			user := model.NewUser()
-
-			if err := factory.User().LoadByID(session, auth.UserID, &user); err != nil {
-				return next(ctx)
-			}
-
-			update.apply(&user)
-
-			// RULE: A failed save is reported, and the Mastodon fields still save as they would without it
-			if err := factory.User().Save(session, &user, "Reading preferences updated via update_credentials"); err != nil {
+			// RULE: The write is finished (and its session closed) before toot-echo's handler loads the User, so
+			// its whole-document save carries these lists.  A failed write is reported, and the Mastodon fields
+			// still save as they would without it.
+			if err := save(request, auth, update); err != nil {
 				derp.Report(derp.Wrap(err, location, "Saving reading preferences", auth.UserID))
 			}
 
@@ -255,8 +316,12 @@ func readPreferencesUpdate(request *http.Request, prefix string) (preferencesUpd
 
 		body, complete, err := peekBody(request, preferencesMaxBody)
 
-		if (err != nil) || !complete {
+		if err != nil {
 			return result, nil
+		}
+
+		if !complete {
+			return result, errPreferencesTooLarge
 		}
 
 		if mediaType == echo.MIMEApplicationForm {

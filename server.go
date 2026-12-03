@@ -285,7 +285,7 @@ func makeStandardRoutes(factory *server.Factory, e *echo.Echo) {
 
 	// Emissary's extension on Mastodon's update_credentials (the User's reading languages and regions), which
 	// toot's request type cannot carry.  It acts only on PATCH /api/v1/accounts/update_credentials, before
-	// toot-echo's handler (handler/mastodon/preferences.go)
+	// toot-echo's handler (handler/mastodon/emissary_preferences.go)
 	e.Use(handler.MastodonUpdateCredentialsPreferences(factory))
 
 	// Restore Steranko in the future
@@ -863,7 +863,7 @@ func makeApplicationRoutes(factory *server.Factory, e *echo.Echo) {
 	e.HEAD("/api/v1/emissary/starter_packs", handler.MastodonStarterPacks(factory))
 
 	// Not in Mastodon: the languages a User reads and the regions they chose, which Mastodon's API cannot set
-	// (its chosen_languages is web-only).  The path is Emissary's own (handler/mastodon/preferences.go)
+	// (its chosen_languages is web-only).  The path is Emissary's own (handler/mastodon/emissary_preferences.go)
 	e.GET("/api/v1/emissary/preferences", handler.MastodonEmissaryPreferences(factory))
 	e.HEAD("/api/v1/emissary/preferences", handler.MastodonEmissaryPreferences(factory))
 	e.PATCH("/api/v1/emissary/preferences", handler.MastodonUpdateEmissaryPreferences(factory))

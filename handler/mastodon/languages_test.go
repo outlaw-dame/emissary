@@ -24,6 +24,17 @@ func TestRequestedLanguages(t *testing.T) {
 	require.Empty(t, requestedLanguages(url.Values{"languages": {"klingon!"}}))
 }
 
+// TestHasInvalidLanguages refuses a strict filter that names no language, rather than answering unfiltered,
+// and treats an empty parameter as not sent
+func TestHasInvalidLanguages(t *testing.T) {
+	require.True(t, hasInvalidLanguages(url.Values{"languages": {"klingon!"}}))
+	require.True(t, hasInvalidLanguages(url.Values{"languages[]": {"und", "x-klingon"}}))
+	require.False(t, hasInvalidLanguages(url.Values{"languages": {"klingon!", "pt"}}), "one language is enough")
+	require.False(t, hasInvalidLanguages(url.Values{"languages": {""}}))
+	require.False(t, hasInvalidLanguages(url.Values{"languages": {" , "}}))
+	require.False(t, hasInvalidLanguages(url.Values{}))
+}
+
 // TestStarterPacks_LanguagesOnTheWire sends a pack's languages, where they came from, and how they compare with
 // the reader's, and its `language` only when its curator set one
 func TestStarterPacks_LanguagesOnTheWire(t *testing.T) {
@@ -198,26 +209,8 @@ func TestReadPreferencesUpdate(t *testing.T) {
 	request = httptest.NewRequest(http.MethodPatch, "/api/v1/accounts/update_credentials", strings.NewReader(large))
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	update, err = readPreferencesUpdate(request, "emissary")
-	require.NoError(t, err)
+	require.ErrorIs(t, err, errPreferencesTooLarge)
 	require.True(t, update.isEmpty())
 	restored, _ = io.ReadAll(request.Body)
 	require.Equal(t, large, string(restored))
-}
-
-// TestPreferencesUpdate_Apply normalizes what a client sends
-func TestPreferencesUpdate_Apply(t *testing.T) {
-
-	languages := []string{"pt-BR", "pt", "und", "EN"}
-	regions := []string{"EU", "mars"}
-
-	user := model.NewUser()
-	preferencesUpdate{Languages: &languages, Regions: &regions}.apply(&user)
-
-	require.Equal(t, []string{"pt", "en"}, []string(user.Languages))
-	require.Equal(t, []string{"eu"}, []string(user.Regions))
-
-	// A list not sent is left alone
-	user.Languages = []string{"cy"}
-	preferencesUpdate{Regions: &regions}.apply(&user)
-	require.Equal(t, []string{"cy"}, []string(user.Languages))
 }

@@ -36,3 +36,42 @@ func UserSetLanguagesDefault(ctx context.Context, collection data.Collection, us
 		bson.M{"$set": bson.M{"languagesDefault": languages}},
 	)
 }
+
+// UserSetReadingPreferences writes only a User's chosen languages and regions (model.User.Languages and
+// Regions), each only when it is not nil, so it never overwrites any other field that another request, on this
+// server or another, is saving at the same moment.  An empty list removes the field, as User.Save stores one
+// (omitempty).  The caller normalizes both lists.
+func UserSetReadingPreferences(ctx context.Context, collection data.Collection, userID primitive.ObjectID, languages []string, regions []string) error {
+
+	set := bson.M{}
+	unset := bson.M{}
+
+	for name, values := range map[string][]string{"languages": languages, "regions": regions} {
+
+		switch {
+		case values == nil:
+			continue
+		case len(values) == 0:
+			unset[name] = ""
+		default:
+			set[name] = values
+		}
+	}
+
+	update := bson.M{}
+
+	if len(set) > 0 {
+		update["$set"] = set
+	}
+
+	if len(unset) > 0 {
+		update["$unset"] = unset
+	}
+
+	if len(update) == 0 {
+		return nil
+	}
+
+	_, err := updateOne(ctx, collection, "queries.UserSetReadingPreferences", bson.M{"_id": userID, "deleteDate": 0}, update)
+	return err
+}
