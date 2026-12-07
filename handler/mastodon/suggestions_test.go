@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -446,4 +447,50 @@ func TestBuildSuggestions_InterestsNotRequested(t *testing.T) {
 	require.NotContains(t, string(withInterests), "interests")
 	require.NotContains(t, string(withInterests), "u_writer")
 	require.Contains(t, string(withInterests), `"recommended_by"`, "a publication's pick still names its publication")
+}
+
+// TestBuildSuggestions_Signals names collections, pins, listings, and an opt-in in the extension only, keeps
+// `sources` to Mastodon's own values, and leaves every one out for a client that did not ask for interests
+func TestBuildSuggestions_Signals(t *testing.T) {
+
+	accounts := map[string]object.Account{
+		"https://remote.example/users/many":  {ID: "many", Username: "many"},
+		"https://remote.example/users/plain": {ID: "plain", Username: "plain"},
+		"https://remote.example/users/pins":  {ID: "pins", Username: "pins"},
+	}
+
+	candidates := []model.SuggestionCandidate{
+		{ActorID: "https://remote.example/users/many", FeaturedInCount: 3, PinnedCount: 2, DirectoryCount: 1, OptedIn: true, Order: 0},
+		{ActorID: "https://remote.example/users/plain", Sources: []string{model.SuggestionSourceMostFollowed}, Order: 1},
+		{ActorID: "https://remote.example/users/pins", Sources: []string{model.SuggestionSourceMostFollowed}, PinnedCount: 4, Order: 2},
+	}
+
+	asked := buildSuggestions(suggestionsForClient(slices.Clone(candidates), true), accounts, nil, 40)
+	require.Len(t, asked, 3)
+
+	require.Equal(t, []string{}, asked[0].Sources, "no value Mastodon does not define")
+	require.Equal(t, "global", asked[0].Source)
+	require.Equal(t, &suggestionExtension{FeaturedIn: 3, PinnedPosts: 2, ListedIn: 1, OptedIn: true, Reason: "Featured in 3 collections"}, asked[0].Emissary)
+	require.Nil(t, asked[1].Emissary, "no signal, no extension")
+	require.Equal(t, &suggestionExtension{PinnedPosts: 4}, asked[2].Emissary, "a pin is a fact, not a reason")
+
+	encoded, err := json.Marshal(asked[0])
+	require.NoError(t, err)
+	decoded := map[string]any{}
+	require.NoError(t, json.Unmarshal(encoded, &decoded))
+	require.ElementsMatch(t, []string{"featured_in", "pinned_posts", "listed_in", "opted_in", "reason"}, keys(decoded["emissary"].(map[string]any)))
+
+	for _, entity := range asked {
+		for _, source := range entity.Sources {
+			require.True(t, model.IsSuggestionSource(source), source)
+		}
+	}
+
+	// Not asked: the account suggested only for its collections is not sent, and no signal is
+	plain, err := json.Marshal(buildSuggestions(suggestionsForClient(slices.Clone(candidates), false), accounts, nil, 40))
+	require.NoError(t, err)
+
+	for _, name := range []string{"featured_in", "pinned_posts", "listed_in", "opted_in", "Featured in", "emissary", "https://remote.example/users/many"} {
+		require.NotContains(t, string(plain), name)
+	}
 }

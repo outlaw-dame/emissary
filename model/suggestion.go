@@ -80,6 +80,10 @@ func SuggestionLegacySource(sources []string) string {
 	return SuggestionLegacySourceGlobal
 }
 
+// SuggestionMinCollections is how many different publications' lists must include an account for that alone to
+// suggest it.  One list is one person's taste, and an empty-interest User would be handed a firehose of it.
+const SuggestionMinCollections = 2
+
 // SuggestionRecommendedByMax is the most publications a suggestion names as recommending it
 const SuggestionRecommendedByMax = 5
 
@@ -97,6 +101,10 @@ type SuggestionCandidate struct {
 	ActiveUntil      int64                // Unix seconds until which a remote account counts as active (RemoteProfile.ActiveUntil); 0 for a local account
 	Languages        []string             // The languages the account writes in, when known (RemoteProfile.Languages, or a local User's PreferredLanguages) (Emissary's extension only)
 	LanguageMatch    int                  // How Languages compare with the reader's (LanguageMatch* constants); LanguageMatchUnknown when either side names none
+	FeaturedInCount  int                  // How many public, discoverable publications' Recommends lists on this server include it (Emissary's extension only)
+	PinnedCount      int                  // How many posts it pins, when known (Emissary's extension only)
+	DirectoryCount   int                  // How many directories and discovery lists, other than FediDB's, list it (Emissary's extension only)
+	OptedIn          bool                 // TRUE when it publishes both discoverable and indexable as TRUE (Emissary's extension only)
 	Order            int                  // When it was first found, so that equal candidates keep a stable order
 }
 
@@ -179,15 +187,28 @@ func (candidate SuggestionCandidate) HasInterests() bool {
 	return (len(candidate.Interests) > 0) || (len(candidate.RelatedInterests) > 0)
 }
 
-// IsInterestOnly returns TRUE when the account's only reason is the User's interests: no Mastodon source, and no
-// publication's pick.  Such a candidate has no value Mastodon defines, so it reaches only clients that ask for it.
-func (candidate SuggestionCandidate) IsInterestOnly() bool {
-	return candidate.HasInterests() && (len(candidate.Sources) == 0) && (len(candidate.RecommendedBy) == 0)
+// IsWidelyFeatured returns TRUE when enough publications' lists include the account (SuggestionMinCollections)
+// for that to be a reason to suggest it
+func (candidate SuggestionCandidate) IsWidelyFeatured() bool {
+	return candidate.FeaturedInCount >= SuggestionMinCollections
 }
 
-// HasReason returns TRUE when the candidate carries any reason at all
+// HasSignals returns TRUE when the candidate carries any of the ranking signals Emissary's extension names
+func (candidate SuggestionCandidate) HasSignals() bool {
+	return (candidate.FeaturedInCount > 0) || (candidate.PinnedCount > 0) || (candidate.DirectoryCount > 0) || candidate.OptedIn
+}
+
+// IsInterestOnly returns TRUE when the account's only reason is one Mastodon has no name for (the User's
+// interests, or being in many collections): no Mastodon source, and no publication's pick.  Such a candidate
+// reaches only clients that ask for it.
+func (candidate SuggestionCandidate) IsInterestOnly() bool {
+	return (candidate.HasInterests() || candidate.IsWidelyFeatured()) && (len(candidate.Sources) == 0) && (len(candidate.RecommendedBy) == 0)
+}
+
+// HasReason returns TRUE when the candidate carries any reason at all.  A pinned post, a directory listing, or
+// an opt-in is never a reason by itself: those only rank accounts that are suggested for another one.
 func (candidate SuggestionCandidate) HasReason() bool {
-	return (len(candidate.Sources) > 0) || (len(candidate.RecommendedBy) > 0) || candidate.HasInterests()
+	return (len(candidate.Sources) > 0) || (len(candidate.RecommendedBy) > 0) || candidate.HasInterests() || candidate.IsWidelyFeatured()
 }
 
 // AddRecommendedBy records a publication whose list includes the candidate, once
@@ -202,8 +223,9 @@ func (candidate *SuggestionCandidate) AddRecommendedBy(publicationID primitive.O
 
 // CompareSuggestionCandidates orders candidates as they are suggested: staff picks first, then the most
 // recommending publications, then the most of the User's followed hashtags it features, then the reader's
-// languages (a known match first, unknown neutral, a known other language last), then the most recently active
-// (between two with interests), then the most friends who follow it, then FediDB's popular
+// languages (a known match first, unknown neutral, a known other language last), then the most collections that
+// feature it, the most pinned posts, the most directories that list it, and one that opted in to being found,
+// then the most recently active (between two with interests), then the most friends who follow it, then FediDB's popular
 // accounts by their rank, and finally the order in which they were found.  A candidate list built without
 // interests carries none, so the interest steps never separate two of its candidates.
 func CompareSuggestionCandidates(a SuggestionCandidate, b SuggestionCandidate) int {
@@ -231,6 +253,26 @@ func CompareSuggestionCandidates(a SuggestionCandidate, b SuggestionCandidate) i
 	// As relevant by topic: one in a language the reader reads first, and one known to be in another last
 	if a.LanguageMatch != b.LanguageMatch {
 		return b.LanguageMatch - a.LanguageMatch
+	}
+
+	// Signals that rank and explain, and never replace consent: a directory listing is not consent
+	if a.FeaturedInCount != b.FeaturedInCount {
+		return b.FeaturedInCount - a.FeaturedInCount
+	}
+
+	if a.PinnedCount != b.PinnedCount {
+		return b.PinnedCount - a.PinnedCount
+	}
+
+	if a.DirectoryCount != b.DirectoryCount {
+		return b.DirectoryCount - a.DirectoryCount
+	}
+
+	if a.OptedIn != b.OptedIn {
+		if a.OptedIn {
+			return -1
+		}
+		return 1
 	}
 
 	// Two candidates with as many matched interests: the more recently active first
@@ -296,6 +338,29 @@ func SuggestionReason(names []string, total int) string {
 	}
 
 	return "Recommended by " + strings.Join(names, ", ") + ", and " + strconv.Itoa(others) + " others"
+}
+
+// SuggestionSignalReason returns the plain-text sentence for an account suggested on the strength of where it
+// is listed, such as "Featured in 3 collections" or "Listed in 2 directories", or "" when neither applies.  A
+// pinned post or an opt-in alone is a fact to show, not a reason.
+func SuggestionSignalReason(featuredIn int, directories int) string {
+
+	switch {
+
+	case featuredIn == 1:
+		return "Featured in 1 collection"
+
+	case featuredIn > 1:
+		return "Featured in " + strconv.Itoa(featuredIn) + " collections"
+
+	case directories == 1:
+		return "Listed in 1 directory"
+
+	case directories > 1:
+		return "Listed in " + strconv.Itoa(directories) + " directories"
+	}
+
+	return ""
 }
 
 // SuggestionRelatedInterestReason returns the plain-text sentence for an account whose topics are only related

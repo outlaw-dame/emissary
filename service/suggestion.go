@@ -27,6 +27,8 @@ const (
 	suggestionMaxInterestTags      = 20    // The User's followed hashtags read for interest, newest first
 	suggestionMaxInterestProfiles  = 200   // Remote accounts read that feature one of those hashtags
 	suggestionMaxInterestUsers     = 100   // Local Users read that feature one of those hashtags
+	suggestionMaxCollectionOwners  = 500   // Public, discoverable publications whose Recommends lists are read server-wide for collection counts
+	suggestionMaxCollectionRows    = 2000  // Recommends rows read from those publications
 	suggestionMaxQueuedRefreshes   = 10    // Unread remote accounts queued for a profile read per request (see RemoteProfile.QueueUnread)
 	suggestionMaxDismissals        = 2000  // Dismissals kept per User; past it, a dismissal is not recorded
 	suggestionRefreshSourceName    = "suggestions"
@@ -253,10 +255,22 @@ func (service *Suggestion) Query(session data.Session, user *model.User, maxResu
 		}
 	}
 
+	// 6. Collections: how many publications on this server list each account (Emissary's extension only, and only on request)
+	if includeInterests {
+		if err := service.addCollections(session, merger); err != nil {
+			return result, derp.Wrap(err, location, "Reading collections", user.UserID)
+		}
+	}
+
 	candidates, err := service.removeExcluded(session, user, merger.list(), followed, &result, now)
 
 	if err != nil {
 		return result, derp.Wrap(err, location, "Removing excluded accounts", user.UserID)
+	}
+
+	// 7. Pins, directory listings, and opt-ins, read from the profiles already loaded to check consent
+	if includeInterests {
+		applyProfileSignals(candidates, &result, now)
 	}
 
 	// The reader's languages rank what is left, and narrow it only when the client asked them to
@@ -449,6 +463,139 @@ func (service *Suggestion) addRecommendedBy(session data.Session, publications [
 	}
 
 	return nil
+}
+
+// addCollections counts, for each account, the public, discoverable publications on this server whose visible
+// Recommends list includes it, wherever the User stands with those publications.  A count is a signal and a
+// reason once it reaches model.SuggestionMinCollections; below that it only ranks an account that is already a
+// candidate, so a User who follows nothing is not handed everything a single publication recommended.  The
+// rows pass through the same visibility rules as every list (a refusing or unread account is never counted),
+// and removeExcluded still applies to what this adds.  It is two bounded queries and one consent check.
+func (service *Suggestion) addCollections(session data.Session, merger *suggestionMerger) error {
+
+	const location = "service.Suggestion.addCollections"
+
+	owners, err := service.userService.Query(session,
+		exp.In("accountType", model.PublicationAccountTypes()).
+			AndEqual("isPublic", true).
+			AndEqual("isDiscoverable", true),
+		option.Fields("_id"),
+		option.SortAsc("_id"),
+		option.MaxRows(suggestionMaxCollectionOwners),
+	)
+
+	if err != nil {
+		return derp.Wrap(err, location, "Querying publications")
+	}
+
+	if len(owners) == 0 {
+		return nil
+	}
+
+	ownerIDs := make([]primitive.ObjectID, 0, len(owners))
+
+	for _, owner := range owners {
+		ownerIDs = append(ownerIDs, owner.UserID)
+	}
+
+	rows, err := service.recommendationService.Query(session,
+		exp.In("userId", ownerIDs).AndEqual("removedDate", 0),
+		option.SortAsc("_id"),
+		option.MaxRows(suggestionMaxCollectionRows),
+	)
+
+	if err != nil {
+		return derp.Wrap(err, location, "Querying Recommendations")
+	}
+
+	actors, err := service.recommendationService.recommendedActors(session, rows)
+
+	if err != nil {
+		return derp.Wrap(err, location, "Checking recommended accounts")
+	}
+
+	counts := countCollections(visibleRecommendations(rows, actors, false))
+
+	// Most-listed first, then by actor id, so the order found never depends on a map's order
+	actorIDs := make([]string, 0, len(counts))
+
+	for actorID, count := range counts {
+		if _, exists := merger.byActor[actorID]; exists || (count >= model.SuggestionMinCollections) {
+			actorIDs = append(actorIDs, actorID)
+		}
+	}
+
+	slices.SortFunc(actorIDs, func(a string, b string) int {
+		if counts[a] != counts[b] {
+			return counts[b] - counts[a]
+		}
+		return strings.Compare(a, b)
+	})
+
+	for _, actorID := range actorIDs {
+		merger.get(actorID).FeaturedInCount = counts[actorID]
+	}
+
+	return nil
+}
+
+// countCollections counts, for each account, how many different publications' lists include it
+func countCollections(items []model.RecommendationItem) map[string]int {
+
+	seen := make(map[string]map[primitive.ObjectID]bool)
+
+	for _, item := range items {
+
+		if (item.ActorID == "") || item.UserID.IsZero() {
+			continue
+		}
+
+		if seen[item.ActorID] == nil {
+			seen[item.ActorID] = make(map[primitive.ObjectID]bool)
+		}
+
+		seen[item.ActorID][item.UserID] = true
+	}
+
+	result := make(map[string]int, len(seen))
+
+	for actorID, owners := range seen {
+		result[actorID] = len(owners)
+	}
+
+	return result
+}
+
+// applyProfileSignals records, on candidates that already passed every consent check, the signals read from
+// what was loaded to check them (a local User, or a remote account's RemoteProfile), so it costs no query.  An
+// account counts as opted in only when it published both discoverable and indexable as TRUE; one that
+// published neither is not held to a refusal, but is not counted as having chosen either.
+func applyProfileSignals(candidates []model.SuggestionCandidate, result *SuggestionList, now time.Time) {
+
+	for index := range candidates {
+
+		candidate := &candidates[index]
+
+		if candidate.IsLocal() {
+
+			if user, exists := result.Users[candidate.LocalUserID]; exists {
+				candidate.OptedIn = user.IsDiscoverable && user.IsIndexable
+			}
+
+			continue
+		}
+
+		if profile, exists := result.Profiles[candidate.ActorID]; exists {
+			candidate.PinnedCount = remoteProfilePinnedCount(profile)
+			candidate.DirectoryCount = remoteProfileDirectoryCount(profile, now)
+			candidate.OptedIn = isPublishedTrue(profile.Discoverable) && isPublishedTrue(profile.Indexable)
+		}
+	}
+}
+
+// isPublishedTrue returns TRUE only for a flag its owner published as TRUE
+func isPublishedTrue(flag *bool) bool {
+	return (flag != nil) && *flag
 }
 
 // addFriendsOfFriends adds the accounts that at least suggestionMinFriends of the User's local friends follow,

@@ -1,6 +1,8 @@
 package service
 
 import (
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/EmissarySocial/emissary/model"
@@ -536,6 +538,47 @@ func remoteProfilePopularRank(profile model.RemoteProfile) int {
 	}
 
 	return max(source.Rank, 0)
+}
+
+// remoteProfilePinnedCount returns how many posts the account pins (Mastodon's featured collection)
+func remoteProfilePinnedCount(profile model.RemoteProfile) int {
+	return len(profile.PinnedIDs)
+}
+
+// remoteProfileDirectoryCount returns how many directories and discovery lists other than FediDB's listed the
+// account within remoteProfilePopularMaxAge of `now`: a Mastodon directory ("directory:<host>"), Owncast, and
+// the rest of model.DiscoverySourceNames.  Entries Qwerty writes for its own reasons (a read queued because a
+// friend follows the account, a Recommends list) are not listings, so only a named discovery source counts.
+// Being listed is never consent: this only ranks an account that HasConsent already allows.
+func remoteProfileDirectoryCount(profile model.RemoteProfile, now time.Time) int {
+
+	oldest := now.Add(-remoteProfilePopularMaxAge).Unix()
+	seen := make(map[string]bool, len(profile.Sources))
+
+	for _, source := range profile.Sources {
+
+		if (source.Date < oldest) || !isDirectorySource(source.Name) {
+			continue
+		}
+
+		seen[source.Name] = true
+	}
+
+	return len(seen)
+}
+
+// isDirectorySource returns TRUE for the name of a discovery source that lists accounts, other than FediDB
+func isDirectorySource(name string) bool {
+
+	if name == model.DiscoverySourceFediDB {
+		return false
+	}
+
+	if strings.HasPrefix(name, model.DiscoverySourceDirectory+":") {
+		return len(name) > len(model.DiscoverySourceDirectory)+1
+	}
+
+	return slices.Contains(model.DiscoverySourceNames(), name) && (name != model.DiscoverySourceDirectory)
 }
 
 // recommendableCriteria is model.RemoteProfile.IsRecommendableAt(now) as a database filter.  Change both together.
