@@ -164,6 +164,7 @@ func TestSuggestion_Query(t *testing.T) {
 	}
 
 	profile(remote("good"), true, bson.M{})
+	profile(remote("picked"), true, bson.M{}) // A list shows only accounts whose own actor was read, so the pick needs a profile
 	profile(remote("popular"), true, popular(2))
 	profile(remote("popular-refuses"), false, popular(1))
 

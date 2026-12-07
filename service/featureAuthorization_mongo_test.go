@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/queries"
@@ -325,6 +326,12 @@ func TestRecommendation_FeatureConsent(t *testing.T) {
 			"interactionTarget": actorID,
 		}), nil
 	}
+
+	// A list shows only accounts whose own actor has been read (FetchedDate), so the account needs a stored profile
+	_, err := database.Collection("RemoteProfile").InsertOne(context.Background(), bson.M{
+		"_id": primitive.NewObjectID(), "actorId": actorID, "canFeature": true, "deleteDate": 0, "fetchedDate": time.Now().Unix(),
+	})
+	require.NoError(t, err)
 
 	row, err := service.Add(session, &owner, actorID, "")
 	require.NoError(t, err)
