@@ -32,7 +32,7 @@ type reactionDeps interface {
 	AddResponseCollectionItem(objectID string, activityType string, activityID string) error
 	LoadFollowing(userID primitive.ObjectID, followingID primitive.ObjectID, following *model.Following) error
 	SaveNewsItem(following *model.Following, document streams.Document, originType string) error
-	ReceiveQuoteAnnounce(user *model.User, announce streams.Document, quoted streams.Document) (bool, error)
+	ReceiveQuoteAnnounce(user *model.User, signedActorID string, announce streams.Document, quoted streams.Document) (bool, error)
 }
 
 // processInboxReaction is ProcessInboxReaction's body
@@ -93,7 +93,7 @@ func processInboxReaction(deps reactionDeps, user *model.User, args mapof.Any) q
 		} else {
 
 			// A quote of this User's own post is recorded in its shares only when its policy approves it
-			recorded, err = deps.ReceiveQuoteAnnounce(user, announce, document)
+			recorded, err = deps.ReceiveQuoteAnnounce(user, args.GetString("actorId"), announce, document)
 
 			if err != nil {
 				return queue.Error(derp.Wrap(err, location, "Deciding quote of a local post", activityID))
@@ -157,8 +157,8 @@ func (deps reactionFactory) LoadFollowing(userID primitive.ObjectID, followingID
 	return deps.factory.Following().LoadByID(deps.session, userID, followingID, following)
 }
 
-func (deps reactionFactory) ReceiveQuoteAnnounce(user *model.User, announce streams.Document, quoted streams.Document) (bool, error) {
-	return deps.factory.QuoteAuthorization().ReceiveQuoteAnnounce(deps.session, user, announce, quoted)
+func (deps reactionFactory) ReceiveQuoteAnnounce(user *model.User, signedActorID string, announce streams.Document, quoted streams.Document) (bool, error) {
+	return deps.factory.QuoteAuthorization().ReceiveQuoteAnnounce(deps.session, user, signedActorID, announce, quoted)
 }
 
 func (deps reactionFactory) SaveNewsItem(following *model.Following, document streams.Document, originType string) error {

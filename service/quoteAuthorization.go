@@ -25,11 +25,30 @@ import (
 // handler never fetches from another server.
 const TaskProcessQuoteRequest = "ProcessQuoteRequest"
 
+// TaskFinishQuoteRevoke finishes the revocation of one stamp whose first attempt failed partway (uncounting it,
+// taking it out of shares, revoking local newsfeed copies, sending the Delete).  Each step can be repeated, so
+// the task is retried with the queue's backoff until all of them succeed.
+const TaskFinishQuoteRevoke = "FinishQuoteRevoke"
+
 // quoteAuthorizationPageSize is how many live stamps one page of a scan reads
 const quoteAuthorizationPageSize = 100
 
 // quoteAuthorizationMaxPages bounds a scan of one author's (or one Stream's) live stamps
 const quoteAuthorizationMaxPages = 1000
+
+// quoteStreams is the part of the Stream service that a QuoteAuthorization reads and writes (a seam, so tests
+// can answer without building the whole Stream service)
+type quoteStreams interface {
+	LoadByURL(session data.Session, streamURL string, result *model.Stream) error
+	LoadByID(session data.Session, streamID primitive.ObjectID, result *model.Stream) error
+	AddResponseCollectionItem(session data.Session, targetURL string, activityType string, activityURL string) error
+	RemoveResponseCollectionItem(session data.Session, targetURL string, activityType string, activityURL string) error
+}
+
+// quoteNotifier sends the QUOTE notification (a seam, as quoteStreams is)
+type quoteNotifier interface {
+	NotifyQuote(session data.Session, recipient *model.User, activity streams.Document, quotePost streams.Document, stream *model.Stream) error
+}
 
 // QuoteAuthorization answers FEP-044f QuoteRequests for local authors, and keeps the stamps
 // (QuoteAuthorization records) that prove an author consented to a quote of one of their Streams.  See "A
@@ -38,10 +57,10 @@ type QuoteAuthorization struct {
 	activityService     *ActivityStream
 	followerService     *Follower
 	newsFeedService     *NewsFeed
-	notificationService *Notification
+	notificationService quoteNotifier
 	outboxService       *Outbox
 	ruleService         *Rule
-	streamService       *Stream
+	streamService       quoteStreams
 	queue               *queue.Queue
 	host                string
 	hostname            string
@@ -110,19 +129,24 @@ func (service *QuoteAuthorization) QueryLiveByStream(session data.Session, strea
 	return result, nil
 }
 
-// rangeLive calls `fn` for every live stamp matching `criteria`, newest first, one page at a time, until `fn`
+// rangeLive calls `fn` for every live stamp matching `criteria`, newest first (see rangeWhere)
+func (service *QuoteAuthorization) rangeLive(session data.Session, criteria exp.Expression, fn func(*model.QuoteAuthorization) (bool, error)) error {
+	return service.rangeWhere(session, criteria.AndEqual("deleteDate", 0), fn)
+}
+
+// rangeWhere calls `fn` for every stamp matching `criteria`, newest first, one page at a time, until `fn`
 // returns FALSE or no stamp is left.  Each page starts below the last _id read, so it always progresses, and
 // the number of pages is bounded.
-func (service *QuoteAuthorization) rangeLive(session data.Session, criteria exp.Expression, fn func(*model.QuoteAuthorization) (bool, error)) error {
+func (service *QuoteAuthorization) rangeWhere(session data.Session, criteria exp.Expression, fn func(*model.QuoteAuthorization) (bool, error)) error {
 
-	const location = "service.QuoteAuthorization.rangeLive"
+	const location = "service.QuoteAuthorization.rangeWhere"
 
 	beforeID := primitive.NilObjectID
 
 	for range quoteAuthorizationMaxPages {
 
 		page := make([]model.QuoteAuthorization, 0, quoteAuthorizationPageSize)
-		pageCriteria := criteria.AndEqual("deleteDate", 0)
+		pageCriteria := criteria
 
 		if !beforeID.IsZero() {
 			pageCriteria = pageCriteria.AndLessThan("_id", beforeID)
@@ -427,7 +451,7 @@ func (service *QuoteAuthorization) ProcessRequest(session data.Session, user *mo
 		return nil
 	}
 
-	authorization, inserted, err := service.Grant(session, user, &stream, quotePost, request.QuoterActorID, request.ID, model.QuoteKindFEP044f)
+	authorization, err := service.Grant(session, user, &stream, quotePost, request.QuoterActorID, request.ID, model.QuoteKindFEP044f)
 
 	if err != nil {
 		return derp.Wrap(err, location, "Granting QuoteAuthorization", stream.StreamID)
@@ -435,13 +459,9 @@ func (service *QuoteAuthorization) ProcessRequest(session data.Session, user *mo
 
 	service.outboxService.SendQuoteAccept(session, user.ActivityPubURL(), request, authorization.URL(user.ActivityPubURL()))
 
-	if !inserted {
-		return nil
-	}
-
-	// A failed notification does not undo the consent
-	if err := service.notificationService.NotifyQuote(session, user, service.requestDocument(request), quotePost, &stream); err != nil {
-		derp.Report(derp.Wrap(err, location, "Notifying the quoted author", user.UserID))
+	// A failed notification does not undo the consent, but the task is retried until it is sent
+	if err := service.notifyOnce(session, user, &authorization, service.requestDocument(request), quotePost, &stream); err != nil {
+		return derp.Wrap(err, location, "Notifying the quoted author", user.UserID)
 	}
 
 	return nil
@@ -493,13 +513,14 @@ func isTooManyRequests(err error) bool {
  * Granting
  ******************************************/
 
-// Grant returns the live stamp for one quote of a Stream, creating it when there is none, and reports whether
-// this call created it.  It is one atomic upsert, so a repeated or concurrent request for the same quote
-// returns the same stamp, and only one caller sees it created; only that caller counts it on the Stream.
+// Grant returns the live stamp for one quote of a Stream, creating it when there is none.  It is one atomic
+// upsert, so a repeated or concurrent request for the same quote returns the same stamp.  The quote is then
+// counted on the Stream by whichever call claims the stamp's `counted` flag, so a call that fails after the
+// insert is made good by its retry (a task, which the queue retries with backoff), and no call counts it twice.
 //
 // `quotePost` is the quote post as loaded (or the dd4b Announce).  Whether it is public is recorded on the
 // stamp, so a quote that was itself followers-only or direct is never listed to anyone but the author.
-func (service *QuoteAuthorization) Grant(session data.Session, user *model.User, stream *model.Stream, quotePost streams.Document, quoterActorID string, requestID string, kind string) (model.QuoteAuthorization, bool, error) {
+func (service *QuoteAuthorization) Grant(session data.Session, user *model.User, stream *model.Stream, quotePost streams.Document, quoterActorID string, requestID string, kind string) (model.QuoteAuthorization, error) {
 
 	const location = "service.QuoteAuthorization.Grant"
 
@@ -514,19 +535,68 @@ func (service *QuoteAuthorization) Grant(session data.Session, user *model.User,
 		Kind:          kind,
 	}
 
-	result, inserted, err := queries.UpsertQuoteAuthorization(session.Context(), service.collection(session), grant, time.Now().UnixMilli())
+	result, _, err := queries.UpsertQuoteAuthorization(session.Context(), service.collection(session), grant, time.Now().UnixMilli())
 
 	if err != nil {
-		return result, false, derp.Wrap(err, location, "Granting QuoteAuthorization", stream.StreamID)
+		return result, derp.Wrap(err, location, "Granting QuoteAuthorization", stream.StreamID)
 	}
 
-	if inserted {
-		if err := queries.StreamIncrementQuoteCount(session.Context(), session.Collection("Stream"), stream.StreamID, 1); err != nil {
-			return result, true, derp.Wrap(err, location, "Counting quote", stream.StreamID)
-		}
+	if err := service.setCounted(session, &result, true); err != nil {
+		return result, derp.Wrap(err, location, "Counting quote", stream.StreamID)
 	}
 
-	return result, inserted, nil
+	return result, nil
+}
+
+// once runs `step` only for the caller that sets one of a stamp's flags to `value` (queries.QuoteAuthorizationClaim),
+// so concurrent callers and retries do it once.  A failed step gives the flag back, so the next attempt does it
+// again.  A caller that finds the flag already set does nothing.
+func (service *QuoteAuthorization) once(session data.Session, authorizationID primitive.ObjectID, flag string, value bool, step func() error) error {
+
+	claimed, err := queries.QuoteAuthorizationClaim(session.Context(), service.collection(session), authorizationID, flag, value)
+
+	if err != nil {
+		return err
+	}
+
+	if !claimed {
+		return nil
+	}
+
+	stepErr := step()
+
+	if stepErr == nil {
+		return nil
+	}
+
+	if _, err := queries.QuoteAuthorizationClaim(session.Context(), service.collection(session), authorizationID, flag, !value); err != nil {
+		derp.Report(derp.Wrap(err, "service.QuoteAuthorization.once", "Giving back a flag after a failed step", authorizationID, flag))
+	}
+
+	return stepErr
+}
+
+// setCounted adds a stamp to the Stream's quoteCount (`counted` TRUE) or takes it out (FALSE), once
+func (service *QuoteAuthorization) setCounted(session data.Session, authorization *model.QuoteAuthorization, counted bool) error {
+
+	delta := 1
+
+	if !counted {
+		delta = -1
+	}
+
+	return service.once(session, authorization.QuoteAuthorizationID, model.QuoteFlagCounted, counted, func() error {
+		return queries.StreamIncrementQuoteCount(session.Context(), session.Collection("Stream"), authorization.StreamID, delta)
+	})
+}
+
+// notifyOnce tells the quoted author about a quote (QUOTE), once per stamp, however many times the request or
+// the task that carries it is delivered
+func (service *QuoteAuthorization) notifyOnce(session data.Session, user *model.User, authorization *model.QuoteAuthorization, activity streams.Document, quotePost streams.Document, stream *model.Stream) error {
+
+	return service.once(session, authorization.QuoteAuthorizationID, model.QuoteFlagNotified, true, func() error {
+		return service.notificationService.NotifyQuote(session, user, activity, quotePost, stream)
+	})
 }
 
 // IsServable returns TRUE while the author still consents to the stamp being shown: the Stream is live,
@@ -569,6 +639,10 @@ func (service *QuoteAuthorization) IsServable(session data.Session, authorizatio
 // costs one indexed query.
 func (service *QuoteAuthorization) RevokeForStream(session data.Session, stream *model.Stream) error {
 
+	if err := service.finishRevokes(session, exp.Equal("streamId", stream.StreamID)); err != nil {
+		return derp.Wrap(err, "service.QuoteAuthorization.RevokeForStream", "Finishing earlier revocations", stream.StreamID)
+	}
+
 	err := service.rangeLive(session, exp.Equal("streamId", stream.StreamID), func(authorization *model.QuoteAuthorization) (bool, error) {
 		return true, service.revoke(session, authorization)
 	})
@@ -583,15 +657,18 @@ func (service *QuoteAuthorization) RevokeForStream(session data.Session, stream 
 // Detach revokes one stamp at its author's request: the quoted author takes their post out of one quote, as
 // Bluesky's "Detach quote" and Mastodon's "Remove my post from this quote" do.  The quote post itself stays
 // where it is; its server is sent the Delete and must show it as no longer approved.  The stamp must be the
-// User's own, so nobody can detach another author's post.  Detaching a stamp that is already revoked is
-// NotFound.
+// User's own, so nobody can detach another author's post.  Detaching a stamp that is already revoked finishes
+// whatever its revocation still owes and succeeds, so a retry after a partial failure completes it.
 func (service *QuoteAuthorization) Detach(session data.Session, userID primitive.ObjectID, quoteAuthorizationID primitive.ObjectID) error {
 
 	const location = "service.QuoteAuthorization.Detach"
 
 	authorization := model.NewQuoteAuthorization()
 
-	if err := service.LoadLive(session, userID, quoteAuthorizationID, &authorization); err != nil {
+	// RULE: Scoped to the User, live or already revoked
+	criteria := exp.Equal("_id", quoteAuthorizationID).AndEqual("userId", userID)
+
+	if err := service.collection(session).Load(criteria, &authorization); err != nil {
 		return derp.Wrap(err, location, "Loading QuoteAuthorization", quoteAuthorizationID)
 	}
 
@@ -607,6 +684,10 @@ func (service *QuoteAuthorization) Detach(session data.Session, userID primitive
 // fewer people, or unpublishing it revokes what was approved before, and each quoter is told.  A stamp the
 // policy still approves is kept.  A Stream with no stamps costs one indexed query.
 func (service *QuoteAuthorization) RevokeUnlessQuotable(session data.Session, stream *model.Stream) error {
+
+	if err := service.finishRevokes(session, exp.Equal("streamId", stream.StreamID)); err != nil {
+		return derp.Wrap(err, "service.QuoteAuthorization.RevokeUnlessQuotable", "Finishing earlier revocations", stream.StreamID)
+	}
 
 	err := service.rangeLive(session, exp.Equal("streamId", stream.StreamID), func(authorization *model.QuoteAuthorization) (bool, error) {
 
@@ -638,6 +719,10 @@ func (service *QuoteAuthorization) RevokeForMatchKey(session data.Session, userI
 		return nil
 	}
 
+	if err := service.finishRevokes(session, exp.Equal("userId", userID)); err != nil {
+		return derp.Wrap(err, "service.QuoteAuthorization.RevokeForMatchKey", "Finishing earlier revocations", userID)
+	}
+
 	err := service.rangeLive(session, exp.Equal("userId", userID), func(authorization *model.QuoteAuthorization) (bool, error) {
 
 		if !slices.Contains(model.ActorMatchKeys(authorization.QuoterActorID), matchKey) {
@@ -654,24 +739,41 @@ func (service *QuoteAuthorization) RevokeForMatchKey(session data.Session, userI
 	return nil
 }
 
-// revoke soft-deletes one stamp, uncounts it, and sends its Delete to the quoter.  The soft delete is one
-// conditional update, and only the call that made it does anything else, so two servers revoking the same
-// stamp send one Delete between them.
+// revoke soft-deletes one stamp, then finishes its revocation (finishRevoke).  The soft delete is one
+// conditional update and is safe to repeat.
 func (service *QuoteAuthorization) revoke(session data.Session, authorization *model.QuoteAuthorization) error {
 
 	const location = "service.QuoteAuthorization.revoke"
 
-	revoked, err := queries.QuoteAuthorizationRevoke(session.Context(), service.collection(session), authorization.QuoteAuthorizationID, time.Now().UnixMilli())
-
-	if err != nil {
+	if err := queries.QuoteAuthorizationRevoke(session.Context(), service.collection(session), authorization.QuoteAuthorizationID, time.Now().UnixMilli()); err != nil {
 		return derp.Wrap(err, location, "Revoking QuoteAuthorization", authorization.QuoteAuthorizationID)
 	}
 
-	if !revoked {
-		return nil
+	if err := service.finishRevoke(session, authorization); err != nil {
+
+		// The row is revoked but not finished.  A later revocation of the same Stream, User, or stamp picks it
+		// up again, and this task retries it with the queue's backoff until it is done.
+		postcommit.Publish(session, service.queue, TaskFinishQuoteRevoke, mapof.Any{
+			"hostname":             service.hostname,
+			"userId":               authorization.UserID.Hex(),
+			"quoteAuthorizationId": authorization.QuoteAuthorizationID.Hex(),
+		}, queue.WithSignature(TaskFinishQuoteRevoke+":"+service.hostname+":"+authorization.QuoteAuthorizationID.Hex()))
+
+		return derp.Wrap(err, location, "Finishing revocation", authorization.QuoteAuthorizationID)
 	}
 
-	if err := queries.StreamIncrementQuoteCount(session.Context(), session.Collection("Stream"), authorization.StreamID, -1); err != nil {
+	return nil
+}
+
+// finishRevoke does everything a revoked stamp owes, and every step can be repeated: it uncounts the quote
+// (claimed, so only once), takes a dd4b Announce out of shares, marks this server's own newsfeed copies
+// revoked, evicts a cached stamp, and sends the quoter its Delete (claimed last, so only once).  It runs for a
+// stamp whoever revoked it, so a revocation that failed partway is completed by any later attempt.
+func (service *QuoteAuthorization) finishRevoke(session data.Session, authorization *model.QuoteAuthorization) error {
+
+	const location = "service.QuoteAuthorization.finishRevoke"
+
+	if err := service.setCounted(session, authorization, false); err != nil {
 		return derp.Wrap(err, location, "Uncounting quote", authorization.StreamID)
 	}
 
@@ -689,7 +791,7 @@ func (service *QuoteAuthorization) revoke(session data.Session, authorization *m
 			}
 		}
 
-		return nil
+		return service.once(session, authorization.QuoteAuthorizationID, model.QuoteFlagFinished, true, func() error { return nil })
 	}
 
 	actorURL := service.authorActorURL(authorization.UserID)
@@ -710,11 +812,46 @@ func (service *QuoteAuthorization) revoke(session data.Session, authorization *m
 		}
 	}
 
-	if authorization.QuoterActorID == "" {
+	return service.once(session, authorization.QuoteAuthorizationID, model.QuoteFlagFinished, true, func() error {
+
+		if authorization.QuoterActorID != "" {
+			service.outboxService.SendQuoteAuthorizationDelete(session, actorURL, authorization.JSONLD(actorURL), authorization.QuoterActorID)
+		}
+
 		return nil
+	})
+}
+
+// finishRevokes finishes every revoked stamp matching `criteria` whose revocation did not complete
+func (service *QuoteAuthorization) finishRevokes(session data.Session, criteria exp.Expression) error {
+
+	return service.rangeWhere(session, criteria.AndEqual("finished", false), func(authorization *model.QuoteAuthorization) (bool, error) {
+		return true, service.finishRevoke(session, authorization)
+	})
+}
+
+// FinishRevoke completes the revocation of one User's stamp, for TaskFinishQuoteRevoke.  A stamp that is
+// missing, or is not revoked, has nothing to finish.
+func (service *QuoteAuthorization) FinishRevoke(session data.Session, userID primitive.ObjectID, quoteAuthorizationID primitive.ObjectID) error {
+
+	const location = "service.QuoteAuthorization.FinishRevoke"
+
+	authorization := model.NewQuoteAuthorization()
+	criteria := exp.Equal("_id", quoteAuthorizationID).AndEqual("userId", userID).AndNotEqual("deleteDate", 0)
+
+	if err := service.collection(session).Load(criteria, &authorization); err != nil {
+
+		if derp.IsNotFound(err) {
+			return nil
+		}
+
+		return derp.Wrap(err, location, "Loading QuoteAuthorization", quoteAuthorizationID)
 	}
 
-	service.outboxService.SendQuoteAuthorizationDelete(session, actorURL, authorization.JSONLD(actorURL), authorization.QuoterActorID)
+	if err := service.finishRevoke(session, &authorization); err != nil {
+		return derp.Wrap(err, location, "Finishing revocation", quoteAuthorizationID)
+	}
+
 	return nil
 }
 

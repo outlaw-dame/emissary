@@ -1,6 +1,8 @@
 package activitypub_user
 
 import (
+	"strings"
+
 	"github.com/EmissarySocial/emissary/handler/activitypub"
 	"github.com/EmissarySocial/emissary/service"
 	"github.com/benpate/derp"
@@ -15,28 +17,24 @@ func init() {
 		const location = "handler.activitypub_user.inbox_DeleteAny"
 
 		// RULE: A Delete of a FEP-044f QuoteAuthorization revokes it, public or not: every quote in this User's
-		// newsfeed that relies on it is no longer approved.  Only an embedded stamp is recognized, so nothing is
-		// fetched, and only one on the sender's own origin counts (D19).
-		if object := activity.Get(vocab.PropertyObject); !object.IsString() && service.IsQuoteAuthorizationType(object.Type()) {
+		// newsfeed that relies on it is no longer approved.  Nothing is fetched.  See deletedQuoteStamp for
+		// which Deletes count.
+		stamp, embedded, err := deletedQuoteStamp(activity)
 
-			if !activitypub.IsSameOrigin(activity.ActorID(), object.ID()) {
-				return derp.Forbidden(location, "Actor and QuoteAuthorization must share the same origin", activity.ActorID(), object.ID())
-			}
-
-			if err := context.factory.NewsFeed().RevokeQuoteAuthorization(context.session, context.user.UserID, object.ID()); err != nil {
-				return derp.Wrap(err, location, "Revoking quotes", object.ID())
-			}
-
-			_ = context.factory.ActivityStream().UserClient(context.user.UserID).Delete(object.ID())
-			return nil
+		if err != nil {
+			return derp.Wrap(err, location, "Reading Delete of a QuoteAuthorization")
 		}
 
-		// RULE: A Delete may also name a stamp by its URL alone, with no type to recognize it by.  Every item
-		// that relies on a stamp with that URL, on the sender's own origin, is revoked: one indexed update that
-		// matches nothing for any other Delete, and nothing is fetched.  The Delete then goes on as usual.
-		if object := activity.Get(vocab.PropertyObject); object.IsString() && activitypub.IsSameOrigin(activity.ActorID(), object.ID()) {
-			if err := context.factory.NewsFeed().RevokeQuoteAuthorization(context.session, context.user.UserID, object.ID()); err != nil {
-				return derp.Wrap(err, location, "Revoking quotes", object.ID())
+		if stamp != "" {
+
+			if err := context.factory.NewsFeed().RevokeQuoteAuthorization(context.session, context.user.UserID, stamp); err != nil {
+				return derp.Wrap(err, location, "Revoking quotes", stamp)
+			}
+
+			// An embedded stamp is all there is to this Delete.  One named by its URL alone goes on as usual.
+			if embedded {
+				_ = context.factory.ActivityStream().UserClient(context.user.UserID).Delete(stamp)
+				return nil
 			}
 		}
 
@@ -78,6 +76,49 @@ func init() {
 		// Who let the dogs out?
 		return nil
 	})
+}
+
+// deletedQuoteStamp returns the FEP-044f stamp a Delete revokes, and whether the Delete embeds it (the stamp is
+// then the whole object) or names it by URL alone.  A stamp counts only when it belongs to the actor who sent
+// the Delete (isStampOf), because one origin hosts many accounts and an origin match alone would let any of
+// them revoke another's stamps.  An embedded stamp of another actor is Forbidden; a URL that is not the actor's
+// is not a stamp as far as this Delete goes (it may be any other object), so it returns nothing.
+func deletedQuoteStamp(activity streams.Document) (string, bool, error) {
+
+	const location = "handler.activitypub_user.deletedQuoteStamp"
+
+	object := activity.Get(vocab.PropertyObject)
+
+	if !object.IsString() && service.IsQuoteAuthorizationType(object.Type()) {
+
+		if !isStampOf(activity.ActorID(), object.ID(), object.AttributedTo().ID()) {
+			return "", true, derp.Forbidden(location, "A QuoteAuthorization can only be deleted by the actor it belongs to", activity.ActorID(), object.ID())
+		}
+
+		return object.ID(), true, nil
+	}
+
+	if object.IsString() && isStampOf(activity.ActorID(), object.ID(), "") {
+		return object.ID(), false, nil
+	}
+
+	return "", false, nil
+}
+
+// isStampOf returns TRUE when a stamp belongs to an actor: its URL sits under the actor's URL (which also puts
+// it on the actor's origin), and when it names an author (`attributedTo`), that is the actor.  The URL is what
+// ties it to the account, because an account can write any `attributedTo` it likes into a document of its own.
+func isStampOf(actorID string, stampID string, attributedTo string) bool {
+
+	if (actorID == "") || (stampID == "") {
+		return false
+	}
+
+	if (attributedTo != "") && (attributedTo != actorID) {
+		return false
+	}
+
+	return strings.HasPrefix(stampID, strings.TrimSuffix(actorID, "/")+"/")
 }
 
 // isDeletedByItsAuthor returns TRUE when the cached copy of a deleted object names the actor who

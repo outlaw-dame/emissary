@@ -1,6 +1,8 @@
 package service
 
 import (
+	"time"
+
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/queries"
 	"github.com/EmissarySocial/emissary/tools/ascache"
@@ -13,6 +15,7 @@ import (
 	"github.com/benpate/hannibal/vocab"
 	"github.com/benpate/rosetta/mapof"
 	"github.com/benpate/turbine/queue"
+	"github.com/rs/zerolog/log"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
@@ -23,10 +26,17 @@ import (
 const TaskVerifyQuote = "VerifyQuote"
 
 // dd4bSharesMaxPages bounds how many pages of a quoted post's shares collection one verification reads
-const dd4bSharesMaxPages = 3
+const dd4bSharesMaxPages = 50
 
-// dd4bSharesMaxItems bounds how many shares one verification reads
-const dd4bSharesMaxItems = 300
+// dd4bSharesMaxItems bounds how many shares one verification reads.  A hostile collection cannot make a
+// verification read more, and a post that has more shares than this is left "pending" and logged (dd4bConsent),
+// never treated as having no consent on record.
+const dd4bSharesMaxItems = 2000
+
+// dd4bSharesMinAge is the shortest time between two reads of one shares collection from its origin.  Pages are
+// always reloaded past the shared cache, so a share that was added or removed is seen, and this cooldown (the
+// client's own) keeps a burst of verifications from hammering the origin.
+const dd4bSharesMinAge = time.Minute
 
 // shouldVerifyQuote returns TRUE when a saved newsfeed item's quote needs checking: it names one that can be
 // verified, and the save brought something new, or the post was just fetched (an Update can change the stamp)
@@ -77,10 +87,14 @@ func (service *NewsFeed) VerifyQuote(session data.Session, client streams.Client
 	return service.SetQuoteState(session, userID, url, quote, state, stamp)
 }
 
-// SetQuoteState records a newsfeed item's quote and whether its author consented, with one update on the item
+// SetQuoteState records a newsfeed item's quote and whether its author consented, with one update on the item,
+// which applies only while the item is still pending
 func (service *NewsFeed) SetQuoteState(session data.Session, userID primitive.ObjectID, url string, quote string, state string, stamp string) error {
 
-	criteria := exp.Equal("userId", userID).AndEqual("url", url).AndEqual("deleteDate", 0)
+	// RULE: Only an item that is still pending takes the answer.  A verification that loaded the stamp before a
+	// Delete of it arrived must not turn "revoked" back into "accepted", and no server can win that race in
+	// memory, so the condition is part of the update.
+	criteria := exp.Equal("userId", userID).AndEqual("url", url).AndEqual("deleteDate", 0).AndEqual("quoteState", model.QuoteStatePending)
 
 	update := bson.M{"$set": bson.M{
 		"quote":              quote,
@@ -197,7 +211,7 @@ func VerifyQuoteState(load func(url string, options ...any) (streams.Document, e
 	}
 
 	if IsQuoteAnnounce(post) {
-		return dd4bConsent(load, quoted, post.ID()), nil
+		return dd4bConsent(load, quoted, post.ID())
 	}
 
 	if stampURL == "" {
@@ -217,7 +231,7 @@ func VerifyQuoteState(load func(url string, options ...any) (streams.Document, e
 			return model.QuoteStateRevoked, nil
 		}
 
-		if derp.IsClientError(err) && !isTooManyRequests(err) {
+		if !isRetryable(err) {
 			return model.QuoteStateRejected, nil
 		}
 
@@ -256,52 +270,75 @@ func isValidQuoteAuthorization(stamp streams.Document, stampURL string, quotePos
 }
 
 // dd4bConsent returns "accepted" when the quoted post's `shares` collection, on the quoted post's own origin,
-// lists the Announce (FEP-dd4b's consent), reading at most a few pages, and "pending" otherwise
-func dd4bConsent(load func(url string, options ...any) (streams.Document, error), quoted streams.Document, announceID string) string {
+// lists the Announce (FEP-dd4b's consent), and "pending" when it does not.  Pages are read past the shared
+// cache (dd4bSharesMinAge) up to dd4bSharesMaxPages and dd4bSharesMaxItems.  A collection that is missing,
+// refused, or gone is "pending", as is one that is longer than the limits (and that is logged, because the
+// Announce may be further down).  A 429, a server error, or a timeout is returned instead, so the task
+// retries with backoff, as it does for a stamp.
+func dd4bConsent(load func(url string, options ...any) (streams.Document, error), quoted streams.Document, announceID string) (string, error) {
+
+	const location = "service.dd4bConsent"
 
 	sharesURL := quoted.Shares().ID()
 
 	if (sharesURL == "") || !sameOrigin(sharesURL, quoted.ID()) {
-		return model.QuoteStatePending
+		return model.QuoteStatePending, nil
 	}
 
-	page, err := load(sharesURL)
-
-	if err != nil {
-		return model.QuoteStatePending
-	}
-
+	pageURL := sharesURL
 	read := 0
 
 	for pageIndex := 0; pageIndex < dd4bSharesMaxPages; pageIndex++ {
 
+		page, err := load(pageURL, ascache.WithWriteOnly(), ascache.WithMinAge(dd4bSharesMinAge))
+
+		if err != nil {
+
+			if !isRetryable(err) {
+				return model.QuoteStatePending, nil
+			}
+
+			return "", derp.Wrap(err, location, "Loading shares", pageURL)
+		}
+
 		for item := range page.Items().Range() {
 
 			if item.ID() == announceID {
-				return model.QuoteStateAccepted
+				return model.QuoteStateAccepted, nil
 			}
 
 			if read++; read >= dd4bSharesMaxItems {
-				return model.QuoteStatePending
+				log.Warn().Str("location", location).Str("shares", sharesURL).Msg("Stopped reading a shares collection at its item limit; the quote stays pending")
+				return model.QuoteStatePending, nil
 			}
 		}
 
+		// A collection's own page is the first one, which names where the pages continue
 		next := page.First().ID()
 
 		if (pageIndex > 0) || (next == "") {
 			next = page.Next().ID()
 		}
 
-		if (next == "") || !sameOrigin(next, quoted.ID()) {
-			return model.QuoteStatePending
+		if next == "" {
+			return model.QuoteStatePending, nil
 		}
 
-		if page, err = load(next); err != nil {
-			return model.QuoteStatePending
+		if !sameOrigin(next, quoted.ID()) {
+			return model.QuoteStatePending, nil
 		}
+
+		pageURL = next
 	}
 
-	return model.QuoteStatePending
+	log.Warn().Str("location", location).Str("shares", sharesURL).Msg("Stopped reading a shares collection at its page limit; the quote stays pending")
+	return model.QuoteStatePending, nil
+}
+
+// isRetryable returns TRUE when a load failed in a way that may not repeat: a 429, a server error, or a
+// timeout.  A 4xx other than 429 is the origin's answer, and asking again gets the same one.
+func isRetryable(err error) bool {
+	return !derp.IsClientError(err) || isTooManyRequests(err)
 }
 
 // IsPubliclyVisible returns TRUE when a loaded post is public or unlisted, so it may be shown to anyone: its

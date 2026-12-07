@@ -58,6 +58,8 @@ func UpsertQuoteAuthorization(ctx context.Context, collection data.Collection, g
 			"requestId":     grant.RequestID,
 			"quoteIsPublic": grant.QuoteIsPublic,
 			"kind":          grant.Kind,
+			"counted":       false,
+			"notified":      false,
 			"createDate":    nowMillis,
 			"updateDate":    nowMillis,
 			"signature":     0,
@@ -85,11 +87,44 @@ func UpsertQuoteAuthorization(ctx context.Context, collection data.Collection, g
 	return result, false, derp.Wrap(err, location, "Upserting QuoteAuthorization", grant.StreamID)
 }
 
-// QuoteAuthorizationRevoke soft-deletes one live stamp.  It returns TRUE only for the call that revoked it, so
-// two servers revoking the same stamp at once send one Delete between them.
-func QuoteAuthorizationRevoke(ctx context.Context, collection data.Collection, quoteAuthorizationID primitive.ObjectID, nowMillis int64) (bool, error) {
+// QuoteAuthorizationRevoke soft-deletes one live stamp, and marks its revocation as not finished yet, so the
+// effects that make it reach anyone can be repeated until they all succeed (see QuoteAuthorizationClaim).  A
+// stamp that is already revoked is left as it is, so it is safe to call again.
+func QuoteAuthorizationRevoke(ctx context.Context, collection data.Collection, quoteAuthorizationID primitive.ObjectID, nowMillis int64) error {
 
 	const location = "queries.QuoteAuthorizationRevoke"
+
+	mongoCollection := mongoCollection(collection)
+
+	if mongoCollection == nil {
+		return derp.Internal(location, "Collection is not a MongoDB collection")
+	}
+
+	_, err := mongoCollection.UpdateOne(ctx,
+		bson.M{"_id": quoteAuthorizationID, "deleteDate": 0},
+		bson.M{"$set": bson.M{"deleteDate": nowMillis, "updateDate": nowMillis, "finished": false}},
+	)
+
+	if err != nil {
+		return derp.Wrap(err, location, "Revoking QuoteAuthorization", quoteAuthorizationID)
+	}
+
+	return nil
+}
+
+// QuoteAuthorizationClaim sets one of a stamp's flags (model.QuoteFlag*) to `value` with one conditional update,
+// live or revoked, and returns TRUE only for the call that changed it.  A step that must happen exactly once
+// (a count, a notification, the Delete) is done by the caller that claims it, and given back (claimed the other
+// way) when the step fails, so a retry does it again.
+func QuoteAuthorizationClaim(ctx context.Context, collection data.Collection, quoteAuthorizationID primitive.ObjectID, flag string, value bool) (bool, error) {
+
+	const location = "queries.QuoteAuthorizationClaim"
+
+	switch flag {
+	case model.QuoteFlagCounted, model.QuoteFlagNotified, model.QuoteFlagFinished:
+	default:
+		return false, derp.Internal(location, "Unknown flag", flag)
+	}
 
 	mongoCollection := mongoCollection(collection)
 
@@ -97,13 +132,20 @@ func QuoteAuthorizationRevoke(ctx context.Context, collection data.Collection, q
 		return false, derp.Internal(location, "Collection is not a MongoDB collection")
 	}
 
+	// A row written before the flag existed has no value, which counts as FALSE
+	current := bson.M{"$ne": true}
+
+	if !value {
+		current = bson.M{"$eq": true}
+	}
+
 	result, err := mongoCollection.UpdateOne(ctx,
-		bson.M{"_id": quoteAuthorizationID, "deleteDate": 0},
-		bson.M{"$set": bson.M{"deleteDate": nowMillis, "updateDate": nowMillis}},
+		bson.M{"_id": quoteAuthorizationID, flag: current},
+		bson.M{"$set": bson.M{flag: value}},
 	)
 
 	if err != nil {
-		return false, derp.Wrap(err, location, "Revoking QuoteAuthorization", quoteAuthorizationID)
+		return false, derp.Wrap(err, location, "Claiming QuoteAuthorization flag", quoteAuthorizationID, flag)
 	}
 
 	return result.ModifiedCount == 1, nil

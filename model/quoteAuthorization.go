@@ -30,6 +30,9 @@ type QuoteAuthorization struct {
 	RequestID            string             `json:"requestId"            bson:"requestId"`      // The id of the QuoteRequest that created this stamp (empty for a dd4b share)
 	QuoteIsPublic        bool               `json:"quoteIsPublic"        bson:"quoteIsPublic"`  // The quote post was public or unlisted when it was approved, so anyone who can see the Stream may see it listed.  FALSE hides it from everyone but the author (build.Stream.Quotes).
 	Kind                 string             `json:"kind"                 bson:"kind,omitempty"` // QuoteKindFEP044f (a stamp, served and revoked with a Delete) or QuoteKindFEP_dd4b (an Announce with commentary, consented to by its place in the Stream's shares collection)
+	Counted              bool               `json:"counted"              bson:"counted"`        // The quote is counted in Stream.quoteCount.  Claimed with a conditional update before each +1 or -1, so a retry never counts it twice or loses it.
+	Notified             bool               `json:"notified"             bson:"notified"`       // The quoted author was sent the QUOTE notification.  Claimed the same way, so a retry sends it once.
+	Finished             bool               `json:"finished"             bson:"finished"`       // Set at revocation to FALSE, and to TRUE by the last step of finishing it (uncount, shares, newsfeed, Delete).  A revoked row that is still FALSE is picked up and finished again.
 
 	journal.Journal `json:"-" bson:",inline"`
 }
@@ -43,6 +46,13 @@ const QuoteKindFEP044f = ""
 // Announce out of the collection instead of sending a Delete.
 const QuoteKindFEP_dd4b = "dd4b"
 
+// Names of the flags on a QuoteAuthorization that are claimed with a conditional update (queries.QuoteAuthorizationClaim)
+const (
+	QuoteFlagCounted  = "counted"
+	QuoteFlagNotified = "notified"
+	QuoteFlagFinished = "finished"
+)
+
 // NewQuoteAuthorization returns a fully initialized QuoteAuthorization
 func NewQuoteAuthorization() QuoteAuthorization {
 	return QuoteAuthorization{
@@ -52,7 +62,7 @@ func NewQuoteAuthorization() QuoteAuthorization {
 
 // QuoteAuthorizationFields returns the database fields required to populate a QuoteAuthorization
 func QuoteAuthorizationFields() []string {
-	return []string{"_id", "userId", "streamId", "targetUrl", "quoteUri", "quoterActorId", "quoterOrigin", "requestId", "quoteIsPublic", "kind", "createDate", "deleteDate"}
+	return []string{"_id", "userId", "streamId", "targetUrl", "quoteUri", "quoterActorId", "quoterOrigin", "requestId", "quoteIsPublic", "kind", "counted", "notified", "finished", "createDate", "deleteDate"}
 }
 
 // Fields returns the database fields required to populate a QuoteAuthorization

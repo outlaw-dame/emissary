@@ -44,23 +44,21 @@ func TestQuoteAuthorization_ConcurrentRequestsMakeOneStamp(t *testing.T) {
 
 	var lock sync.Mutex
 	results := make([]string, 0, 8)
-	inserts := 0
+	notifier := &fakeQuoteNotifier{}
 
 	var wait sync.WaitGroup
 	for range 8 {
 		wait.Go(func() {
 			// Each writer gets its own session and service, as a second server would
 			session := spoolingSession{Session: newStreamTokenSession(t, database), tasks: postcommit.NewTasks()}
-			service := QuoteAuthorization{outboxService: &Outbox{}}
+			service := QuoteAuthorization{outboxService: &Outbox{}, notificationService: notifier}
 
-			authorization, inserted, err := service.Grant(session, &user, &stream, quotePostDocument(quotePost), quoter, quotePost+"/quote", model.QuoteKindFEP044f)
+			authorization, err := service.Grant(session, &user, &stream, quotePostDocument(quotePost), quoter, quotePost+"/quote", model.QuoteKindFEP044f)
 			require.NoError(t, err)
+			require.NoError(t, service.notifyOnce(session, &user, &authorization, quotePostDocument(quotePost), quotePostDocument(quotePost), &stream))
 
 			lock.Lock()
 			results = append(results, authorization.URL(user.ActivityPubURL()))
-			if inserted {
-				inserts++
-			}
 			lock.Unlock()
 		})
 	}
@@ -74,7 +72,7 @@ func TestQuoteAuthorization_ConcurrentRequestsMakeOneStamp(t *testing.T) {
 	count, err := database.Collection("QuoteAuthorization").CountDocuments(ctx, bson.M{"streamId": stream.StreamID, "deleteDate": 0})
 	require.NoError(t, err)
 	require.Equal(t, int64(1), count)
-	require.Equal(t, 1, inserts, "only the writer that created the stamp reports it, so only one notification is sent")
+	require.Equal(t, 1, notifier.calls, "only one writer sends the notification")
 
 	var stored bson.M
 	require.NoError(t, database.Collection("Stream").FindOne(ctx, bson.M{"_id": stream.StreamID}).Decode(&stored))
@@ -101,9 +99,8 @@ func TestQuoteAuthorization_RevokeOnce(t *testing.T) {
 
 	grantSession := spoolingSession{Session: newStreamTokenSession(t, database), tasks: postcommit.NewTasks()}
 	granter := QuoteAuthorization{outboxService: &Outbox{}, host: "https://local.example"}
-	first, inserted, err := granter.Grant(grantSession, &user, &stream, quotePostDocument(quotePost), quoter, quotePost+"/quote", model.QuoteKindFEP044f)
+	first, err := granter.Grant(grantSession, &user, &stream, quotePostDocument(quotePost), quoter, quotePost+"/quote", model.QuoteKindFEP044f)
 	require.NoError(t, err)
-	require.True(t, inserted)
 
 	var lock sync.Mutex
 	deletes := make([]mapof.Any, 0, 1)
@@ -147,9 +144,8 @@ func TestQuoteAuthorization_RevokeOnce(t *testing.T) {
 	err = granter.LoadLive(grantSession, user.UserID, first.QuoteAuthorizationID, &model.QuoteAuthorization{})
 	require.True(t, derp.IsNotFound(err))
 
-	second, inserted, err := granter.Grant(grantSession, &user, &stream, quotePostDocument(quotePost), quoter, quotePost+"/quote2", model.QuoteKindFEP044f)
+	second, err := granter.Grant(grantSession, &user, &stream, quotePostDocument(quotePost), quoter, quotePost+"/quote2", model.QuoteKindFEP044f)
 	require.NoError(t, err)
-	require.True(t, inserted)
 	require.NotEqual(t, first.QuoteAuthorizationID, second.QuoteAuthorizationID)
 
 	// Another User cannot detach this author's post

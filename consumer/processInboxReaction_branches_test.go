@@ -21,6 +21,7 @@ type fakeReactionDeps struct {
 	newsItems    []string
 	originTypes  []string
 	quotes       []string
+	signers      []string // The signed actor each quote was bound to
 	localQuote   bool
 }
 
@@ -44,8 +45,9 @@ func (deps *fakeReactionDeps) LoadFollowing(_ primitive.ObjectID, followingID pr
 	return nil
 }
 
-func (deps *fakeReactionDeps) ReceiveQuoteAnnounce(_ *model.User, announce streams.Document, quoted streams.Document) (bool, error) {
+func (deps *fakeReactionDeps) ReceiveQuoteAnnounce(_ *model.User, signedActorID string, announce streams.Document, quoted streams.Document) (bool, error) {
 	deps.quotes = append(deps.quotes, announce.ID()+" quotes "+quoted.ID())
+	deps.signers = append(deps.signers, signedActorID)
 	return deps.localQuote, nil
 }
 
@@ -122,7 +124,7 @@ func TestProcessInboxReaction_QuoteAnnounce(t *testing.T) {
 	post := "https://remote.example/posts/1"
 	announce := "https://remote.example/announces/1"
 
-	args := mapof.Any{"objectId": post, "activityId": announce, "activityType": vocab.ActivityTypeAnnounce, "originType": model.OriginTypeAnnounce, "followingId": primitive.NewObjectID().Hex(), "quote": true}
+	args := mapof.Any{"objectId": post, "activityId": announce, "activityType": vocab.ActivityTypeAnnounce, "originType": model.OriginTypeAnnounce, "followingId": primitive.NewObjectID().Hex(), "quote": true, "actorId": "https://remote.example/users/alice"}
 
 	t.Run("A quote of a remote post is a share, and its own post in the newsfeed", func(t *testing.T) {
 		deps := &fakeReactionDeps{}
@@ -137,6 +139,7 @@ func TestProcessInboxReaction_QuoteAnnounce(t *testing.T) {
 		deps := &fakeReactionDeps{localQuote: true}
 		require.Equal(t, queue.Success().Status, processInboxReaction(deps, &user, args).Status)
 		require.Empty(t, deps.responses, "the quote service decided whether it joins the shares collection")
+		require.Equal(t, []string{"https://remote.example/users/alice"}, deps.signers, "the quote is bound to the signed sender the inbox recorded")
 		require.Equal(t, []string{announce}, deps.newsItems)
 	})
 }

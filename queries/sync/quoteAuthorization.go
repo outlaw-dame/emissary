@@ -32,6 +32,16 @@ func QuoteAuthorization(ctx context.Context, database *mongo.Database) error {
 				SetPartialFilterExpression(bson.M{"deleteDate": 0}),
 		},
 
+		// Revoked stamps whose revocation is not finished yet, which are picked up and finished again.  Nearly
+		// always empty, so a scan for them is a few index entries.
+		"idx_QuoteAuthorization_Unfinished": mongo.IndexModel{
+			Keys: bson.D{
+				{Key: "_id", Value: -1},
+			},
+			Options: options.Index().
+				SetPartialFilterExpression(bson.M{"finished": false}),
+		},
+
 		// An author's live stamps, newest first: revoking everything a blocked actor or domain holds, and
 		// deleting a User
 		"idx_QuoteAuthorization_User": mongo.IndexModel{

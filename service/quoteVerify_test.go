@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/EmissarySocial/emissary/model"
@@ -129,4 +130,129 @@ func TestNewsItemQuote(t *testing.T) {
 	require.Empty(t, quote)
 
 	require.Equal(t, []string{"https://b.example/1"}, quotedURLs(streams.NewDocument(mapof.Any{"type": "Announce", "object": "https://b.example/1", "content": "Look"})), "a dd4b quote's object is filtered like any quote")
+}
+
+// TestAnnounceBindsTo drops a fetched Announce that is not the quote its signed sender made
+func TestAnnounceBindsTo(t *testing.T) {
+
+	const alice = "https://remote.example/users/alice"
+	const mallory = "https://remote.example/users/mallory"
+	const quoted = "https://local.example/@abc/post-1"
+
+	announce := func(overrides mapof.Any) streams.Document {
+		document := mapof.Any{"id": alice + "/announces/1", "type": "Announce", "actor": alice, "object": quoted, "content": "<p>Look</p>"}
+		for key, value := range overrides {
+			document[key] = value
+		}
+		return streams.NewDocument(document)
+	}
+
+	require.True(t, announceBindsTo(announce(nil), alice, quoted))
+	require.False(t, announceBindsTo(announce(mapof.Any{"actor": mallory}), alice, quoted), "the fetched document names someone else")
+	require.False(t, announceBindsTo(announce(nil), mallory, quoted), "the sender is not the actor the document names")
+	require.False(t, announceBindsTo(announce(mapof.Any{"object": "https://local.example/@abc/post-2"}), alice, quoted), "it quotes another post")
+	require.False(t, announceBindsTo(announce(mapof.Any{"id": "https://elsewhere.example/announces/1"}), alice, quoted), "it is not on the sender's origin")
+	require.False(t, announceBindsTo(announce(nil), "", quoted))
+	require.False(t, announceBindsTo(announce(nil), alice, ""))
+}
+
+// TestDD4BConsent_Errors separates a shares collection that has no consent on record from one that could not
+// be read right now
+func TestDD4BConsent_Errors(t *testing.T) {
+
+	const quotedID = "https://quoted.example/statuses/1"
+	const sharesID = quotedID + "/shares"
+	const announce = "https://quoting.example/announces/1"
+
+	quoted := streams.NewDocument(mapof.Any{"id": quotedID, "shares": sharesID})
+
+	failWith := func(err error) func(string, ...any) (streams.Document, error) {
+		return func(string, ...any) (streams.Document, error) { return streams.NilDocument(), err }
+	}
+
+	// A 404 or a 403 is the origin's answer, and asking again gets the same one
+	for _, err := range []error{derp.NotFound("test", "gone"), derp.Forbidden("test", "refused")} {
+		state, loadErr := dd4bConsent(failWith(err), quoted, announce)
+		require.NoError(t, loadErr)
+		require.Equal(t, model.QuoteStatePending, state)
+	}
+
+	// A throttled or failing origin is retried, never read as "no consent"
+	for _, err := range []error{derp.Internal("test", "server error"), derp.BadGateway("test", "bad gateway"), derp.Internal("test", "slow down", derp.WithCode(429))} {
+		state, loadErr := dd4bConsent(failWith(err), quoted, announce)
+		require.Error(t, loadErr)
+		require.Empty(t, state)
+	}
+
+	// A failure on a later page is retried too
+	calls := 0
+	page := func(string, ...any) (streams.Document, error) {
+		calls++
+		if calls == 1 {
+			return streams.NewDocument(mapof.Any{"id": sharesID, "type": "OrderedCollection", "first": sharesID + "?page=1"}), nil
+		}
+		return streams.NilDocument(), derp.Internal("test", "server error")
+	}
+	_, err := dd4bConsent(page, quoted, announce)
+	require.Error(t, err)
+}
+
+// TestDD4BConsent_Pages finds an Announce beyond the old three-page window, and leaves a collection longer than
+// the limits pending instead of reading it as missing
+func TestDD4BConsent_Pages(t *testing.T) {
+
+	const quotedID = "https://quoted.example/statuses/1"
+	const sharesID = quotedID + "/shares"
+	const announce = "https://quoting.example/announces/1"
+
+	quoted := streams.NewDocument(mapof.Any{"id": quotedID, "shares": sharesID})
+
+	// pages(n, last) serves n pages of one item each, then `last` on the final page
+	pages := func(count int, last string) func(string, ...any) (streams.Document, error) {
+		return func(url string, _ ...any) (streams.Document, error) {
+
+			index := 0
+			if url != sharesID {
+				_, _ = fmt.Sscanf(url, sharesID+"?page=%d", &index)
+			}
+
+			document := mapof.Any{"id": url, "type": "OrderedCollectionPage", "orderedItems": []any{fmt.Sprintf("https://quoting.example/other/%d", index)}}
+
+			if index == count-1 {
+				document["orderedItems"] = []any{last}
+			}
+
+			if index < count-1 {
+				document["next"] = fmt.Sprintf("%s?page=%d", sharesID, index+1)
+			}
+
+			return streams.NewDocument(document), nil
+		}
+	}
+
+	state, err := dd4bConsent(pages(10, announce), quoted, announce)
+	require.NoError(t, err)
+	require.Equal(t, model.QuoteStateAccepted, state, "ten pages in, past the old window")
+
+	state, err = dd4bConsent(pages(dd4bSharesMaxPages+5, announce), quoted, announce)
+	require.NoError(t, err)
+	require.Equal(t, model.QuoteStatePending, state, "past the page limit it stays pending")
+
+	// The collection is read past the shared cache, so a removal is seen
+	var sawOptions bool
+	spy := func(url string, options ...any) (streams.Document, error) {
+		sawOptions = len(options) > 0
+		return pages(1, "x")(url, options...)
+	}
+	_, err = dd4bConsent(spy, quoted, announce)
+	require.NoError(t, err)
+	require.True(t, sawOptions)
+}
+
+// TestIsRetryable retries what may succeed later, and nothing else
+func TestIsRetryable(t *testing.T) {
+	require.True(t, isRetryable(derp.Internal("test", "boom")))
+	require.True(t, isRetryable(derp.Internal("test", "slow down", derp.WithCode(429))))
+	require.False(t, isRetryable(derp.NotFound("test", "gone")))
+	require.False(t, isRetryable(derp.Forbidden("test", "refused")))
 }

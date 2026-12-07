@@ -65,6 +65,10 @@ func PreProcessor(task *queue.Task) error {
 	case service.TaskVerifyQuote:
 		task.Priority = 32
 
+	// The rest of a quote revocation that failed partway.  Signed per stamp, so it waits in storage.
+	case service.TaskFinishQuoteRevoke:
+		task.Priority = 16
+
 	// Every StreamSource sync runs here, whether Sync Now or a webhook asked for it.  The priority
 	// alone does not make one immediate: turbine will not run a SIGNED task from memory, so a
 	// webhook's deduplicated task still waits for the storage poller.

@@ -100,6 +100,7 @@ func inbox_LikeOrAnnounce(context Context, activity streams.Document) error {
 
 	if isQuote {
 		args["quote"] = true
+		args["actorId"] = actorID // The signed sender, which the task binds the fetched Announce to
 	}
 	postcommit.Publish(context.session, context.factory.Queue(), "ProcessInboxReaction", args)
 
