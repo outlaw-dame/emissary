@@ -47,6 +47,21 @@ func TestFollowing_Disconnect_PendingSendsUndo(t *testing.T) {
 	require.Equal(t, []string{"https://relay.example/tag/fediverse"}, undo[vocab.PropertyTo])
 }
 
+// TestFollowing_Disconnect_PolledPendingSendsUndo covers a request that outlived the first poll.
+// The poll marks the record successful without an answer, and unfollowing must still cancel it.
+func TestFollowing_Disconnect_PolledPendingSendsUndo(t *testing.T) {
+
+	service, session, tasks := newAcceptTestService()
+	following := pendingFollowing()
+	following.Status = model.FollowingStatusSuccess
+
+	service.Disconnect(session, &following)
+
+	queued := tasks.Drain()
+	require.Len(t, queued, 1)
+	require.Equal(t, vocab.ActivityTypeUndo, queued[0].Arguments.GetString(vocab.PropertyType))
+}
+
 // TestFollowing_Disconnect_AcceptedSendsUndo keeps the existing behavior for an accepted follow
 func TestFollowing_Disconnect_AcceptedSendsUndo(t *testing.T) {
 
@@ -113,6 +128,27 @@ func TestFollowing_Refollow_LeavesOthersAlone(t *testing.T) {
 
 		require.NoError(t, service.Refollow(session, &following))
 		require.Equal(t, method, following.Method)
+	}
+
+	require.Empty(t, tasks.Drain())
+}
+
+// TestFollowing_FollowExisting_LeavesFollowsAlone confirms that following again changes nothing
+// for a follow that is pending (even after a poll) or accepted, and sends nothing.
+func TestFollowing_FollowExisting_LeavesFollowsAlone(t *testing.T) {
+
+	service, session, tasks := newAcceptTestService()
+
+	for _, status := range []string{model.FollowingStatusLoading, model.FollowingStatusSuccess} {
+		for _, method := range []string{"", model.FollowingMethodActivityPub, model.FollowingMethodPoll} {
+			following := pendingFollowing()
+			following.Status = status
+			following.Method = method
+
+			require.NoError(t, service.FollowExisting(session, &following))
+			require.Equal(t, status, following.Status)
+			require.Equal(t, method, following.Method)
+		}
 	}
 
 	require.Empty(t, tasks.Drain())

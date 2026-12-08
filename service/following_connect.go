@@ -41,17 +41,8 @@ func (service *Following) Follow(session data.Session, userID primitive.ObjectID
 
 	if err == nil {
 
-		// RULE: a Following blocked by a (since-deleted) rule resumes only on an explicit
-		// re-follow like this one -- never automatically (R8)
-		if following.Status == model.FollowingStatusBlocked {
-			if err := service.Resume(session, &following); err != nil {
-				return model.NewFollowing(), derp.Wrap(err, location, "Resuming blocked Following", following.FollowingID)
-			}
-		}
-
-		// RULE: a declined request starts over on an explicit re-follow, like Mastodon
-		if err := service.Refollow(session, &following); err != nil {
-			return model.NewFollowing(), derp.Wrap(err, location, "Re-following declined Following", following.FollowingID)
+		if err := service.FollowExisting(session, &following); err != nil {
+			return model.NewFollowing(), derp.Wrap(err, location, "Following existing Following", following.FollowingID)
 		}
 
 		return following, nil
@@ -71,6 +62,43 @@ func (service *Following) Follow(session data.Session, userID primitive.ObjectID
 
 	// Success!
 	return following, nil
+}
+
+// FollowExisting handles an explicit follow of an actor that already has a Following record. A
+// pending or accepted follow is left alone, so repeating the request is harmless. A blocked one
+// resumes, a declined one starts over, and one that never connected is tried again.
+func (service *Following) FollowExisting(session data.Session, following *model.Following) error {
+
+	const location = "service.Following.FollowExisting"
+
+	// RULE: a Following blocked by a (since-deleted) rule resumes only on an explicit
+	// re-follow like this one, never automatically (R8)
+	if following.Status == model.FollowingStatusBlocked {
+		if err := service.Resume(session, following); err != nil {
+			return derp.Wrap(err, location, "Resuming blocked Following", following.FollowingID)
+		}
+	}
+
+	// RULE: a declined request starts over on an explicit re-follow, like Mastodon
+	if err := service.Refollow(session, following); err != nil {
+		return derp.Wrap(err, location, "Re-following declined Following", following.FollowingID)
+	}
+
+	// RULE: a Following that never reached the remote actor (no method yet, and the connection
+	// failed or the actor is gone or paused) gets another attempt.
+	if following.Method == "" && following.FollowState() == model.FollowStateNone {
+		switch following.Status {
+		case model.FollowingStatusFailure, model.FollowingStatusGone, model.FollowingStatusPaused:
+			following.StatusMessage = ""
+			following.ErrorCount = 0
+
+			if err := service.Connect(session, following); err != nil {
+				return derp.Wrap(err, location, "Reconnecting Following", following.FollowingID)
+			}
+		}
+	}
+
+	return nil
 }
 
 // Refollow sends a new Follow request for a Following that the remote actor declined.  Any other

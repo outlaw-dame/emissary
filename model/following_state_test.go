@@ -20,6 +20,9 @@ func TestFollowing_FollowState(t *testing.T) {
 	}{
 		{name: "new, no answer yet", status: FollowingStatusNew, state: FollowStatePending, requested: true},
 		{name: "loading, no answer yet", status: FollowingStatusLoading, state: FollowStatePending, requested: true},
+		{name: "polled once, still no answer", status: FollowingStatusSuccess, state: FollowStatePending, requested: true},
+		{name: "paused", status: FollowingStatusPaused, state: FollowStateNone},
+		{name: "import pending", status: FollowingStatusImportPending, state: FollowStateNone},
 		{name: "accepted over ActivityPub", method: FollowingMethodActivityPub, status: FollowingStatusSuccess, state: FollowStateAccepted, following: true},
 		{name: "polled feed", method: FollowingMethodPoll, status: FollowingStatusSuccess, state: FollowStateAccepted, following: true},
 		{name: "declined", method: FollowingMethodPoll, status: FollowingStatusSuccess, declined: true, state: FollowStateNone},

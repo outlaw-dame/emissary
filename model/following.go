@@ -119,11 +119,13 @@ func (following Following) FollowState() string {
 		return FollowStateAccepted
 	}
 
-	// No method yet.  Only a Following that is still connecting is waiting on an answer; one
-	// that failed, is blocked, or is paused has no request outstanding.
+	// No method yet.  Our Follow went out and nothing has answered it.  That includes a SUCCESS
+	// status, because the first poll marks the record successful without hearing from a locked
+	// account, which may accept in days or never.  Failed, blocked, gone, paused, and
+	// import-pending records have no request outstanding.
 	switch following.Status {
 
-	case FollowingStatusNew, FollowingStatusLoading:
+	case FollowingStatusNew, FollowingStatusLoading, FollowingStatusSuccess:
 		return FollowStatePending
 	}
 

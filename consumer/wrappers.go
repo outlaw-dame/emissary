@@ -52,6 +52,13 @@ func WithFollowing(serverFactory ServerFactory, args mapof.Any, handler func(*se
 
 		// Load the Following record
 		if err := followingService.LoadByToken(session, user.UserID, followingToken, &following); err != nil {
+
+			// The user unfollowed before this task ran, so there is nothing left to do.
+			// Retrying a missing record would only repeat the failure.
+			if derp.IsNotFound(err) {
+				return queue.Success()
+			}
+
 			return queue.Error(derp.Wrap(err, location, "Cannot load following", args))
 		}
 

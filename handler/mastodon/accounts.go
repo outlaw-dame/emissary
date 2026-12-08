@@ -945,8 +945,8 @@ func PostAccount_Follow(serverFactory *server.Factory) func(model.Authorization,
 		switch {
 
 		case err == nil:
-			if err := followingService.Refollow(session, &following); err != nil {
-				return object.Relationship{}, derp.Wrap(err, location, "Re-following account", t.ID)
+			if err := followingService.FollowExisting(session, &following); err != nil {
+				return object.Relationship{}, derp.Wrap(err, location, "Following existing account", t.ID)
 			}
 
 		case derp.IsNotFound(err):
@@ -1025,6 +1025,16 @@ func PostAccount_Unfollow(serverFactory *server.Factory) func(model.Authorizatio
 	}
 }
 
+// applyFollowing copies the follow state of a Following onto a Relationship. A request the remote
+// actor has not accepted reads as requested, never as following, and carries no note or boosts.
+func applyFollowing(relationship *object.Relationship, following model.Following) {
+	state := following.Toot()
+	relationship.Following = state.Following
+	relationship.Requested = state.Requested
+	relationship.Note = state.Note
+	relationship.ShowingReblogs = state.ShowingReblogs
+}
+
 // buildRelationship describes the caller's relationship to one account: who follows whom (a
 // follow the remote actor has not accepted yet reads as requested, not following), and any
 // block, mute, or private note.  The follow, unfollow, and relationships endpoints all use it. The Relationship ID is always the ID the client used (id),
@@ -1046,11 +1056,7 @@ func buildRelationship(factory *service.Factory, session data.Session, auth mode
 	following := model.NewFollowing()
 
 	if err := factory.Following().LoadByURL(session, auth.UserID, accountURL, &following); err == nil {
-		state := following.Toot()
-		relationship.Following = state.Following
-		relationship.Requested = state.Requested
-		relationship.Note = state.Note
-		relationship.ShowingReblogs = state.ShowingReblogs
+		applyFollowing(&relationship, following)
 	}
 
 	// "followed_by": an active Follower record on the caller's own account for that actor.
