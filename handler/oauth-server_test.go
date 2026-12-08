@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/EmissarySocial/emissary/internal/testmongo"
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/service"
 	"github.com/EmissarySocial/emissary/tools/dataset"
@@ -871,14 +872,14 @@ func newOAuthTestServer(t *testing.T) (data.Server, data.Session) {
 	client, err := mongo.Connect(ctx, options.Client().ApplyURI(oauthTestConnection))
 
 	if err != nil {
-		t.Skip("Skipping: no MongoDB at " + oauthTestConnection)
+		testmongo.Unavailable(t, "Skipping: no MongoDB at "+oauthTestConnection)
 	}
 
 	// RULE: Transactions need a replica set, and a standalone server names none
 	hello := bson.M{}
 	if err := client.Database("admin").RunCommand(ctx, bson.D{{Key: "hello", Value: 1}}).Decode(&hello); err != nil || hello["setName"] == nil {
 		_ = client.Disconnect(ctx) // Nothing to report: the test is skipped either way
-		t.Skip("Skipping: no MongoDB replica set at " + oauthTestConnection)
+		testmongo.Unavailable(t, "Skipping: no MongoDB replica set at "+oauthTestConnection)
 	}
 
 	database := client.Database("emissary_oauthtest_" + primitive.NewObjectID().Hex())

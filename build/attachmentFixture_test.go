@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/EmissarySocial/emissary/internal/testmongo"
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/service"
 	"github.com/benpate/data"
@@ -37,14 +38,14 @@ func newAttachmentTestSession(t *testing.T) data.Session {
 	client, err := mongo.Connect(ctx, options.Client().ApplyURI(attachmentTestConnection))
 
 	if err != nil {
-		t.Skip("Skipping: no MongoDB at " + attachmentTestConnection)
+		testmongo.Unavailable(t, "Skipping: no MongoDB at "+attachmentTestConnection)
 	}
 
 	// RULE: Transactions need a replica set, and a standalone server names none
 	hello := bson.M{}
 	if err := client.Database("admin").RunCommand(ctx, bson.D{{Key: "hello", Value: 1}}).Decode(&hello); err != nil || hello["setName"] == nil {
 		_ = client.Disconnect(ctx) // Nothing to report: the test is skipped either way
-		t.Skip("Skipping: no MongoDB replica set at " + attachmentTestConnection)
+		testmongo.Unavailable(t, "Skipping: no MongoDB replica set at "+attachmentTestConnection)
 	}
 
 	database := client.Database("emissary_attachmenttest_" + primitive.NewObjectID().Hex())

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/EmissarySocial/emissary/internal/testmongo"
 	"github.com/benpate/data"
 	mockdb "github.com/benpate/data-mock"
 	mongodb "github.com/benpate/data-mongo"
@@ -306,7 +307,7 @@ func newWatchTestDatabase(t *testing.T) *mongo.Database {
 	probe, err := net.DialTimeout("tcp", "localhost:27017", 250*time.Millisecond)
 
 	if err != nil {
-		t.Skip("Skipping: no MongoDB at " + watchTestConnection)
+		testmongo.Unavailable(t, "Skipping: no MongoDB at "+watchTestConnection)
 	}
 
 	_ = probe.Close()
@@ -317,12 +318,12 @@ func newWatchTestDatabase(t *testing.T) *mongo.Database {
 	client, err := mongo.Connect(ctx, options.Client().ApplyURI(watchTestConnection))
 
 	if err != nil {
-		t.Skip("Skipping: no MongoDB at " + watchTestConnection)
+		testmongo.Unavailable(t, "Skipping: no MongoDB at "+watchTestConnection)
 	}
 
 	if err := client.Ping(ctx, nil); err != nil {
 		_ = client.Disconnect(ctx) // nothing to clean up on a server that never answered
-		t.Skip("Skipping: no MongoDB at " + watchTestConnection)
+		testmongo.Unavailable(t, "Skipping: no MongoDB at "+watchTestConnection)
 	}
 
 	database := client.Database("emissary_watchtest_" + primitive.NewObjectID().Hex())
@@ -338,7 +339,7 @@ func newWatchTestDatabase(t *testing.T) *mongo.Database {
 	changeStream, err := database.Collection("Thing").Watch(ctx, mongo.Pipeline{})
 
 	if err != nil {
-		t.Skip("Skipping: MongoDB change streams unavailable (not a replica set): " + err.Error())
+		testmongo.Unavailable(t, "Skipping: MongoDB change streams unavailable (not a replica set): "+err.Error())
 	}
 
 	_ = changeStream.Close(ctx)

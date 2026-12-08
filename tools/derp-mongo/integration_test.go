@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/EmissarySocial/emissary/internal/testmongo"
 	"github.com/benpate/derp"
 	"github.com/benpate/rosetta/mapof"
 	"github.com/stretchr/testify/assert"
@@ -34,11 +35,11 @@ func newTestCollection(t *testing.T) *mongo.Collection {
 	client, err := mongo.Connect(ctx, options.Client().ApplyURI(testConnectString))
 
 	if err != nil {
-		t.Skip("MongoDB is not available:", err)
+		testmongo.Unavailable(t, "MongoDB is not available:", err)
 	}
 
 	if err := client.Ping(ctx, nil); err != nil {
-		t.Skip("MongoDB is not responding:", err)
+		testmongo.Unavailable(t, "MongoDB is not responding:", err)
 	}
 
 	database := "derpmongo_test_" + primitive.NewObjectID().Hex()

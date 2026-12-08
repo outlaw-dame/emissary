@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/EmissarySocial/emissary/internal/testmongo"
 	querysync "github.com/EmissarySocial/emissary/queries/sync"
 	mongodb "github.com/benpate/data-mongo"
 	"github.com/benpate/hannibal/streams"
@@ -88,7 +89,7 @@ func newSaveTestDatabase(t *testing.T) *mongo.Database {
 	client, err := mongo.Connect(ctx, options.Client().ApplyURI(saveTestConnection))
 
 	if err != nil {
-		t.Skip("Skipping: no MongoDB at " + saveTestConnection)
+		testmongo.Unavailable(t, "Skipping: no MongoDB at "+saveTestConnection)
 	}
 
 	t.Cleanup(func() {
@@ -96,13 +97,13 @@ func newSaveTestDatabase(t *testing.T) *mongo.Database {
 	})
 
 	if err := client.Ping(ctx, nil); err != nil {
-		t.Skip("Skipping: no MongoDB at " + saveTestConnection)
+		testmongo.Unavailable(t, "Skipping: no MongoDB at "+saveTestConnection)
 	}
 
 	// RULE: The write runs in a transaction, which a standalone server refuses
 	var hello bson.M
 	if err := client.Database("admin").RunCommand(ctx, bson.M{"hello": 1}).Decode(&hello); err != nil || hello["setName"] == nil {
-		t.Skip("Skipping: MongoDB at " + saveTestConnection + " is not a replica set")
+		testmongo.Unavailable(t, "Skipping: MongoDB at "+saveTestConnection+" is not a replica set")
 	}
 
 	// A per-test database name keeps parallel runs (and the real cache) well clear of this
