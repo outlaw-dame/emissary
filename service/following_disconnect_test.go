@@ -1,6 +1,8 @@
 package service
 
 import (
+	"time"
+
 	"testing"
 
 	"github.com/EmissarySocial/emissary/model"
@@ -212,4 +214,55 @@ func TestFollowing_ResendFollowOnResume(t *testing.T) {
 		service.resendFollowOnResume(session, &following)
 		require.Empty(t, tasks.Drain())
 	})
+}
+
+// TestFollowing_Disconnect_UndoWaitsForFreshFollow checks the ordering of a quick follow then
+// unfollow.  The Follow task is queued with no delay, so the Undo must start later, or the remote
+// server can see the Undo first and then keep the Follow.
+func TestFollowing_Disconnect_UndoWaitsForFreshFollow(t *testing.T) {
+
+	t.Run("a follow created just now delays the Undo", func(t *testing.T) {
+		service, session, tasks := newAcceptTestService()
+		following := pendingFollowing()
+		following.CreateDate = time.Now().UnixMilli()
+
+		service.Disconnect(session, &following)
+
+		queued := tasks.Drain()
+		require.Len(t, queued, 1)
+
+		// Allow a second either way for the clock ticking between the two time.Now calls
+		start := time.Unix(queued[0].StartDate, 0)
+		require.WithinDuration(t, time.Now().Add(time.Duration(followUndoSettle)*time.Second), start, 2*time.Second)
+	})
+
+	t.Run("an old follow is undone at once", func(t *testing.T) {
+		service, session, tasks := newAcceptTestService()
+		following := pendingFollowing()
+		following.CreateDate = time.Now().Add(-time.Hour).UnixMilli()
+
+		service.Disconnect(session, &following)
+
+		queued := tasks.Drain()
+		require.Len(t, queued, 1)
+		require.WithinDuration(t, time.Now(), time.Unix(queued[0].StartDate, 0), 2*time.Second)
+	})
+}
+
+// TestUndoDelay pins the arithmetic, including a creation date in the future.
+func TestUndoDelay(t *testing.T) {
+
+	const now = int64(1_800_000_000)
+
+	at := func(secondsAgo int64) *model.Following {
+		following := model.NewFollowing()
+		following.CreateDate = (now - secondsAgo) * 1000
+		return &following
+	}
+
+	require.Equal(t, followUndoSettle, undoDelay(at(0), now))
+	require.Equal(t, followUndoSettle-10, undoDelay(at(10), now))
+	require.Equal(t, int64(0), undoDelay(at(followUndoSettle), now))
+	require.Equal(t, int64(0), undoDelay(at(3600), now))
+	require.Equal(t, followUndoSettle, undoDelay(at(-3600), now), "clock skew must not stretch the wait")
 }
