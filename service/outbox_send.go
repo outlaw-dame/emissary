@@ -11,6 +11,7 @@ import (
 	"github.com/benpate/hannibal/streams"
 	"github.com/benpate/hannibal/vocab"
 	"github.com/benpate/rosetta/mapof"
+	"github.com/benpate/turbine/queue"
 )
 
 // Single-recipient outbound sends, queued post-commit.
@@ -96,7 +97,7 @@ func (service *Outbox) SendFollow(session data.Session, actorURL string, followI
 // actor is the spec-correct behavior (https://www.w3.org/TR/activitypub/#undo-activity-outbox) and
 // the entire point of an unfollow. This is a behavior FIX; flagged for review.
 // See POST-COMMIT-FEDERATION.md F4.
-func (service *Outbox) SendUndoFollow(session data.Session, actorURL string, follow mapof.Any) {
+func (service *Outbox) SendUndoFollow(session data.Session, actorURL string, follow mapof.Any, options ...queue.TaskOption) {
 
 	undo := mapof.Any{
 		vocab.AtContext:         vocab.ContextTypeActivityStreams,
@@ -107,7 +108,7 @@ func (service *Outbox) SendUndoFollow(session data.Session, actorURL string, fol
 		vocab.PropertyTo:        []string{follow.GetString(vocab.PropertyObject)},
 	}
 
-	postcommit.Publish(session, service.queue, sender.OutboxSendToAllRecipients, undo)
+	postcommit.Publish(session, service.queue, sender.OutboxSendToAllRecipients, undo, options...)
 }
 
 // SendAnnounce queues an "Announce" (boost) of object, addressed as a standard public boost:

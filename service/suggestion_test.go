@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/EmissarySocial/emissary/model"
+	"github.com/benpate/derp"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
@@ -233,21 +234,81 @@ func TestSuggestionMerger_InterestOnly(t *testing.T) {
 	require.Equal(t, []string{}, list[1].Sources)
 }
 
-// TestCountCollections counts each publication once per account, however many rows it has
+// TestCountCollections counts each person once per account, however many rows or publications they have
 func TestCountCollections(t *testing.T) {
 
 	one := primitive.NewObjectID()
 	two := primitive.NewObjectID()
+	twin := primitive.NewObjectID() // a second publication run by the same person as `two`
 
-	item := func(owner primitive.ObjectID, actorID string) model.RecommendationItem {
-		return model.RecommendationItem{Recommendation: model.Recommendation{UserID: owner, ActorID: actorID}}
+	row := func(owner primitive.ObjectID, actorID string) model.Recommendation {
+		return model.Recommendation{UserID: owner, ActorID: actorID}
 	}
 
-	counts := countCollections([]model.RecommendationItem{
-		item(one, "a"), item(two, "a"), item(two, "a"), item(one, "b"), item(one, ""), item(primitive.NilObjectID, "c"),
-	})
+	people := map[primitive.ObjectID]string{one: "email:one@example.com", two: "email:two@example.com", twin: "email:two@example.com"}
 
-	require.Equal(t, map[string]int{"a": 2, "b": 1}, counts)
+	counts := countCollections([]model.Recommendation{
+		row(one, "a"), row(two, "a"), row(two, "a"), row(one, "b"), row(one, ""), row(primitive.NilObjectID, "c"),
+		row(twin, "a"), row(twin, "d"), row(two, "d"),
+	}, people)
+
+	require.Equal(t, map[string]int{"a": 2, "b": 1, "d": 1}, counts, "two publications of one person count once")
+
+	// An owner nobody named stands for themself
+	stranger := primitive.NewObjectID()
+	require.Equal(t, map[string]int{"e": 2}, countCollections([]model.Recommendation{row(one, "e"), row(stranger, "e")}, people))
+}
+
+// TestSuggestionPersonKey groups publications by email address, ignoring case and spacing, and never groups accounts without one
+func TestSuggestionPersonKey(t *testing.T) {
+
+	first, second := model.NewUser(), model.NewUser()
+	first.EmailAddress = " Writer@Example.com "
+	second.EmailAddress = "writer@example.com"
+	require.Equal(t, suggestionPersonKey(&first), suggestionPersonKey(&second))
+
+	first.EmailAddress, second.EmailAddress = "", ""
+	require.NotEqual(t, suggestionPersonKey(&first), suggestionPersonKey(&second))
+}
+
+// TestSuggestionCollectionCounts_Cache reuses a load until it expires, and does not keep a failed load
+func TestSuggestionCollectionCounts_Cache(t *testing.T) {
+
+	now := time.Now()
+	loads := 0
+	var cache suggestionCollectionCounts
+
+	load := func() (map[string]int, error) {
+		loads++
+		return map[string]int{"a": loads}, nil
+	}
+
+	first, err := cache.get(now, load)
+	require.NoError(t, err)
+	require.Equal(t, 1, first["a"])
+
+	again, err := cache.get(now.Add(suggestionCollectionTTL-time.Second), load)
+	require.NoError(t, err)
+	require.Equal(t, 1, again["a"], "reused inside the TTL")
+	require.Equal(t, 1, loads)
+
+	expired, err := cache.get(now.Add(suggestionCollectionTTL), load)
+	require.NoError(t, err)
+	require.Equal(t, 2, expired["a"], "read again once it expires")
+
+	cache.clear()
+	_, err = cache.get(now, load)
+	require.NoError(t, err)
+	require.Equal(t, 3, loads, "clear forces a read")
+
+	// A failed load is returned and not kept
+	cache.clear()
+	_, err = cache.get(now, func() (map[string]int, error) { return nil, derp.Internal("test", "boom") })
+	require.Error(t, err)
+
+	recovered, err := cache.get(now, load)
+	require.NoError(t, err)
+	require.Equal(t, 4, recovered["a"])
 }
 
 // TestRemoteProfileDirectoryCount counts discovery listings other than FediDB's, once each, while they are fresh

@@ -464,8 +464,8 @@ func (service *RemoteProfile) LoadByActorID(session data.Session, actorID string
 }
 
 // QueryByActorIDs returns the stored profiles of the provided remote actors.  Actors never read are missing
-// from the result.
-func (service *RemoteProfile) QueryByActorIDs(session data.Session, actorIDs []string) ([]model.RemoteProfile, error) {
+// from the result.  Options may narrow the fields read, for a caller that needs only a few.
+func (service *RemoteProfile) QueryByActorIDs(session data.Session, actorIDs []string, options ...option.Option) ([]model.RemoteProfile, error) {
 
 	result := make([]model.RemoteProfile, 0, len(actorIDs))
 
@@ -473,7 +473,7 @@ func (service *RemoteProfile) QueryByActorIDs(session data.Session, actorIDs []s
 		return result, nil
 	}
 
-	if err := service.collection(session).Query(&result, notDeleted(exp.In("actorId", actorIDs))); err != nil {
+	if err := service.collection(session).Query(&result, notDeleted(exp.In("actorId", actorIDs)), options...); err != nil {
 		return nil, derp.Wrap(err, "service.RemoteProfile.QueryByActorIDs", "Querying RemoteProfiles")
 	}
 
