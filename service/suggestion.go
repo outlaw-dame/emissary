@@ -20,20 +20,20 @@ import (
 // Bounds on the work one request for suggestions may do.  Every query below is capped, so a User who follows
 // thousands of accounts costs the same few queries as one who follows ten.
 const (
-	suggestionMaxLocalFollows      = 500   // Local accounts read from the User's own follows and subscriptions
-	suggestionMaxFriends           = 200   // Local accounts whose public follows are read for friends_of_friends
-	suggestionMaxFriendFollowings  = 10000 // Following rows read from those accounts
-	suggestionMinFriends           = 2     // Followers among the User's friends that make friends_of_friends
-	suggestionMaxPublications      = 100   // Publications whose Recommends lists are read
-	suggestionMaxPopular           = 200   // FediDB popular accounts read
-	suggestionMaxInterestTags      = 20    // The User's followed hashtags read for interest, newest first
-	suggestionMaxInterestProfiles  = 200   // Remote accounts read that feature one of those hashtags
-	suggestionMaxInterestUsers     = 100   // Local Users read that feature one of those hashtags
-	suggestionMaxCollectionOwners  = 500   // Newest public, discoverable publications whose Recommends lists are read server-wide for collection counts
-	suggestionMaxCollectionRows    = 2000  // Newest Recommends rows read from those publications
+	suggestionMaxLocalFollows      = 500             // Local accounts read from the User's own follows and subscriptions
+	suggestionMaxFriends           = 200             // Local accounts whose public follows are read for friends_of_friends
+	suggestionMaxFriendFollowings  = 10000           // Following rows read from those accounts
+	suggestionMinFriends           = 2               // Followers among the User's friends that make friends_of_friends
+	suggestionMaxPublications      = 100             // Publications whose Recommends lists are read
+	suggestionMaxPopular           = 200             // FediDB popular accounts read
+	suggestionMaxInterestTags      = 20              // The User's followed hashtags read for interest, newest first
+	suggestionMaxInterestProfiles  = 200             // Remote accounts read that feature one of those hashtags
+	suggestionMaxInterestUsers     = 100             // Local Users read that feature one of those hashtags
+	suggestionMaxCollectionOwners  = 500             // Newest public, discoverable publications whose Recommends lists are read server-wide for collection counts
+	suggestionMaxCollectionRows    = 2000            // Newest Recommends rows read from those publications
 	suggestionCollectionTTL        = 2 * time.Minute // How long the raw collection counts are reused (see suggestionCollectionCounts)
-	suggestionMaxQueuedRefreshes   = 10    // Unread remote accounts queued for a profile read per request (see RemoteProfile.QueueUnread)
-	suggestionMaxDismissals        = 2000  // Dismissals kept per User; past it, a dismissal is not recorded
+	suggestionMaxQueuedRefreshes   = 10              // Unread remote accounts queued for a profile read per request (see RemoteProfile.QueueUnread)
+	suggestionMaxDismissals        = 2000            // Dismissals kept per User; past it, a dismissal is not recorded
 	suggestionRefreshSourceName    = "suggestions"
 	suggestionRefreshSourceReason  = "friends"
 	suggestionDismissalsCollection = "SuggestionDismissal"
