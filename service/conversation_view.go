@@ -794,7 +794,7 @@ func (service *Conversation) messages(session data.Session, user *model.User, en
 	for index := len(entries) - 1; index >= 0; index-- {
 
 		entry := entries[index]
-		message := ConversationMessage{}
+		var message ConversationMessage
 
 		if entry.object != nil {
 			message = service.sentMessage(entry.object, self, ballots, now)
