@@ -13,6 +13,10 @@
 // ("Independent Read/Write Implementation", section 3), and Emissary appends to its logs
 // itself, so PUT, POST, and DELETE answer 405.
 //
+// Emissary serves three such streams, each one owner's log in MongoDB: /@me/streams/notifications
+// (pointers to Notifications), /@guest/streams/access, and /@me/streams/conversations. The last two
+// carry content-free entries, {"seq":n,"createDate":ms}, that only say something changed.
+//
 // The package is standard library only. It knows nothing about MongoDB, users, or
 // authentication: the caller authorizes the request, supplies a Log to read from, and a
 // Waker that says when the Log may have grown.

@@ -68,6 +68,14 @@ Service `Rule.Save` keys ACTOR rules by the resolved canonical actor URL, but [u
 - **`WatchAccessLog` wakes readers on every server** through `realtime.TopicAccessLog` (14), addressed by the Identity.
 - **`Identity.Delete` and `SaveOrDelete` remove the log outright,** because it holds nothing worth recycling.
 
+## A ConversationLog is a content-free log for a User's direct messages
+
+[conversationLog.go](conversationLog.go) is the AccessLog's shape again, keyed by the User and kept at 20 entries, behind `/@me/streams/conversations`. An entry means only "this User's direct messages changed": a number and a date, never a thread, sender or text. It shares `appendLog`, `logPageProjection` and, in the handler, `contentFreeLogBatch` with the AccessLog.
+
+- **One helper appends, from every site.** `service.appendConversationLog` (post-commit, inline) is called when a NEW DIRECT notification is saved (whether or not it surfaces, because a User who turned DIRECT notifications off still has a conversation list), when a direct message is sent or edited (`Object.publishDirectMessageSent`), when `Conversation.MarkRead` clears rows, and when a DIRECT notification is deleted by `DeleteByActivityID` or `DeleteByObjectURL`. The NotificationLog cannot stand in: it only grows when a notification surfaces.
+- **Not announced:** a refresh of a DIRECT notification that already exists (an edit from the sender does not reach the log), and deletion of a User's whole account, which deletes the log instead (`User.Delete`).
+- **`WatchConversationLog` wakes readers on every server** through `realtime.TopicConversationLog` (15), addressed by the User.
+
 ## A PrivilegePeriod outlives its Privilege, and is never recycled
 
 [privilegePeriod.go](privilegePeriod.go) records when each **purchased** Privilege was active, so a former subscriber keeps what was published while they were paying ("yours to keep"). Privileges are soft-deleted when a subscription lapses and `RecycleDomain` purges them 30 days later, so the history lives in its own `PrivilegePeriod` collection, which is deliberately **not** in `service.Factory.Collections()`. Adding it there would let the nightly recycle erase every reader's kept access a month after they cancel.

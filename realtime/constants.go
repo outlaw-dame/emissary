@@ -52,3 +52,8 @@ const TopicNotificationLog = 13
 // meaning what that Identity may read has changed.  It is addressed by the IDENTITY's ID, is sent by every
 // server's change watcher, and carries no data: the reader re-reads the log.
 const TopicAccessLog = 14
+
+// TopicConversationLog wakes the durable conversation streams (/@me/streams/conversations) when a User's
+// ConversationLog grows, meaning their direct messages changed.  It is addressed by the USER's ID, is sent
+// by every server's change watcher, and carries no data: the reader re-reads the log.
+const TopicConversationLog = 15

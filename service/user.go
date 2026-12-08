@@ -486,6 +486,12 @@ func (service *User) Delete(session data.Session, user *model.User, note string)
 		derp.Report(derp.Wrap(err, location, "Deleting User's notification log", user.UserID, note))
 	}
 
+	// Delete the User's conversation log (the durable stream behind /@me/streams/conversations).  Like the
+	// notification log, a failure is reported without stopping the deletion.
+	if err := queries.DeleteConversationLog(session.Context(), session, user.UserID); err != nil {
+		derp.Report(derp.Wrap(err, location, "Deleting User's conversation log", user.UserID, note))
+	}
+
 	// Delete the User from the database
 	if err := service.collection(session).Delete(user, note); err != nil {
 		return derp.Wrap(err, location, "Deleting User", user.UserID, note)

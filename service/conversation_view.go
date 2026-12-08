@@ -47,6 +47,7 @@ type Conversation struct {
 	ownVotes           func(session data.Session, userID primitive.ObjectID, pollIDs []string) map[string]model.PollVote
 	castVote           func(session data.Session, user *model.User, question streams.Document, choices []int) error
 	markRead           func(session data.Session, userID primitive.ObjectID, notificationIDs []primitive.ObjectID, readDate int64) error
+	appendLog          func(session data.Session, userID primitive.ObjectID)
 
 	groupChecks *groupChecks // what Changed last learned about each group thread
 }
@@ -110,6 +111,10 @@ func (service *Conversation) Refresh(factory *Factory) {
 	service.ownVotes = service.pollService.OwnVotes
 	service.castVote = service.pollService.VoteRemote
 	service.markRead = service.notificationService.MarkRead
+
+	service.appendLog = func(session data.Session, userID primitive.ObjectID) {
+		appendConversationLog(session, factory.Queue(), factory.Host(), userID)
+	}
 }
 
 // Close stops any background processes controlled by this service
@@ -613,7 +618,7 @@ func (service *Conversation) latestInGroup(session data.Session, user *model.Use
 	name := user.UserID.Hex() + "|" + key
 	now := time.Now()
 
-	// A thread that was empty a moment ago is taken as still empty, so a made-up ID costs one full read, not one per poll
+	// A thread that was empty a moment ago is taken as still empty, so a made-up ID costs one full read, not one per request
 	if service.groupChecks.isMissing(name, now) {
 		return 0, nil
 	}
@@ -1178,6 +1183,9 @@ func (service *Conversation) MarkRead(session data.Session, user *model.User, th
 	if err := service.markRead(session, user.UserID, ids, time.Now().Unix()); err != nil {
 		return derp.Wrap(err, location, "Marking messages read")
 	}
+
+	// The User's other tabs and devices drop the unread mark
+	service.appendLog(session, user.UserID)
 
 	return nil
 }

@@ -369,6 +369,12 @@ func (service *Notification) notifyWith(session data.Session, user *model.User, 
 		return derp.Wrap(err, location, "Saving notification", notification)
 	}
 
+	// RULE: A new direct message always tells the conversation view, even when the User turned DIRECT
+	// notifications off: the view lists their messages whether or not they are told about each one.
+	if isNew && (notification.Type == model.NotificationTypeDirect) {
+		appendConversationLog(session, service.queue, service.host, notification.UserID)
+	}
+
 	if !surfaced {
 		return nil
 	}

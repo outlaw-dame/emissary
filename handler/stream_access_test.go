@@ -26,7 +26,7 @@ func TestAccessLogBatch(t *testing.T) {
 	}
 
 	t.Run("FromTheMiddle", func(t *testing.T) {
-		batch := accessLogBatch(log, 2, 100)
+		batch := contentFreeLogBatch(log, 2, 100)
 		require.Equal(t, uint64(4), batch.Tail)
 		require.Equal(t, uint64(2), batch.Earliest)
 		require.Len(t, batch.Messages, 2)
@@ -38,19 +38,19 @@ func TestAccessLogBatch(t *testing.T) {
 	})
 
 	t.Run("Limit", func(t *testing.T) {
-		batch := accessLogBatch(log, 0, 1)
+		batch := contentFreeLogBatch(log, 0, 1)
 		require.Len(t, batch.Messages, 1)
 		require.Equal(t, uint64(2), batch.Messages[0].Sequence)
 	})
 
 	t.Run("PastTheTail", func(t *testing.T) {
-		batch := accessLogBatch(log, 9, 100)
+		batch := contentFreeLogBatch(log, 9, 100)
 		require.Empty(t, batch.Messages)
 		require.Equal(t, uint64(4), batch.Tail)
 	})
 
 	t.Run("EmptyLog", func(t *testing.T) {
-		batch := accessLogBatch(model.AccessLogPage{}, 0, 100)
+		batch := contentFreeLogBatch(model.AccessLogPage{}, 0, 100)
 		require.Empty(t, batch.Messages)
 		require.Zero(t, batch.Tail)
 		require.Zero(t, batch.Earliest)

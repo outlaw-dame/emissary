@@ -488,6 +488,11 @@ func (service *Notification) DeleteByActivityID(session data.Session, userID pri
 		return derp.Wrap(err, location, "Deleting Notification", notification)
 	}
 
+	// A retracted direct message leaves the conversation view
+	if notification.Type == model.NotificationTypeDirect {
+		appendConversationLog(session, service.queue, service.host, userID)
+	}
+
 	return nil
 }
 
@@ -543,10 +548,19 @@ func (service *Notification) DeleteByObjectURL(session data.Session, userID prim
 		return derp.Wrap(err, location, "Querying Notifications by ObjectURL", userID, objectURL)
 	}
 
+	deletedDirect := false
+
 	for notification := range rangeFunc {
 		if err := service.Delete(session, &notification, note); err != nil {
 			return derp.Wrap(err, location, "Deleting Notification", notification)
 		}
+
+		deletedDirect = deletedDirect || (notification.Type == model.NotificationTypeDirect)
+	}
+
+	// A retracted direct message leaves the conversation view
+	if deletedDirect {
+		appendConversationLog(session, service.queue, service.host, userID)
 	}
 
 	return nil

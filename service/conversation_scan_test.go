@@ -736,9 +736,13 @@ func TestConversation_MarkReadIsOneBatch(t *testing.T) {
 	require.NotContains(t, fixture.marks[0], elsewhere.NotificationID)
 	require.NotContains(t, fixture.marks[0], theirs.NotificationID)
 
-	// Nothing left to clear means no update at all
+	// Clearing rows tells the User's other views, once, and only for that User
+	require.Equal(t, []primitive.ObjectID{fixture.alice.UserID}, fixture.logged)
+
+	// Nothing left to clear means no update at all, and no entry in the log
 	require.NoError(t, fixture.service.MarkRead(fixture.session, fixture.alice, EncodeConversationID(testBob)))
 	require.Len(t, fixture.marks, 1)
+	require.Len(t, fixture.logged, 1)
 }
 
 // TestConversation_MarkReadFailureIsReported confirms a failed update is an error, not a silent success
@@ -752,6 +756,7 @@ func TestConversation_MarkReadFailureIsReported(t *testing.T) {
 	}
 
 	require.Error(t, fixture.service.MarkRead(fixture.session, fixture.alice, EncodeConversationID(testBob)))
+	require.Empty(t, fixture.logged, "a read that failed changed nothing to announce")
 }
 
 // TestConversation_NoSuchGroupIsScannedOncePerLifetime confirms polling a group ID with no messages reads the
