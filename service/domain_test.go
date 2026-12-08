@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/EmissarySocial/emissary/config"
+	"github.com/EmissarySocial/emissary/internal/testmongo"
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/queries"
 	"github.com/benpate/data"
@@ -135,7 +136,7 @@ func newDomainTestDatabase(t *testing.T) *mongo.Database {
 	// RULE: Probe once per package. Each failed probe waits out its 5s timeout, and enough
 	// skipped tests in one package pushed it past go test's 10-minute limit in CI.
 	if reason := domainTestUnavailable(); reason != "" {
-		t.Skip(reason)
+		testmongo.Unavailable(t, reason)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -144,7 +145,7 @@ func newDomainTestDatabase(t *testing.T) *mongo.Database {
 	client, err := mongo.Connect(ctx, options.Client().ApplyURI(domainTestConnection))
 
 	if err != nil {
-		t.Skip("Skipping: no MongoDB at " + domainTestConnection)
+		testmongo.Unavailable(t, "Skipping: no MongoDB at "+domainTestConnection)
 	}
 
 	database := client.Database("emissary_domaintest_" + primitive.NewObjectID().Hex())

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/EmissarySocial/emissary/internal/testmongo"
 	"github.com/benpate/derp"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson"
@@ -367,11 +368,11 @@ func newIntegrationTestStorage(t *testing.T) MongoStorage {
 	client, err := mongo.Connect(ctx, options.Client().ApplyURI(args.Location))
 
 	if err != nil {
-		t.Skip("Skipping: no MongoDB at " + mongoTestConnection)
+		testmongo.Unavailable(t, "Skipping: no MongoDB at "+mongoTestConnection)
 	}
 
 	if err := client.Ping(ctx, nil); err != nil {
-		t.Skip("Skipping: no MongoDB at " + mongoTestConnection)
+		testmongo.Unavailable(t, "Skipping: no MongoDB at "+mongoTestConnection)
 	}
 
 	done, cancelFunc := context.WithCancel(context.Background())
@@ -409,7 +410,7 @@ func requireChangeStreams(t *testing.T, storage MongoStorage) {
 	changeStream, err := storage.collection.Watch(ctx, mongo.Pipeline{})
 
 	if err != nil {
-		t.Skip("Skipping: MongoDB change streams unavailable (not a replica set): " + err.Error())
+		testmongo.Unavailable(t, "Skipping: MongoDB change streams unavailable (not a replica set): "+err.Error())
 	}
 
 	_ = changeStream.Close(ctx)

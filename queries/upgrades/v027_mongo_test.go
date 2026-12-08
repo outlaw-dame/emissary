@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/EmissarySocial/emissary/internal/testmongo"
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson"
@@ -54,7 +55,7 @@ func newUpgradeTestDatabase(t *testing.T) *mongo.Database {
 	// RULE: Probe once per package.  Each failed probe waits out its 5s timeout, and this package has
 	// enough MongoDB tests that probing each one cost minutes in CI.
 	if upgradeTestUnavailable() {
-		t.Skip("Skipping: no MongoDB at " + upgradeTestConnection)
+		testmongo.Unavailable(t, "Skipping: no MongoDB at "+upgradeTestConnection)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -63,11 +64,11 @@ func newUpgradeTestDatabase(t *testing.T) *mongo.Database {
 	client, err := mongo.Connect(ctx, options.Client().ApplyURI(upgradeTestConnection))
 
 	if err != nil {
-		t.Skip("Skipping: no MongoDB at " + upgradeTestConnection)
+		testmongo.Unavailable(t, "Skipping: no MongoDB at "+upgradeTestConnection)
 	}
 
 	if err := client.Ping(ctx, nil); err != nil {
-		t.Skip("Skipping: no MongoDB at " + upgradeTestConnection)
+		testmongo.Unavailable(t, "Skipping: no MongoDB at "+upgradeTestConnection)
 	}
 
 	// A per-test database name keeps parallel runs (and the real demo data) well clear of this.

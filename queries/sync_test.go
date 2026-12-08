@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/EmissarySocial/emissary/internal/testmongo"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
@@ -36,11 +37,11 @@ func newSyncTestDatabase(t *testing.T) *mongo.Database {
 	client, err := mongo.Connect(ctx, options.Client().ApplyURI(syncTestConnection))
 
 	if err != nil {
-		t.Skip("Skipping: no MongoDB at " + syncTestConnection)
+		testmongo.Unavailable(t, "Skipping: no MongoDB at "+syncTestConnection)
 	}
 
 	if err := client.Ping(ctx, nil); err != nil {
-		t.Skip("Skipping: no MongoDB at " + syncTestConnection)
+		testmongo.Unavailable(t, "Skipping: no MongoDB at "+syncTestConnection)
 	}
 
 	// A per-test database name keeps parallel runs (and real data) well clear of this

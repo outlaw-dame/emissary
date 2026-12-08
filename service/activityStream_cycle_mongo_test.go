@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/EmissarySocial/emissary/internal/testmongo"
 	"github.com/EmissarySocial/emissary/model"
 	querysync "github.com/EmissarySocial/emissary/queries/sync"
 	"github.com/EmissarySocial/emissary/tools/ascache"
@@ -209,7 +210,7 @@ func newCycleTestDatabase(t *testing.T) *mongo.Database {
 	client, err := mongo.Connect(ctx, options.Client().ApplyURI(cycleTestConnection))
 
 	if err != nil {
-		t.Skip("Skipping: no MongoDB at " + cycleTestConnection)
+		testmongo.Unavailable(t, "Skipping: no MongoDB at "+cycleTestConnection)
 	}
 
 	t.Cleanup(func() {
@@ -217,13 +218,13 @@ func newCycleTestDatabase(t *testing.T) *mongo.Database {
 	})
 
 	if err := client.Ping(ctx, nil); err != nil {
-		t.Skip("Skipping: no MongoDB at " + cycleTestConnection)
+		testmongo.Unavailable(t, "Skipping: no MongoDB at "+cycleTestConnection)
 	}
 
 	// RULE: The cache write runs in a transaction, which a standalone server refuses
 	var hello bson.M
 	if err := client.Database("admin").RunCommand(ctx, bson.M{"hello": 1}).Decode(&hello); err != nil || hello["setName"] == nil {
-		t.Skip("Skipping: MongoDB at " + cycleTestConnection + " is not a replica set")
+		testmongo.Unavailable(t, "Skipping: MongoDB at "+cycleTestConnection+" is not a replica set")
 	}
 
 	// A per-test database name keeps parallel runs, and the real cache, well clear of this

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/EmissarySocial/emissary/config"
+	"github.com/EmissarySocial/emissary/internal/testmongo"
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/server"
 	"github.com/EmissarySocial/emissary/service"
@@ -82,7 +83,7 @@ func newFollowTestServer(t *testing.T) followTestServer {
 	client, err := mongo.Connect(ctx, options.Client().ApplyURI(followTestConnection))
 
 	if err != nil || client.Ping(ctx, readpref.Primary()) != nil {
-		t.Skip("Skipping: no MongoDB at " + followTestConnection)
+		testmongo.Unavailable(t, "Skipping: no MongoDB at "+followTestConnection)
 	}
 
 	suffix := primitive.NewObjectID().Hex()

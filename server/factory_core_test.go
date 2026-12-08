@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/EmissarySocial/emissary/config"
+	"github.com/EmissarySocial/emissary/internal/testmongo"
 	"github.com/EmissarySocial/emissary/service"
 	derpconsole "github.com/EmissarySocial/emissary/tools/derp-console"
 	"github.com/EmissarySocial/emissary/tools/secretcheck"
@@ -61,7 +62,7 @@ func requireLiveMongo(t *testing.T) *mongo.Client {
 	client, err := mongo.Connect(ctx, options.Client().ApplyURI(liveTestConnection))
 
 	if err != nil {
-		t.Skip("Skipping: no MongoDB at " + liveTestConnection)
+		testmongo.Unavailable(t, "Skipping: no MongoDB at "+liveTestConnection)
 	}
 
 	t.Cleanup(func() {
@@ -69,12 +70,12 @@ func requireLiveMongo(t *testing.T) *mongo.Client {
 	})
 
 	if err := client.Ping(ctx, readpref.Primary()); err != nil {
-		t.Skip("Skipping: no MongoDB at " + liveTestConnection)
+		testmongo.Unavailable(t, "Skipping: no MongoDB at "+liveTestConnection)
 	}
 
 	// Change streams and transactions both need a replica set
 	if err := client.Database("admin").RunCommand(ctx, bson.D{{Key: "replSetGetStatus", Value: 1}}).Err(); err != nil {
-		t.Skip("Skipping: MongoDB at " + liveTestConnection + " is not a replica set")
+		testmongo.Unavailable(t, "Skipping: MongoDB at "+liveTestConnection+" is not a replica set")
 	}
 
 	return client
