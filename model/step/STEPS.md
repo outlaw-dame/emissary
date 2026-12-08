@@ -919,6 +919,84 @@ Saves or removes the signed-in User's private bookmark ("save for later") on a p
 
 ---
 
+## send-conversation-message
+
+Sends a reply in one of the signed-in User's conversations, on `POST`. Reads `thread` (a thread's ID), `text`, and optionally `spoiler` (a content warning) from the request body. The message goes to the thread's own participants, which are read from the User's messages in it and never from the form, and it is sent as a direct message is through the Mastodon API. Text and warning together may hold 500 characters. Only for Templates with `templateRole: user-conversations` and `model: Conversations`, and the action should be limited to the `self` role.
+
+**Attributes**
+
+*No attributes.*
+
+<br>
+
+**Example**
+
+```hjson
+send: {
+	roles: ["self"]
+	steps: [
+		{do:"send-conversation-message"}
+		{do:"reload-page"}
+	]
+}
+```
+
+---
+
+## edit-conversation-message
+
+Replaces the text and content warning of one of the signed-in User's own messages, on `POST`. Reads `message` (a message's `Token`), `text`, and optionally `spoiler`. Only the User's own messages are found. The message keeps its recipients, mentions, and any poll, and its Update goes to its own participants. Only for Templates with `templateRole: user-conversations` and `model: Conversations`.
+
+**Attributes**
+
+*No attributes.*
+
+<br>
+
+**Example**
+
+```hjson
+{do:"edit-conversation-message"}
+```
+
+---
+
+## vote-conversation-poll
+
+Casts the signed-in User's ballot on a poll in a message they received, on `POST`. Reads `message` (the message's `Token`) and one `choice` (an option's index) per chosen option. The message must be one the User was sent, and the poll rules are those of the Mastodon API (open poll, each User votes once, one choice unless it allows more). Only for Templates with `templateRole: user-conversations` and `model: Conversations`.
+
+**Attributes**
+
+*No attributes.*
+
+<br>
+
+**Example**
+
+```hjson
+{do:"vote-conversation-poll"}
+```
+
+---
+
+## mark-conversation-read
+
+Marks every message the signed-in User received in one conversation as read, on `POST`. Reads `thread` (a thread's ID). Only for Templates with `templateRole: user-conversations` and `model: Conversations`.
+
+**Attributes**
+
+*No attributes.*
+
+<br>
+
+**Example**
+
+```hjson
+{do:"mark-conversation-read"}
+```
+
+---
+
 ## mark-notifications-read
 
 Marks all of the current User's notifications as read.

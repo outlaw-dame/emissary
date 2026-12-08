@@ -1,15 +1,12 @@
 package mastodon
 
 import (
-	"html"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/service"
-	"github.com/EmissarySocial/emissary/tools/convert"
 	"github.com/benpate/data"
 	"github.com/benpate/derp"
 	"github.com/benpate/hannibal/streams"
@@ -116,16 +113,7 @@ func directStatusSource(factory *service.Factory, session data.Session, auth mod
 	}, nil
 }
 
-var (
-	directSourceBreak     = regexp.MustCompile(`(?i)<br\s*/?>`)
-	directSourceParagraph = regexp.MustCompile(`(?i)</p>\s*<p[^>]*>`)
-)
-
-// directSourceText turns a direct message's HTML back into the plain text it was written as: a
-// paragraph break becomes a blank line and a line break a newline.  The message keeps no copy of
-// what was typed, so this is the nearest source there is.
+// directSourceText turns a direct message's HTML back into the plain text it was written as (see service.DirectSourceText)
 func directSourceText(contentHTML string) string {
-	text := directSourceParagraph.ReplaceAllString(contentHTML, "\n\n")
-	text = directSourceBreak.ReplaceAllString(text, "\n")
-	return strings.TrimSpace(html.UnescapeString(convert.SanitizeText(text)))
+	return service.DirectSourceText(contentHTML)
 }

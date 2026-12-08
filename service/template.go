@@ -944,6 +944,44 @@ func (service *Template) Load(templateID string) (model.Template, error) {
 	return model.NewTemplate(templateID, nil), derp.NotFound("sevice.Template.Load", "Template not found", templateID)
 }
 
+// LoadByRole retrieves the Template that plays a role for a model, for a page that is not chosen by
+// a Template ID.  A Template whose ID is the role itself always wins, so an app that ships its own
+// Template under that ID (and for that model) is not replaced.  Otherwise, the Template that declares the role (and
+// builds the named model) with the lowest ID is used, so the answer does not depend on load order.
+func (service *Template) LoadByRole(templateRole string, modelName string) (model.Template, error) {
+
+	// READ Mutex to make multi-threaded access safe.
+	service.templateLock.RLock()
+	defer service.templateLock.RUnlock()
+
+	if template, ok := service.templates[templateRole]; ok && (template.Model == modelName) {
+		return template, nil
+	}
+
+	var result model.Template
+	resultID := ""
+	found := false
+
+	for templateID, template := range service.templates {
+
+		if (template.TemplateRole != templateRole) || (template.Model != modelName) {
+			continue
+		}
+
+		if !found || (templateID < resultID) {
+			result = template
+			resultID = templateID
+			found = true
+		}
+	}
+
+	if found {
+		return result, nil
+	}
+
+	return model.NewTemplate(templateRole, nil), derp.NotFound("service.Template.LoadByRole", "Template not found", templateRole, modelName)
+}
+
 /******************************************
  * Custom Queries
  ******************************************/

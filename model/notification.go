@@ -6,6 +6,7 @@ import (
 
 	"github.com/benpate/data/journal"
 	"github.com/benpate/hannibal/metadata"
+	"github.com/benpate/rosetta/sliceof"
 	"github.com/benpate/toot/object"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
@@ -26,6 +27,7 @@ type Notification struct {
 	ActivityID     string             `json:"activityId"     bson:"activityId,omitempty"`    // AP id of the triggering activity (dedup + undo)
 	ObjectURL      string             `json:"objectUrl"      bson:"objectUrl,omitempty"`     // The thing acted on / the mentioning object
 	ObjectSummary  string             `json:"objectSummary"  bson:"objectSummary,omitempty"` // Display snapshot (title/excerpt). PLAIN TEXT ONLY.
+	Participants   sliceof.String     `json:"participants"   bson:"participants,omitempty"`  // DIRECT only: every actor the message was addressed to, besides the recipient, so a group message can be told from one sent to this User alone
 	StreamID       primitive.ObjectID `json:"streamId"       bson:"streamId,omitempty"`      // Local Stream involved, if any (cleanup + stream-page query)
 	InReplyTo      string             `json:"inReplyTo"      bson:"inReplyTo,omitempty"`     // For REPLY/MENTION threading into browse view
 	ReadDate       int64              `json:"readDate"       bson:"readDate"`                // Unix epoch SECONDS when read (math.MaxInt64 = unread)
@@ -45,7 +47,7 @@ func NewNotification() Notification {
 
 // NotificationFields returns the standard list of fields loaded for a Notification
 func NotificationFields() []string {
-	return []string{"_id", "userId", "type", "subtype", "actor", "activityId", "objectUrl", "objectSummary", "streamId", "inReplyTo", "readDate", "createDate"}
+	return []string{"_id", "userId", "type", "subtype", "actor", "activityId", "objectUrl", "objectSummary", "participants", "streamId", "inReplyTo", "readDate", "createDate"}
 }
 
 // Fields returns the database fields required to populate a Notification

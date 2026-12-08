@@ -334,6 +334,31 @@ func (service *Notification) MarkAllRead(session data.Session, userID primitive.
 	return nil
 }
 
+// MarkRead sets the readDate on the listed Notifications, in one update.  Only Notifications that belong to
+// the provided User and are still unread are touched, so a list of IDs that includes someone else's changes
+// nothing of theirs.
+func (service *Notification) MarkRead(session data.Session, userID primitive.ObjectID, notificationIDs []primitive.ObjectID, readDate int64) error {
+
+	const location = "service.Notification.MarkRead"
+
+	if userID.IsZero() || len(notificationIDs) == 0 {
+		return nil
+	}
+
+	criteria := exp.Equal("userId", userID).
+		AndEqual("readDate", int64(math.MaxInt64)).
+		AndEqual("deleteDate", 0).
+		And(exp.In("_id", notificationIDs))
+
+	update := bson.M{"$set": bson.M{"readDate": readDate}}
+
+	if err := queries.RawUpdate(session.Context(), service.collection(session), criteria, update); err != nil {
+		return derp.Wrap(err, location, "Marking notifications read", userID)
+	}
+
+	return nil
+}
+
 /******************************************
  * Maintenance
  ******************************************/

@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"html/template"
 	"net/http"
+	"strconv"
 
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/service"
+	"github.com/EmissarySocial/emissary/tools/cacheheader"
 	"github.com/benpate/data"
 	"github.com/benpate/derp"
 	"github.com/benpate/rosetta/schema"
@@ -14,7 +16,11 @@ import (
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
-// Conversations is a builder for the @user/inbox page
+// conversationsTemplateRole is both the ID an app may give its Template and the templateRole any
+// Template declares to serve a User's conversations
+const conversationsTemplateRole = "user-conversations"
+
+// Conversations is a builder for the @user/conversations page
 type Conversations struct {
 	_user *model.User
 	CommonWithTemplate
@@ -25,9 +31,9 @@ func NewConversations(factory Factory, session data.Session, request *http.Reque
 
 	const location = "build.NewConversations"
 
-	// Load the Template
-	templateService := factory.Template()
-	template, err := templateService.Load("user-conversations")
+	// Load the Template: the app that ships one under this ID first, otherwise any Template that
+	// plays the user-conversations role for a User's conversations
+	template, err := factory.Template().LoadByRole(conversationsTemplateRole, "Conversations")
 
 	if err != nil {
 		return Conversations{}, derp.Wrap(err, location, "Loading template")
@@ -190,6 +196,94 @@ func (w Conversations) IconURL() string {
 /******************************************
  * Conversations Methods
  ******************************************/
+
+// signedInUser returns the User whose conversations may be read: the signed-in User, and only when this
+// page is their own.  The ID comes from the session, never from the request, so a template cannot be
+// pointed at someone else's messages.  It is nil for a visitor, or for any other User's page.
+func (w Conversations) signedInUser() *model.User {
+
+	if w._user == nil || w._authorization.UserID.IsZero() || (w._authorization.UserID != w._user.UserID) {
+		return nil
+	}
+
+	return w._user
+}
+
+// Threads lists the signed-in User's conversations, newest first, one for each other person or group.
+// Each has its participants, a plain-text snippet of the newest message, its time, and whether anything
+// in it is unread.  It is empty for anyone but the User whose page this is.
+func (w Conversations) Threads() ([]service.ConversationThread, error) {
+
+	user := w.signedInUser()
+
+	if user == nil {
+		return []service.ConversationThread{}, nil
+	}
+
+	result, err := w._factory.Conversation().Threads(w._session, user, service.ConversationThreadsPageSize)
+
+	if err != nil {
+		return nil, derp.Wrap(err, "build.Conversations.Threads", "Listing conversations")
+	}
+
+	return result, nil
+}
+
+// Thread returns one conversation with its newest messages, oldest first.  The ID is one that Threads
+// returned.  An ID that is malformed, that belongs to another User, or that does not exist gives the same
+// empty view (see ConversationView.IsEmpty), so nothing says which thread IDs exist.
+func (w Conversations) Thread(threadID string) (service.ConversationView, error) {
+
+	user := w.signedInUser()
+
+	if user == nil {
+		return service.ConversationView{}, nil
+	}
+
+	result, err := w._factory.Conversation().Thread(w._session, user, threadID)
+
+	if err != nil {
+		return service.ConversationView{}, derp.Wrap(err, "build.Conversations.Thread", "Loading conversation")
+	}
+
+	return result, nil
+}
+
+// ThreadChange tells a thread's live refresh whether anything newer than the page's cursor (the Cursor of the
+// ConversationView it drew) has arrived.  The cursor comes straight from the query string, so it is text here;
+// one that is not a whole, non-negative number is treated as zero, which only makes the answer "changed".  It
+// reads only the newest message of the signed-in User's own thread, answers an empty result for anything that
+// is not theirs, and is never cached.
+func (w Conversations) ThreadChange(threadID string, cursor string) (service.ConversationChange, error) {
+
+	w._response.Header().Set("Cache-Control", cacheheader.DirectiveNoStore)
+
+	user := w.signedInUser()
+
+	if user == nil {
+		return service.ConversationChange{}, nil
+	}
+
+	result, err := w._factory.Conversation().Changed(w._session, user, threadID, parseCursor(cursor))
+
+	if err != nil {
+		return service.ConversationChange{}, derp.Wrap(err, "build.Conversations.ThreadChange", "Checking conversation")
+	}
+
+	return result, nil
+}
+
+// parseCursor reads a page's cursor from the query string.  Anything that is not a whole, non-negative number is zero.
+func parseCursor(cursor string) int64 {
+
+	result, err := strconv.ParseInt(cursor, 10, 64)
+
+	if err != nil || result < 0 {
+		return 0
+	}
+
+	return result
+}
 
 // debug writes this Builder's state to the console. Implements the Builder interface.
 func (w Conversations) debug() {

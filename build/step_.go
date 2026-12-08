@@ -129,6 +129,18 @@ func ExecutableStep(stepInfo step.Step) Step {
 	case step.SetBookmark:
 		return StepSetBookmark(s)
 
+	case step.SendConversationMessage:
+		return StepSendConversationMessage(s)
+
+	case step.EditConversationMessage:
+		return StepEditConversationMessage(s)
+
+	case step.VoteConversationPoll:
+		return StepVoteConversationPoll(s)
+
+	case step.MarkConversationRead:
+		return StepMarkConversationRead(s)
+
 	case step.MarkNotificationsRead:
 		return StepMarkNotificationsRead(s)
 

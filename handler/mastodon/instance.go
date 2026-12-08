@@ -88,7 +88,7 @@ func versionFromBuild(info *debug.BuildInfo, ok bool) string {
 
 // Limits advertised to clients, matching Mastodon's defaults (clients are built around these values)
 const (
-	instanceMaxCharacters          = 500
+	instanceMaxCharacters          = model.StatusMaxCharacters
 	instanceMaxMediaAttachments    = 4
 	instanceCharactersPerURL       = 23
 	instanceDescriptionLimit       = 1500

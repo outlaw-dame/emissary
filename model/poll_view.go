@@ -38,9 +38,26 @@ type PollViewOption struct {
 // NewPollView builds what one viewer (zero userID for anyone not signed in) may see of a Stream's
 // poll, given its tally and the viewer's own choices.
 func NewPollView(stream *Stream, tally PollTally, userID primitive.ObjectID, ownChoices []int, now time.Time) PollView {
+	return newPollView(stream.Poll, tally, stream.IsAuthor(userID), !userID.IsZero(), ownChoices, now)
+}
 
-	poll := stream.Poll
-	isAuthor := stream.IsAuthor(userID)
+// NewRemotePollView builds what one viewer may see of a poll that is a Question stored as an Object
+// or read from another server, as a poll in a direct message is.  The counts are the ones the Question
+// reports, which is also what the Mastodon API shows for it.  `hideTotals` is the author's choice to
+// hide them until the poll closes (only a Question this server stores itself carries one).
+func NewRemotePollView(poll RemotePoll, hideTotals bool, isAuthor bool, signedIn bool, ownChoices []int, now time.Time) PollView {
+
+	tally := PollTally{
+		Counts: poll.Counts,
+		Voters: poll.Voters(),
+	}
+
+	return newPollView(poll.StreamPoll(hideTotals, now), tally, isAuthor, signedIn, ownChoices, now)
+}
+
+// newPollView is the one place that applies the visibility rules to a poll, for local and remote polls alike
+func newPollView(poll StreamPoll, tally PollTally, isAuthor bool, signedIn bool, ownChoices []int, now time.Time) PollView {
+
 	expired := poll.IsExpired(now)
 	voted := isAuthor || (len(ownChoices) > 0)
 	showTotals := poll.ShowTotals(now, isAuthor)
@@ -56,8 +73,8 @@ func NewPollView(stream *Stream, tally PollTally, userID primitive.ObjectID, own
 		OnlyAuthor:  isAuthor && !poll.ShowTotals(now, false),
 		IsAuthor:    isAuthor,
 		Voted:       voted,
-		SignedIn:    !userID.IsZero(),
-		CanVote:     !userID.IsZero() && !voted && !expired,
+		SignedIn:    signedIn,
+		CanVote:     signedIn && !voted && !expired,
 	}
 
 	highest := 0
