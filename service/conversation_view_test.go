@@ -393,6 +393,12 @@ func TestConversation_AuthorMismatchFallsBackToSummary(t *testing.T) {
 	view, err = fixture.service.Thread(fixture.session, fixture.alice, EncodeConversationID(testBob))
 	require.NoError(t, err)
 	require.Contains(t, string(view.Messages[0].HTML), "forged")
+
+	// A trailing slash on the author's address is the same author
+	fixture.remote[n.ObjectURL].Map()[vocab.PropertyAttributedTo] = testBob + "/"
+	view, err = fixture.service.Thread(fixture.session, fixture.alice, EncodeConversationID(testBob))
+	require.NoError(t, err)
+	require.Contains(t, string(view.Messages[0].HTML), "forged")
 }
 
 // TestConversation_UnreachableMessageFallsBackToSummary draws the saved plain-text summary, escaped

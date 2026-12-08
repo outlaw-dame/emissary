@@ -98,7 +98,7 @@ func addressesFollowers(document streams.Document) bool {
 
 // actorPathRoots are the path segments that servers put in front of a person's name, as in
 // "/users/alice".  A person who is named "followers" lives at "/users/followers", which must not be
-// mistaken for a followers collection.
+// mistaken for a followers collection.  Only the two-segment form "/<root>/followers" is exempt.
 var actorPathRoots = map[string]bool{"users": true, "user": true, "u": true, "actors": true, "actor": true, "accounts": true, "people": true, "profiles": true, "ap": true}
 
 // isFollowersAddress returns TRUE when one recipient is a followers collection, which Emissary and
@@ -118,11 +118,13 @@ func isFollowersAddress(recipient string) bool {
 		return false
 	}
 
-	if len(segments) == 1 {
-		return true
+	// A person's profile is only "/<root>/<name>", two segments long.  Anything longer that ends in
+	// "followers" is a collection, even when the actor is named like a root ("/users/users/followers").
+	if (len(segments) == 2) && actorPathRoots[segments[0]] {
+		return false
 	}
 
-	return !actorPathRoots[segments[len(segments)-2]]
+	return true
 }
 
 // LoadOwnedByURL loads one of a User's own Objects by its URL.  An URL that names another User's

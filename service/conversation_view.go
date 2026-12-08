@@ -697,7 +697,7 @@ func (service *Conversation) receivedMessage(notification *model.Notification, d
 
 	// RULE: the body is drawn under the notification's sender, so a fetched document that names a
 	// different author is not trusted.  The saved summary is drawn instead.
-	if author := document.AttributedTo().ID(); (author != "") && (author != notification.Actor.ProfileURL) {
+	if author := document.AttributedTo().ID(); (author != "") && (strings.TrimRight(author, "/") != strings.TrimRight(notification.Actor.ProfileURL, "/")) {
 		document = streams.NilDocument()
 	}
 
