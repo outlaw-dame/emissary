@@ -35,6 +35,12 @@ func inbox_AcceptFollow(context Context, activity streams.Document) error {
 	// If it doesn't already exist, then this message is invalid.
 	following := model.NewFollowing()
 	if err := followingService.LoadByID(context.session, userID, followingID, &following); err != nil {
+
+		// The user already unfollowed, so there is nothing left to update
+		if derp.IsNotFound(err) {
+			return nil
+		}
+
 		return derp.Wrap(err, location, "Loading `Following` record", userID, followingID)
 	}
 
@@ -54,6 +60,7 @@ func inbox_AcceptFollow(context Context, activity streams.Document) error {
 	following.Label = remoteActor.Name()
 	following.IconURL = first.String(remoteActor.IconOrImage().URL(), following.IconURL)
 	following.Method = model.FollowingMethodActivityPub
+	following.Declined = false
 	following.Secret = ""
 	following.PollDuration = 30
 

@@ -14,6 +14,7 @@ import (
 	"github.com/benpate/hannibal/vocab"
 	"github.com/benpate/turbine/queue"
 
+	"github.com/benpate/rosetta/first"
 	"github.com/benpate/rosetta/mapof"
 	"github.com/benpate/rosetta/schema"
 	"github.com/benpate/rosetta/sliceof"
@@ -618,11 +619,7 @@ func (service *Following) Move(session data.Session, following *model.Following,
 	}
 
 	// Reset this Following record to connect to the new URL
-	following.ProfileURL = targetURL
-	following.Status = model.FollowingStatusNew
-	following.Method = ""
-	following.StatusMessage = ""
-	following.ErrorCount = 0
+	following.Relocate(targetURL)
 
 	// Save the updated Following record
 	if err := service.Save(session, following, "Moving to new URL"); err != nil {
@@ -662,6 +659,7 @@ func (service *Following) SetStatusRejected(session data.Session, following *mod
 
 	following.Status = model.FollowingStatusSuccess
 	following.Method = model.FollowingMethodPoll
+	following.Declined = true
 	following.StatusMessage = "Follow request declined. Only public posts are shown."
 
 	if err := service.collection(session).Save(following, "Follow rejected"); err != nil {
@@ -944,8 +942,15 @@ func (service *Following) AsJSONLD(following *model.Following) mapof.Any {
 		"id":       service.ActivityPubID(following),
 		"type":     vocab.ActivityTypeFollow,
 		"actor":    service.ActivityPubActorID(following),
-		"object":   following.URL,
+		"object":   service.followObject(following),
 	}
+}
+
+// followObject returns the actor URL that our Follow named as its object.  ConnectActivityPub sends
+// the resolved actor ID, so an Undo must name the same one or the remote server cannot match it.
+// A Following that never resolved (no ProfileURL) falls back to the URL the user entered.
+func (service *Following) followObject(following *model.Following) string {
+	return first.String(following.ProfileURL, following.URL)
 }
 
 /******************************************
