@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"math"
 	"net/url"
 	"slices"
 	"strings"
@@ -31,8 +32,12 @@ const (
 	// ConversationGroupPrefix marks a group conversation's ID, which is a digest of its participants' addresses
 	ConversationGroupPrefix = "g_"
 
-	// ConversationScan is the most direct messages read to build a list
-	ConversationScan = 200
+	// ConversationPageSize is how many rows one database read returns while scanning a User's messages
+	ConversationPageSize = 100
+
+	// ConversationMaxPages is the most reads one scan makes, so the cost of a very long inbox is bounded
+	// (ConversationMaxPages * ConversationPageSize rows) while no conversation is cut off at a fixed count
+	ConversationMaxPages = 50
 )
 
 // groupKeyLength is how many hex digits of a group's digest make up its ID
@@ -220,17 +225,9 @@ func isBroadcastAddress(recipient string) bool {
 	return isFollowersAddress(recipient)
 }
 
-// GroupConversations gathers direct messages (newest first) into one conversation per sender, ordered by
-// each conversation's latest message and stopping at limit. A conversation is unread if any of its messages is.
-func GroupConversations(messages []model.Notification, limit int) []ConversationGroup {
-
-	return GroupConversationsBy(messages, limit, func(message model.Notification) string {
-		return message.Actor.ProfileURL
-	})
-}
-
-// GroupConversationsBy is GroupConversations with the conversation chosen by `keyOf`.  A message whose
-// key is empty belongs to none and is skipped.
+// GroupConversationsBy gathers direct messages (newest first) into one conversation per key, which `keyOf`
+// chooses, ordered by each conversation's latest message and stopping at limit.  A conversation is unread if
+// any of its messages is.  A message whose key is empty belongs to none and is skipped.
 func GroupConversationsBy(messages []model.Notification, limit int, keyOf func(model.Notification) string) []ConversationGroup {
 
 	result := []ConversationGroup{}
@@ -318,9 +315,10 @@ func SentTo(sent []SentMessage, recipientURL string) []SentMessage {
 	return result
 }
 
-// QuerySentDirect returns the User's newest messages of the named types (a Note, and a Question for a
-// poll), newest first.  The query is always scoped to the User, so no one else's message is read.
-func (service *Object) QuerySentDirect(session data.Session, userID primitive.ObjectID, types ...string) ([]model.Object, error) {
+// QuerySentDirect returns one page of the User's newest messages of the named types (a Note, and a Question
+// for a poll), newest first.  `criteria` narrows the page, which is how a scan asks for what is older than
+// the page before.  The query is always scoped to the User, so no one else's message is read.
+func (service *Object) QuerySentDirect(session data.Session, userID primitive.ObjectID, types []string, criteria exp.Expression, limit int) ([]model.Object, error) {
 
 	const location = "service.Object.QuerySentDirect"
 
@@ -328,8 +326,8 @@ func (service *Object) QuerySentDirect(session data.Session, userID primitive.Ob
 		return nil, derp.BadRequest(location, "A User is required")
 	}
 
-	criteria := exp.Equal("userId", userID).And(exp.In("value.type", types))
-	objects, err := service.Range(session, criteria, option.SortDesc("createDate"), option.MaxRows(ConversationScan))
+	criteria = exp.Equal("userId", userID).And(exp.In("value.type", types)).And(criteria)
+	objects, err := service.Range(session, criteria, option.SortDesc("createDate"), option.MaxRows(int64(limit)))
 
 	if err != nil {
 		return nil, derp.Wrap(err, location, "Querying sent messages")
@@ -378,4 +376,222 @@ func SentMessagesByConversation(objects []model.Object, selfURL string) []SentMe
 	}
 
 	return result
+}
+
+/******************************************
+ * Scanning a User's messages
+ ******************************************/
+
+// NotificationQuery reads a User's Notifications that match the criteria, newest first.  The User's ID is
+// part of every query, so it can only ever return that User's rows.
+type NotificationQuery func(session data.Session, userID primitive.ObjectID, criteria exp.Expression, options ...option.Option) ([]model.Notification, error)
+
+// SentQuery reads one page of a User's sent messages of the named types, newest first
+type SentQuery func(session data.Session, userID primitive.ObjectID, types []string, criteria exp.Expression, limit int) ([]model.Object, error)
+
+// scanNewestFirst reads rows newest first, one page at a time, and hands each page to `visit` until it
+// answers false, the rows run out, or ConversationMaxPages pages have been read.  Every page is in a total
+// order (newest first, then by ID), which the database cannot promise when many rows share a timestamp, so
+// a row is never skipped or repeated at a page boundary:
+//
+//   - A full page may end in the middle of a run of rows with the same timestamp, so the rows of that last
+//     run are held back and read again at the start of the next page.
+//   - When a whole page shares one timestamp there is nothing to hold back, and the scan moves on to older
+//     rows.  A timestamp shared by more than ConversationPageSize rows loses the ones past the first page.
+func scanNewestFirst[T any](fetch func(cursor exp.Expression, limit int) ([]T, error), dateOf func(T) int64, idOf func(T) primitive.ObjectID, visit func([]T) bool) error {
+
+	cursor := exp.Expression(exp.All())
+
+	for range ConversationMaxPages {
+
+		rows, err := fetch(cursor, ConversationPageSize)
+
+		if err != nil {
+			return err
+		}
+
+		if len(rows) == 0 {
+			return nil
+		}
+
+		full := len(rows) >= ConversationPageSize
+
+		if full {
+
+			last := dateOf(rows[len(rows)-1])
+			held := len(rows)
+
+			for held > 0 && dateOf(rows[held-1]) == last {
+				held--
+			}
+
+			if held > 0 {
+				rows = rows[:held]
+				cursor = exp.LessOrEqual("createDate", last)
+			} else {
+				cursor = exp.LessThan("createDate", last)
+			}
+		}
+
+		slices.SortStableFunc(rows, func(a T, b T) int {
+
+			if byDate := cmp.Compare(dateOf(b), dateOf(a)); byDate != 0 {
+				return byDate
+			}
+
+			return strings.Compare(idOf(b).Hex(), idOf(a).Hex())
+		})
+
+		if !visit(rows) || !full {
+			return nil
+		}
+	}
+
+	return nil
+}
+
+// scanNotifications reads the User's Notifications that match the criteria, newest first, a page at a time
+func scanNotifications(session data.Session, userID primitive.ObjectID, query NotificationQuery, criteria exp.Expression, visit func([]model.Notification) bool) error {
+
+	fetch := func(cursor exp.Expression, limit int) ([]model.Notification, error) {
+		return query(session, userID, criteria.And(cursor), option.MaxRows(int64(limit)))
+	}
+
+	return scanNewestFirst(fetch, func(row model.Notification) int64 { return row.CreateDate }, func(row model.Notification) primitive.ObjectID { return row.NotificationID }, visit)
+}
+
+// scanSent reads the User's sent messages of the named types, newest first, a page at a time
+func scanSent(session data.Session, userID primitive.ObjectID, query SentQuery, types []string, criteria exp.Expression, visit func([]model.Object) bool) error {
+
+	fetch := func(cursor exp.Expression, limit int) ([]model.Object, error) {
+		return query(session, userID, types, criteria.And(cursor), limit)
+	}
+
+	return scanNewestFirst(fetch, func(row model.Object) int64 { return row.CreateDate }, func(row model.Object) primitive.ObjectID { return row.ObjectID }, visit)
+}
+
+// firstMatching collects the first `limit` rows of a newest-first scan that `keep` accepts, and stops reading
+// once it has them
+func firstMatching[T any](scan func(visit func([]T) bool) error, keep func(T) bool, limit int) ([]T, error) {
+
+	result := []T{}
+
+	err := scan(func(page []T) bool {
+
+		for _, row := range page {
+
+			if keep(row) {
+				result = append(result, row)
+
+				if len(result) >= limit {
+					return false
+				}
+			}
+		}
+
+		return true
+	})
+
+	return result, err
+}
+
+// ScanReceived reads the User's direct messages that match the criteria, newest first, and gathers them into
+// at most `limit` conversations by `keyOf`.  It reads as many pages as that takes, so a conversation is not
+// left out because newer messages from other people came first.  A conversation is unread if any of its
+// messages is, so when the scan stopped early the User's unread messages are read separately, which
+// keeps an old unread message from being missed.
+func ScanReceived(session data.Session, userID primitive.ObjectID, query NotificationQuery, criteria exp.Expression, limit int, keyOf func(model.Notification) string) ([]ConversationGroup, error) {
+
+	const location = "service.ScanReceived"
+
+	messages := make([]model.Notification, 0, ConversationPageSize)
+	groups := []ConversationGroup{}
+	stopped := false
+
+	err := scanNotifications(session, userID, query, criteria, func(page []model.Notification) bool {
+		messages = append(messages, page...)
+		groups = GroupConversationsBy(messages, limit, keyOf)
+		stopped = len(groups) >= limit
+		return !stopped
+	})
+
+	if err != nil {
+		return nil, derp.Wrap(err, location, "Reading direct messages")
+	}
+
+	if !stopped {
+		return groups, nil
+	}
+
+	index := make(map[string]int, len(groups))
+
+	for position, group := range groups {
+		index[group.key()] = position
+	}
+
+	unread := criteria.AndEqual("readDate", int64(math.MaxInt64))
+
+	err = scanNotifications(session, userID, query, unread, func(page []model.Notification) bool {
+
+		for _, message := range page {
+			if position, found := index[keyOf(message)]; found {
+				groups[position].Unread = true
+			}
+		}
+
+		return slices.ContainsFunc(groups, func(group ConversationGroup) bool { return !group.Unread })
+	})
+
+	if err != nil {
+		return nil, derp.Wrap(err, location, "Reading unread direct messages")
+	}
+
+	return groups, nil
+}
+
+// ScanSent reads the User's sent direct messages, newest first, as far as it takes to settle `groups` and
+// fill the room left up to `limit` conversations: every group either has a sent message or is newer than
+// all that were read.  `criteria` narrows which of the User's messages are read, and `toMessages` says which
+// of what is read are direct messages, and to whom.
+func ScanSent(session data.Session, userID primitive.ObjectID, query SentQuery, types []string, criteria exp.Expression, groups []ConversationGroup, limit int, toMessages func([]model.Object) []SentMessage) ([]SentMessage, error) {
+
+	const location = "service.ScanSent"
+
+	objects := make([]model.Object, 0, ConversationPageSize)
+	result := []SentMessage{}
+
+	err := scanSent(session, userID, query, types, criteria, func(page []model.Object) bool {
+		objects = append(objects, page...)
+		result = toMessages(objects)
+		return !sentSettled(result, objects[len(objects)-1].CreateDate, groups, limit)
+	})
+
+	if err != nil {
+		return nil, derp.Wrap(err, location, "Reading sent messages")
+	}
+
+	return result, nil
+}
+
+// sentSettled returns TRUE when reading older sent messages, back to the date `frontier`, could not change the
+// list: each group has its newest sent message or has a newer message than anything left unread, and there
+// are enough conversations of sent messages alone to fill the room left in the list
+func sentSettled(sent []SentMessage, frontier int64, groups []ConversationGroup, limit int) bool {
+
+	found := make(map[string]struct{}, len(sent))
+
+	for _, message := range sent {
+		found[message.key()] = struct{}{}
+	}
+
+	for _, group := range groups {
+
+		if _, ok := found[group.key()]; !ok && frontier > group.Latest.CreateDate {
+			return false
+		}
+
+		delete(found, group.key())
+	}
+
+	return len(found) >= limit-len(groups)
 }

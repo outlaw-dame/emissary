@@ -7,6 +7,7 @@ import (
 
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/service"
+	"github.com/EmissarySocial/emissary/tools/cacheheader"
 	"github.com/benpate/data"
 	"github.com/benpate/derp"
 	"github.com/benpate/rosetta/schema"
@@ -242,6 +243,28 @@ func (w Conversations) Thread(threadID string) (service.ConversationView, error)
 
 	if err != nil {
 		return service.ConversationView{}, derp.Wrap(err, "build.Conversations.Thread", "Loading conversation")
+	}
+
+	return result, nil
+}
+
+// ThreadChange tells a thread's live refresh whether anything newer than the page's cursor (the Cursor of the
+// ConversationView it drew) has arrived.  It reads only the newest message of the signed-in User's own thread,
+// answers an empty result for anything that is not theirs, and is never cached.
+func (w Conversations) ThreadChange(threadID string, cursor int64) (service.ConversationChange, error) {
+
+	w._response.Header().Set("Cache-Control", cacheheader.DirectiveNoStore)
+
+	user := w.signedInUser()
+
+	if user == nil {
+		return service.ConversationChange{}, nil
+	}
+
+	result, err := w._factory.Conversation().Changed(w._session, user, threadID, cursor)
+
+	if err != nil {
+		return service.ConversationChange{}, derp.Wrap(err, "build.Conversations.ThreadChange", "Checking conversation")
 	}
 
 	return result, nil

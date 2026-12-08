@@ -9,7 +9,6 @@ import (
 	"github.com/EmissarySocial/emissary/server"
 	"github.com/EmissarySocial/emissary/service"
 	"github.com/benpate/data"
-	"github.com/benpate/data/option"
 	"github.com/benpate/derp"
 	"github.com/benpate/exp"
 	"github.com/benpate/hannibal/streams"
@@ -21,8 +20,7 @@ import (
 )
 
 const (
-	conversationScan    = service.ConversationScan // Most direct messages read to build the list
-	conversationWorkers = 8                        // Conversations built at the same time
+	conversationWorkers = 8 // Conversations built at the same time
 )
 
 // The grouping of direct messages into conversations is shared with the web conversation view
@@ -32,24 +30,31 @@ type (
 	sentMessage       = service.SentMessage
 )
 
+// senderKey groups a received message under the person who sent it, which is how the Mastodon API
+// lists a conversation
+func senderKey(message model.Notification) string {
+	return message.Actor.ProfileURL
+}
+
 var (
 	encodeConversationID = service.EncodeConversationID
 	decodeConversationID = service.DecodeConversationID
-	groupConversations   = service.GroupConversations
 	addSentMessages      = service.AddSentMessages
 	sentTo               = service.SentTo
 )
 
-// sentDirectMessages returns the direct messages a User has sent, newest first, once per recipient.
-func sentDirectMessages(factory *service.Factory, session data.Session, userID primitive.ObjectID) ([]sentMessage, error) {
+// sentDirectMessages returns the direct messages a User has sent, newest first, once per recipient, reading
+// back as far as it takes to settle the conversations in `groups` and fill the list up to `limit`.
+// `criteria` narrows which of the User's messages are read.
+func sentDirectMessages(factory *service.Factory, session data.Session, userID primitive.ObjectID, criteria exp.Expression, groups []conversationGroup, limit int) ([]sentMessage, error) {
 
-	objects, err := factory.Object().QuerySentDirect(session, userID, vocab.ObjectTypeNote)
+	sent, err := service.ScanSent(session, userID, factory.Object().QuerySentDirect, []string{vocab.ObjectTypeNote}, criteria, groups, limit, service.SentMessagesByRecipient)
 
 	if err != nil {
 		return nil, derp.Wrap(err, "handler.mastodon.sentDirectMessages", "Querying sent messages")
 	}
 
-	return service.SentMessagesByRecipient(objects), nil
+	return sent, nil
 }
 
 // directMessageStatus builds a Status from what a direct-message notification saved, for when the
@@ -134,19 +139,16 @@ func GetConversations(serverFactory *server.Factory) func(model.Authorization, t
 
 		defer cancel()
 
-		// Read the User's latest direct messages
+		// Read the User's latest direct messages into one conversation per sender, then add the messages the User sent
+		limit := int(pageLimit(t.Limit))
 		criteria := exp.Equal("type", model.NotificationTypeDirect).AndNotEqual("subtype", model.NotificationSubtypeMLS)
-		messages, err := factory.Notification().QueryByUserID(session, auth.UserID, criteria, option.SortDesc("createDate"), option.MaxRows(conversationScan))
+		groups, err := service.ScanReceived(session, auth.UserID, factory.Notification().QueryByUserID, criteria, limit, senderKey)
 
 		if err != nil {
 			return []object.Conversation{}, toot.PageInfo{}, derp.Wrap(err, location, "Querying direct messages")
 		}
 
-		// Group them into one conversation per sender, then add the messages the User sent
-		limit := int(pageLimit(t.Limit))
-		groups := groupConversations(messages, limit)
-
-		sent, err := sentDirectMessages(factory, session, auth.UserID)
+		sent, err := sentDirectMessages(factory, session, auth.UserID, exp.All(), groups, limit)
 
 		if err != nil {
 			return []object.Conversation{}, toot.PageInfo{}, derp.Wrap(err, location, "Reading sent messages")
@@ -281,19 +283,19 @@ func conversationForActor(factory *service.Factory, session data.Session, auth m
 		AndNotEqual("subtype", model.NotificationSubtypeMLS).
 		AndEqual("actor.profileUrl", actorURL)
 
-	messages, err := factory.Notification().QueryByUserID(session, auth.UserID, criteria, option.SortDesc("createDate"), option.MaxRows(conversationScan))
+	received, err := service.ScanReceived(session, auth.UserID, factory.Notification().QueryByUserID, criteria, 1, senderKey)
 
 	if err != nil {
 		return object.Conversation{}, derp.Wrap(err, location, "Querying direct messages", actorURL)
 	}
 
-	sent, err := sentDirectMessages(factory, session, auth.UserID)
+	sent, err := sentDirectMessages(factory, session, auth.UserID, exp.Equal("permissions", actorURL), received, 1)
 
 	if err != nil {
 		return object.Conversation{}, derp.Wrap(err, location, "Reading sent messages")
 	}
 
-	groups := addSentMessages(groupConversations(messages, 1), sentTo(sent, actorURL), 1)
+	groups := addSentMessages(received, sentTo(sent, actorURL), 1)
 
 	if len(groups) == 0 {
 		return object.Conversation{}, derp.NotFound(location, "No direct messages with this person", actorURL)

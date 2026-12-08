@@ -1,0 +1,483 @@
+package service
+
+import (
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/EmissarySocial/emissary/model"
+	"github.com/benpate/data"
+	"github.com/benpate/data/option"
+	"github.com/benpate/derp"
+	"github.com/benpate/exp"
+	"github.com/benpate/hannibal/streams"
+	"github.com/benpate/hannibal/vocab"
+	"github.com/stretchr/testify/require"
+	"go.mongodb.org/mongo-driver/bson/primitive"
+)
+
+// countingQueries wraps the fixture's database reads, so a test can see what a call asked for and how much
+// it read.  Every User ID a read was scoped to, and every row it returned, are recorded.
+type countingQueries struct {
+	notificationCalls int
+	notificationRows  int
+	sentCalls         int
+	sentRows          int
+	maxLimit          int64
+	userIDs           []primitive.ObjectID
+}
+
+func (counts *countingQueries) watch(fixture *conversationFixture) {
+
+	notifications := fixture.service.queryNotifications
+	sent := fixture.service.querySent
+
+	fixture.service.queryNotifications = func(session data.Session, userID primitive.ObjectID, criteria exp.Expression, options ...option.Option) ([]model.Notification, error) {
+
+		rows, err := notifications(session, userID, criteria, options...)
+		counts.notificationCalls++
+		counts.notificationRows += len(rows)
+		counts.userIDs = append(counts.userIDs, userID)
+
+		for _, item := range options {
+			if limit, ok := item.(option.MaxRowsOption); ok {
+				counts.maxLimit = max(counts.maxLimit, int64(limit))
+			}
+		}
+
+		return rows, err
+	}
+
+	fixture.service.querySent = func(session data.Session, userID primitive.ObjectID, types []string, criteria exp.Expression, limit int) ([]model.Object, error) {
+
+		rows, err := sent(session, userID, types, criteria, limit)
+		counts.sentCalls++
+		counts.sentRows += len(rows)
+		counts.userIDs = append(counts.userIDs, userID)
+		counts.maxLimit = max(counts.maxLimit, int64(limit))
+		return rows, err
+	}
+}
+
+// TestConversation_GroupThreadOlderThanTheOldCap confirms a group thread whose messages are all older than
+// the newest 200 direct messages is still listed, can be read, and is replied to
+func TestConversation_GroupThreadOlderThanTheOldCap(t *testing.T) {
+
+	fixture := newConversationFixture(t)
+
+	group := fixture.receive(t, fixture.alice, testCarol, "Cy", 1, "<p>the group's only message</p>", testBob)
+
+	for index := 0; index < 250; index++ {
+		fixture.receive(t, fixture.alice, testAlice, "Ann", int64(1000+index), fmt.Sprintf("<p>chatter %d</p>", index))
+	}
+
+	threads, err := fixture.service.Threads(fixture.session, fixture.alice, 10)
+	require.NoError(t, err)
+	require.Len(t, threads, 2)
+	require.True(t, threads[1].IsGroup, "the old group is listed after Ann")
+	require.True(t, threads[1].Unread)
+
+	view, err := fixture.service.Thread(fixture.session, fixture.alice, threads[1].ID)
+	require.NoError(t, err)
+	require.False(t, view.IsEmpty())
+	require.Len(t, view.Messages, 1)
+	require.Equal(t, "the group's only message", plainText(string(view.Messages[0].HTML)))
+
+	require.NoError(t, fixture.service.Send(fixture.session, fixture.alice, threads[1].ID, "answering the group", ""))
+
+	sent, err := queryTestSent(fixture.session, fixture.alice.UserID, sentMessageTypes, exp.All(), 10)
+	require.NoError(t, err)
+	require.Len(t, sent, 1)
+	require.ElementsMatch(t, []string{testCarol, testBob}, []string(sent[0].Permissions))
+
+	note := streams.NewDocument(sent[0].Value)
+	require.Contains(t, note.Content(), "answering the group")
+	require.Equal(t, group.ObjectURL, note.InReplyTo().ID(), "the reply answers the group's message")
+}
+
+// TestConversation_ThreadReadsBeyondTheOldCap confirms the newest messages of a busy group are all there, with
+// plenty of other people's messages in between
+func TestConversation_ThreadReadsBeyondTheOldCap(t *testing.T) {
+
+	fixture := newConversationFixture(t)
+
+	for index := 0; index < 130; index++ {
+		fixture.receive(t, fixture.alice, testCarol, "Cy", int64(10+index*3), fmt.Sprintf("<p>group %d</p>", index), testBob)
+		fixture.receive(t, fixture.alice, testAlice, "Ann", int64(11+index*3), "<p>noise</p>")
+		fixture.receive(t, fixture.alice, testAlice, "Ann", int64(12+index*3), "<p>noise</p>")
+	}
+
+	groupID := ConversationIDFromKey(ConversationKey([]string{testCarol, testBob}))
+
+	view, err := fixture.service.Thread(fixture.session, fixture.alice, groupID)
+	require.NoError(t, err)
+	require.Len(t, view.Messages, ConversationMessagesPageSize)
+	require.Equal(t, "<p>group 129</p>", string(view.Messages[len(view.Messages)-1].HTML))
+	require.Equal(t, "<p>group 30</p>", string(view.Messages[0].HTML))
+}
+
+// TestConversation_SentMessagesBeyondTheOldCap confirms the User's own messages in a thread are found even
+// when they sent hundreds of public notes since
+func TestConversation_SentMessagesBeyondTheOldCap(t *testing.T) {
+
+	fixture := newConversationFixture(t)
+
+	fixture.send(t, fixture.alice, 5, "<p>an old direct message</p>", testBob)
+
+	for index := 0; index < 250; index++ {
+		fixture.send(t, fixture.alice, int64(1000+index), "<p>public post</p>", vocab.NamespaceActivityStreamsPublic)
+	}
+
+	threads, err := fixture.service.Threads(fixture.session, fixture.alice, 10)
+	require.NoError(t, err)
+	require.Len(t, threads, 1)
+	require.Equal(t, "an old direct message", threads[0].Snippet)
+
+	view, err := fixture.service.Thread(fixture.session, fixture.alice, EncodeConversationID(testBob))
+	require.NoError(t, err)
+	require.Len(t, view.Messages, 1)
+	require.True(t, view.Messages[0].Mine)
+}
+
+// TestConversation_OldUnreadMessageStillMarksTheThread confirms a thread is unread when only an old message
+// in it is, even though newer read ones fill the first pages
+func TestConversation_OldUnreadMessageStillMarksTheThread(t *testing.T) {
+
+	fixture := newConversationFixture(t)
+
+	fixture.receive(t, fixture.alice, testBob, "Bo", 1, "<p>never opened</p>")
+
+	for index := 0; index < 250; index++ {
+		message := fixture.receive(t, fixture.alice, testBob, "Bo", int64(1000+index), "<p>read</p>")
+		message.MarkRead()
+		require.NoError(t, fixture.session.Collection("Notification").Save(&message, "test"))
+	}
+
+	threads, err := fixture.service.Threads(fixture.session, fixture.alice, 1)
+	require.NoError(t, err)
+	require.Len(t, threads, 1)
+	require.True(t, threads[0].Unread)
+}
+
+// TestConversation_ScansAreScopedToTheUser confirms every read in every path names the signed-in User, and
+// that another User's busy inbox never shows up
+func TestConversation_ScansAreScopedToTheUser(t *testing.T) {
+
+	fixture := newConversationFixture(t)
+	counts := &countingQueries{}
+	counts.watch(fixture)
+
+	for index := 0; index < 150; index++ {
+		fixture.receive(t, fixture.mallory, testBob, "Secret Bo", int64(1000+index), "<p>private</p>", testCarol)
+		fixture.send(t, fixture.mallory, int64(1000+index), "<p>private reply</p>", testBob)
+	}
+
+	fixture.receive(t, fixture.alice, testAlice, "Ann", 10, "<p>for alice</p>")
+	groupID := ConversationIDFromKey(ConversationKey([]string{testBob, testCarol}))
+
+	threads, err := fixture.service.Threads(fixture.session, fixture.alice, 10)
+	require.NoError(t, err)
+	require.Len(t, threads, 1)
+	require.Equal(t, "Ann", threads[0].Title)
+
+	for _, id := range []string{groupID, EncodeConversationID(testBob)} {
+
+		view, err := fixture.service.Thread(fixture.session, fixture.alice, id)
+		require.NoError(t, err)
+		require.True(t, view.IsEmpty(), "Mallory's thread is not Alice's")
+
+		change, err := fixture.service.Changed(fixture.session, fixture.alice, id, 0)
+		require.NoError(t, err)
+		require.Equal(t, ConversationChange{}, change)
+
+		require.Equal(t, http.StatusNotFound, derp.ErrorCode(fixture.service.Send(fixture.session, fixture.alice, id, "hello", "")))
+		require.Equal(t, http.StatusNotFound, derp.ErrorCode(fixture.service.MarkRead(fixture.session, fixture.alice, id)))
+	}
+
+	require.NotEmpty(t, counts.userIDs)
+
+	for _, userID := range counts.userIDs {
+		require.Equal(t, fixture.alice.UserID, userID, "no read is made for anyone but the signed-in User")
+	}
+}
+
+// TestConversation_ActionsReadOnlyWhatTheyNeed confirms Send and the live refresh check stop after the first page
+// of a long thread, where they used to read the whole of it
+func TestConversation_ActionsReadOnlyWhatTheyNeed(t *testing.T) {
+
+	fixture := newConversationFixture(t)
+
+	for index := 0; index < 450; index++ {
+		fixture.receive(t, fixture.alice, testBob, "Bo", int64(1000+index), "<p>hello</p>")
+	}
+
+	counts := &countingQueries{}
+	counts.watch(fixture)
+
+	change, err := fixture.service.Changed(fixture.session, fixture.alice, EncodeConversationID(testBob), 0)
+	require.NoError(t, err)
+	require.Equal(t, 1, counts.notificationCalls)
+	require.LessOrEqual(t, counts.notificationRows, ConversationPageSize)
+	require.True(t, change.Changed)
+	require.Equal(t, int64(1449), change.Cursor)
+
+	*counts = countingQueries{}
+	require.NoError(t, fixture.service.Send(fixture.session, fixture.alice, EncodeConversationID(testBob), "a reply", ""))
+	require.Equal(t, 1, counts.notificationCalls, "the newest page is enough")
+	require.LessOrEqual(t, counts.notificationRows, ConversationPageSize)
+
+	*counts = countingQueries{}
+	require.NoError(t, fixture.service.Edit(fixture.session, fixture.alice, mostRecentSentToken(t, fixture), "edited", ""))
+	require.Zero(t, counts.notificationCalls, "an edit does not read the thread")
+}
+
+// mostRecentSentToken returns the token of Alice's newest sent message
+func mostRecentSentToken(t *testing.T, fixture *conversationFixture) string {
+	sent, err := queryTestSent(fixture.session, fixture.alice.UserID, sentMessageTypes, exp.All(), 1)
+	require.NoError(t, err)
+	require.Len(t, sent, 1)
+	return sent[0].ObjectID.Hex()
+}
+
+// TestConversation_Changed confirms the live refresh check follows the newest message and says nothing about
+// a thread that is not the User's
+func TestConversation_Changed(t *testing.T) {
+
+	fixture := newConversationFixture(t)
+	fixture.receive(t, fixture.alice, testBob, "Bo", 1000, "<p>one</p>")
+	fixture.receive(t, fixture.mallory, testCarol, "Cy", 5000, "<p>mallory's</p>")
+	id := EncodeConversationID(testBob)
+
+	view, err := fixture.service.Thread(fixture.session, fixture.alice, id)
+	require.NoError(t, err)
+	require.Equal(t, int64(1000), view.Cursor)
+
+	change, err := fixture.service.Changed(fixture.session, fixture.alice, id, view.Cursor)
+	require.NoError(t, err)
+	require.Equal(t, ConversationChange{Cursor: 1000, Changed: false}, change)
+
+	fixture.receive(t, fixture.alice, testBob, "Bo", 2000, "<p>two</p>")
+
+	change, err = fixture.service.Changed(fixture.session, fixture.alice, id, view.Cursor)
+	require.NoError(t, err)
+	require.Equal(t, ConversationChange{Cursor: 2000, Changed: true}, change)
+
+	// A reply the User sends moves the cursor too
+	fixture.send(t, fixture.alice, 3000, "<p>mine</p>", testBob)
+	change, err = fixture.service.Changed(fixture.session, fixture.alice, id, 2000)
+	require.NoError(t, err)
+	require.Equal(t, ConversationChange{Cursor: 3000, Changed: true}, change)
+
+	// Mallory's thread, a thread that never existed, and a malformed ID all answer alike
+	for _, other := range []string{EncodeConversationID(testCarol), EncodeConversationID("https://nobody.example/@nobody"), "nonsense"} {
+		change, err = fixture.service.Changed(fixture.session, fixture.alice, other, 0)
+		require.NoError(t, err)
+		require.Equal(t, ConversationChange{}, change, other)
+	}
+
+	change, err = fixture.service.Changed(fixture.session, nil, id, 0)
+	require.NoError(t, err)
+	require.Equal(t, ConversationChange{}, change)
+}
+
+// TestConversation_MarkReadReachesOldUnreadMessages confirms every unread message of the thread is cleared,
+// including ones past the first page, and no one else's
+func TestConversation_MarkReadReachesOldUnreadMessages(t *testing.T) {
+
+	fixture := newConversationFixture(t)
+
+	var mine []model.Notification
+
+	for index := 0; index < 230; index++ {
+		mine = append(mine, fixture.receive(t, fixture.alice, testBob, "Bo", int64(1000+index), "<p>hello</p>"))
+	}
+
+	others := fixture.receive(t, fixture.mallory, testBob, "Bo", 1, "<p>mallory's</p>")
+
+	require.NoError(t, fixture.service.MarkRead(fixture.session, fixture.alice, EncodeConversationID(testBob)))
+
+	for _, message := range mine {
+		loaded := model.NewNotification()
+		require.NoError(t, fixture.session.Collection("Notification").Load(exp.Equal("_id", message.NotificationID), &loaded))
+		require.True(t, loaded.IsRead())
+	}
+
+	loaded := model.NewNotification()
+	require.NoError(t, fixture.session.Collection("Notification").Load(exp.Equal("_id", others.NotificationID), &loaded))
+	require.False(t, loaded.IsRead())
+}
+
+// TestScanNewestFirst_TiesAcrossPages confirms rows that share a timestamp come out in one stable order, none
+// repeated and none skipped, however the page boundaries fall
+func TestScanNewestFirst_TiesAcrossPages(t *testing.T) {
+
+	// 37 timestamps shared by 7 rows each, so a page of 100 always ends in the middle of a run
+	rows := []model.Notification{}
+
+	for stamp := 0; stamp < 37; stamp++ {
+		for copyNumber := 0; copyNumber < 7; copyNumber++ {
+			row := model.NewNotification()
+			row.CreateDate = int64(1000 + stamp)
+			rows = append(rows, row)
+		}
+	}
+
+	expected := slices.Clone(rows)
+	slices.SortFunc(expected, func(a model.Notification, b model.Notification) int {
+		if a.CreateDate != b.CreateDate {
+			return int(b.CreateDate - a.CreateDate)
+		}
+		return strings.Compare(b.NotificationID.Hex(), a.NotificationID.Hex())
+	})
+
+	// The database gives a run of equal timestamps in whatever order it likes, which is made up here
+	shuffled := slices.Clone(rows)
+	slices.Reverse(shuffled)
+
+	query := pagedFake(shuffled, nil)
+	result := []model.Notification{}
+
+	err := scanNotifications(nil, primitive.NewObjectID(), query, exp.All(), func(page []model.Notification) bool {
+		result = append(result, page...)
+		return true
+	})
+
+	require.NoError(t, err)
+	require.Len(t, result, len(expected))
+
+	for index := range expected {
+		require.Equal(t, expected[index].NotificationID, result[index].NotificationID, "row %d", index)
+	}
+}
+
+// TestScanNewestFirst_Bounds confirms no read asks for more than a page, and a scan of an endless inbox
+// stops after the most pages allowed
+func TestScanNewestFirst_Bounds(t *testing.T) {
+
+	calls := 0
+	limits := []int64{}
+	date := int64(1 << 40)
+
+	endless := func(_ data.Session, _ primitive.ObjectID, _ exp.Expression, options ...option.Option) ([]model.Notification, error) {
+
+		calls++
+
+		for _, item := range options {
+			if limit, ok := item.(option.MaxRowsOption); ok {
+				limits = append(limits, int64(limit))
+			}
+		}
+
+		page := make([]model.Notification, ConversationPageSize)
+
+		for index := range page {
+			page[index] = model.NewNotification()
+			date--
+			page[index].CreateDate = date
+		}
+
+		return page, nil
+	}
+
+	seen := 0
+
+	err := scanNotifications(nil, primitive.NewObjectID(), endless, exp.All(), func(page []model.Notification) bool {
+		seen += len(page)
+		return true
+	})
+
+	require.NoError(t, err)
+	require.Equal(t, ConversationMaxPages, calls)
+	require.Equal(t, ConversationMaxPages*(ConversationPageSize-1), seen, "each full page holds back its last row, which the next page starts with")
+
+	for _, limit := range limits {
+		require.Equal(t, int64(ConversationPageSize), limit)
+	}
+
+	// A visitor that has what it wants ends the scan at once
+	calls = 0
+	err = scanNotifications(nil, primitive.NewObjectID(), endless, exp.All(), func([]model.Notification) bool { return false })
+	require.NoError(t, err)
+	require.Equal(t, 1, calls)
+}
+
+// TestScanNewestFirst_ReportsErrors confirms a failed read ends the scan with the error
+func TestScanNewestFirst_ReportsErrors(t *testing.T) {
+
+	failing := func(data.Session, primitive.ObjectID, exp.Expression, ...option.Option) ([]model.Notification, error) {
+		return nil, derp.Internal("test", "the database is down")
+	}
+
+	err := scanNotifications(nil, primitive.NewObjectID(), failing, exp.All(), func([]model.Notification) bool { return true })
+	require.Error(t, err)
+
+	_, err = ScanReceived(nil, primitive.NewObjectID(), failing, exp.All(), 5, ReceivedConversationKey)
+	require.Error(t, err)
+}
+
+// pagedFake stands in for a database holding `rows` that reads them in the order given: it applies the
+// createDate cursor the scan built and the page limit, and nothing else
+func pagedFake(rows []model.Notification, userIDs *[]primitive.ObjectID) NotificationQuery {
+
+	return func(_ data.Session, userID primitive.ObjectID, criteria exp.Expression, options ...option.Option) ([]model.Notification, error) {
+
+		if userIDs != nil {
+			*userIDs = append(*userIDs, userID)
+		}
+
+		matched := []model.Notification{}
+
+		for _, row := range rows {
+			if criteria.Match(notificationMatcher(row)) {
+				matched = append(matched, row)
+			}
+		}
+
+		// The database sorts by createDate only, newest first; equal ones stay as they are
+		slices.SortStableFunc(matched, func(a model.Notification, b model.Notification) int {
+			return int(b.CreateDate - a.CreateDate)
+		})
+
+		for _, item := range options {
+			if limit, ok := item.(option.MaxRowsOption); ok {
+				matched = matched[:min(len(matched), int(limit))]
+			}
+		}
+
+		return matched, nil
+	}
+}
+
+// TestScanReceived_StopsOnceFull confirms the scan reads no more pages than the list needs
+func TestScanReceived_StopsOnceFull(t *testing.T) {
+
+	rows := []model.Notification{}
+
+	for index := 0; index < 1000; index++ {
+		row := model.NewNotification()
+		row.Type = model.NotificationTypeDirect
+		row.CreateDate = int64(10000 - index)
+		row.Actor = model.PersonLink{ProfileURL: fmt.Sprintf("https://r.example/@p%d", index%4)}
+		row.ReadDate = 0
+		rows = append(rows, row)
+	}
+
+	reads := 0
+	query := pagedFake(rows, nil)
+
+	counting := func(session data.Session, userID primitive.ObjectID, criteria exp.Expression, options ...option.Option) ([]model.Notification, error) {
+		reads++
+		return query(session, userID, criteria, options...)
+	}
+
+	groups, err := ScanReceived(nil, primitive.NewObjectID(), counting, exp.All(), 3, func(message model.Notification) string { return message.Actor.ProfileURL })
+	require.NoError(t, err)
+	require.Len(t, groups, 3)
+	require.Equal(t, 2, reads, "one page holds all three people, and one read looks for older unread messages")
+
+	for _, group := range groups {
+		require.False(t, group.Unread)
+	}
+}

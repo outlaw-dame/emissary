@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/EmissarySocial/emissary/model"
+	"github.com/EmissarySocial/emissary/service"
 	"github.com/benpate/hannibal/vocab"
 	"github.com/benpate/rosetta/mapof"
 	"github.com/benpate/toot/object"
@@ -37,7 +38,7 @@ func TestGroupConversations_OneConversationPerSender(t *testing.T) {
 		message("https://a.example.com/@amy", "amy-1", 100, true),
 	}
 
-	groups := groupConversations(messages, 20)
+	groups := service.GroupConversationsBy(messages, 20, senderKey)
 
 	require.Len(t, groups, 2)
 	require.Equal(t, "https://a.example.com/@amy", groups[0].ActorURL)
@@ -57,17 +58,17 @@ func TestGroupConversations_UnreadAndLimits(t *testing.T) {
 		message("", "nobody", 40, true),
 	}
 
-	groups := groupConversations(messages, 20)
+	groups := service.GroupConversationsBy(messages, 20, senderKey)
 
 	require.Len(t, groups, 3, "a sender with no address cannot be shown")
 	require.True(t, groups[0].Unread, "an older unread message makes the whole conversation unread")
 	require.False(t, groups[1].Unread)
 
-	limited := groupConversations(messages, 2)
+	limited := service.GroupConversationsBy(messages, 2, senderKey)
 
 	require.Len(t, limited, 2)
 	require.True(t, limited[0].Unread, "messages beyond the limit from a conversation already shown still count")
-	require.Empty(t, groupConversations(nil, 20))
+	require.Empty(t, service.GroupConversationsBy(nil, 20, senderKey))
 }
 
 // TestConversationID_RoundTrips confirms an ID returns the profile address it was made from, and rejects anything else.
@@ -111,10 +112,10 @@ func sent(recipientURL string, text string, created int64) sentMessage {
 // message stands for the conversation, and an older one does not
 func TestAddSentMessages_NewerSentMessageLeads(t *testing.T) {
 
-	groups := groupConversations([]model.Notification{
+	groups := service.GroupConversationsBy([]model.Notification{
 		message("https://a.example.com/@amy", "amy-2", 200, true),
 		message("https://b.example.com/@bo", "bo-1", 100, true),
-	}, 20)
+	}, 20, senderKey)
 
 	groups = addSentMessages(groups, []sentMessage{
 		sent("https://b.example.com/@bo", "to-bo-3", 300),

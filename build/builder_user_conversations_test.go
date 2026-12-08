@@ -75,6 +75,32 @@ func TestConversations_ThreadsOnlyForTheirOwner(t *testing.T) {
 	}
 }
 
+// TestConversations_ThreadChangeOnlyForTheirOwner confirms the live refresh check never reaches the service for
+// a visitor or another User, and that its answer is never cached
+func TestConversations_ThreadChangeOnlyForTheirOwner(t *testing.T) {
+
+	owner := newTestOwner()
+
+	for name, viewer := range map[string]primitive.ObjectID{
+		"a visitor":         primitive.NilObjectID,
+		"another signed-in": primitive.NewObjectID(),
+	} {
+		factory := &conversationsFactory{}
+		builder := newTestConversations(factory, owner, viewer, httptest.NewRequest(http.MethodGet, "/@me/conversations", nil))
+
+		change, err := builder.ThreadChange("c_aHR0cHM6Ly9iLmV4YW1wbGUvQGJvYg", 5)
+		require.NoError(t, err, name)
+		require.Equal(t, service.ConversationChange{}, change, name)
+		require.Zero(t, factory.reached, name+": the service is never asked")
+		require.Equal(t, "no-store", builder._response.Header().Get("Cache-Control"), name)
+	}
+
+	factory := &conversationsFactory{}
+	builder := newTestConversations(factory, owner, owner.UserID, httptest.NewRequest(http.MethodGet, "/@me/conversations", nil))
+	require.Panics(t, func() { _, _ = builder.ThreadChange("c_aHR0cHM6Ly9iLmV4YW1wbGUvQGJvYg", 5) })
+	require.Equal(t, 1, factory.reached)
+}
+
 // TestConversations_ThreadsReachTheServiceForTheOwner confirms the owner's own request is the one that goes
 // on to the service, which scopes by the signed-in User's ID
 func TestConversations_ThreadsReachTheServiceForTheOwner(t *testing.T) {

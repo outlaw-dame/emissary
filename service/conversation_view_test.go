@@ -64,9 +64,7 @@ func newConversationFixture(t *testing.T) *conversationFixture {
 		loadObject: func(session data.Session, userID primitive.ObjectID, objectID primitive.ObjectID, result *model.Object) error {
 			return loadTestObject(session, userID, objectID, result)
 		},
-		querySent: func(session data.Session, userID primitive.ObjectID, types ...string) ([]model.Object, error) {
-			return queryTestSent(session, userID, types...)
-		},
+		querySent: queryTestSent,
 		loadRemote: func(_ primitive.ObjectID, address string, _ bool) (streams.Document, error) {
 			if document, ok := fixture.remote[address]; ok {
 				return document, nil
@@ -523,7 +521,7 @@ func TestConversation_Send(t *testing.T) {
 
 	require.NoError(t, fixture.service.Send(fixture.session, fixture.alice, groupID, "see you *there* @mallory", ""))
 
-	sent, err := queryTestSent(fixture.session, fixture.alice.UserID, vocab.ObjectTypeNote)
+	sent, err := queryTestSent(fixture.session, fixture.alice.UserID, []string{vocab.ObjectTypeNote}, exp.All(), 100)
 	require.NoError(t, err)
 	require.Len(t, sent, 1)
 
@@ -789,6 +787,10 @@ func notificationMatcher(notification model.Notification) exp.MatcherFunc {
 			field = notification.Actor.ProfileURL
 		case "objectUrl":
 			field = notification.ObjectURL
+		case "createDate":
+			field = notification.CreateDate
+		case "readDate":
+			field = notification.ReadDate
 		default:
 			panic("the test matcher does not know the field " + predicate.Field)
 		}
@@ -801,7 +803,7 @@ func notificationMatcher(notification model.Notification) exp.MatcherFunc {
 // queryTestSent stands in for Object.QuerySentDirect, whose nested "value.type" criteria the in-memory
 // database cannot match.  It reads the User's own Objects through an iterator, newest first, and keeps the
 // types asked for.
-func queryTestSent(session data.Session, userID primitive.ObjectID, types ...string) ([]model.Object, error) {
+func queryTestSent(session data.Session, userID primitive.ObjectID, types []string, criteria exp.Expression, limit int) ([]model.Object, error) {
 
 	result := make([]model.Object, 0)
 	iterator, err := session.Collection("Object").Iterator(exp.Equal("userId", userID))
@@ -822,7 +824,7 @@ func queryTestSent(session data.Session, userID primitive.ObjectID, types ...str
 			break
 		}
 
-		if slices.Contains(types, object.Value.GetString(vocab.PropertyType)) {
+		if slices.Contains(types, object.Value.GetString(vocab.PropertyType)) && criteria.Match(objectMatcher(object)) {
 			result = append(result, object)
 		}
 	}
@@ -831,14 +833,34 @@ func queryTestSent(session data.Session, userID primitive.ObjectID, types ...str
 		return int(b.CreateDate - a.CreateDate)
 	})
 
-	return result, nil
+	return result[:min(len(result), limit)], nil
+}
+
+// objectMatcher matches the fields of an Object that the sent-message queries name
+func objectMatcher(object model.Object) exp.MatcherFunc {
+
+	return func(predicate exp.Predicate) bool {
+
+		switch predicate.Field {
+
+		case "createDate":
+			result, _ := compare.WithOperator(object.CreateDate, predicate.Operator, predicate.Value)
+			return result
+
+		case "permissions":
+			// An array field is equal to a value that is one of its entries, as in the database
+			return slices.Contains(object.Permissions, fmt.Sprint(predicate.Value))
+		}
+
+		panic("the test matcher does not know the field " + predicate.Field)
+	}
 }
 
 // loadTestObject stands in for Object.LoadByID, which the in-memory database cannot run (its soft-delete
 // criteria name a field it cannot match).  It finds the Object by its ID and its owner, as the real one does.
 func loadTestObject(session data.Session, userID primitive.ObjectID, objectID primitive.ObjectID, result *model.Object) error {
 
-	objects, err := queryTestSent(session, userID, vocab.ObjectTypeNote, vocab.ActivityTypeQuestion)
+	objects, err := queryTestSent(session, userID, sentMessageTypes, exp.All(), 1<<20)
 
 	if err != nil {
 		return err

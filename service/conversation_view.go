@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html"
 	"html/template"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -40,8 +41,8 @@ type Conversation struct {
 
 	// What the service needs from the database, the network and ballots, as functions so a test can stand in for them
 	loadObject         func(session data.Session, userID primitive.ObjectID, objectID primitive.ObjectID, result *model.Object) error
-	querySent          func(session data.Session, userID primitive.ObjectID, types ...string) ([]model.Object, error)
-	queryNotifications func(session data.Session, userID primitive.ObjectID, criteria exp.Expression, options ...option.Option) ([]model.Notification, error)
+	querySent          SentQuery
+	queryNotifications NotificationQuery
 	loadRemote         func(userID primitive.ObjectID, url string, fresh bool) (streams.Document, error)
 	ownVotes           func(session data.Session, userID primitive.ObjectID, pollIDs []string) map[string]model.PollVote
 	castVote           func(session data.Session, user *model.User, question streams.Document, choices []int) error
@@ -53,6 +54,9 @@ const (
 
 	// ConversationMessagesPageSize is the most messages Thread returns: the newest ones
 	ConversationMessagesPageSize = 100
+
+	// conversationUnreadScan is the most unread messages MarkRead clears in one request
+	conversationUnreadScan = ConversationMaxPages * ConversationPageSize
 
 	// conversationWorkers is how many remote messages are fetched at the same time
 	conversationWorkers = 8
@@ -166,6 +170,13 @@ func (message ConversationMessage) IsEdited() bool {
 type ConversationView struct {
 	ConversationThread
 	Messages []ConversationMessage
+	Cursor   int64 // When the newest message was saved, in milliseconds, for Changed to compare against
+}
+
+// ConversationChange answers a live refresh: whether a thread has a newer message than the page drew
+type ConversationChange struct {
+	Cursor  int64 // When the thread's newest message was saved, in milliseconds.  Zero when there is none.
+	Changed bool  // TRUE when that is not the cursor the page was drawn with
 }
 
 // IsEmpty returns TRUE when there is no such thread.  A thread that belongs to someone else, one whose
@@ -189,20 +200,23 @@ func (service *Conversation) Threads(session data.Session, user *model.User, lim
 
 	limit = max(1, min(limit, ConversationThreadsPageSize))
 
-	received, err := service.queryNotifications(session, user.UserID, directMessageCriteria(), option.MaxRows(ConversationScan))
+	groups, err := ScanReceived(session, user.UserID, service.queryNotifications, directMessageCriteria(), limit, ReceivedConversationKey)
 
 	if err != nil {
 		return nil, derp.Wrap(err, location, "Querying direct messages")
 	}
 
-	objects, err := service.querySent(session, user.UserID, vocab.ObjectTypeNote, vocab.ActivityTypeQuestion)
+	selfURL := user.ActivityPubURL()
+
+	sent, err := ScanSent(session, user.UserID, service.querySent, sentMessageTypes, exp.All(), groups, limit, func(objects []model.Object) []SentMessage {
+		return SentMessagesByConversation(objects, selfURL)
+	})
 
 	if err != nil {
 		return nil, derp.Wrap(err, location, "Querying sent messages")
 	}
 
-	groups := GroupConversationsBy(received, limit, ReceivedConversationKey)
-	groups = AddSentMessages(groups, SentMessagesByConversation(objects, user.ActivityPubURL()), limit)
+	groups = AddSentMessages(groups, sent, limit)
 
 	result := make([]ConversationThread, 0, len(groups))
 
@@ -212,6 +226,9 @@ func (service *Conversation) Threads(session data.Session, user *model.User, lim
 
 	return result, nil
 }
+
+// sentMessageTypes are the kinds of object a direct message is: a Note, and a Question for a poll
+var sentMessageTypes = []string{vocab.ObjectTypeNote, vocab.ActivityTypeQuestion}
 
 // directMessageCriteria matches the direct messages whose text can be shown.  Encrypted ones cannot.
 func directMessageCriteria() exp.Expression {
@@ -373,10 +390,24 @@ type member struct {
 	object       *model.Object
 }
 
-// loadSource reads the User's own messages that belong to one conversation.  It is the only place a
-// thread is loaded, and every query in it names the User.  A thread ID that is not well formed, or that
-// matches none of the User's messages, is not found.
-func (service *Conversation) loadSource(session data.Session, user *model.User, threadID string) (threadSource, error) {
+// threadCriteria narrows the User's direct messages to the ones that can belong to a conversation.  A
+// one-person thread only has that person's messages; a group's senders can be anyone in it, so a group is
+// told apart by its key afterwards.
+func threadCriteria(key string) exp.Expression {
+
+	criteria := directMessageCriteria()
+
+	if !strings.HasPrefix(key, ConversationGroupPrefix) {
+		criteria = criteria.AndEqual("actor.profileUrl", key)
+	}
+
+	return criteria
+}
+
+// loadSource reads the newest `limit` messages of the User's own that belong to one conversation, reading
+// only as far back as that takes.  It is the only place a thread is loaded, and every query in it names the
+// User.  A thread ID that is not well formed, or that matches none of the User's messages, is not found.
+func (service *Conversation) loadSource(session data.Session, user *model.User, threadID string, limit int) (threadSource, error) {
 
 	const location = "service.Conversation.loadSource"
 
@@ -386,44 +417,44 @@ func (service *Conversation) loadSource(session data.Session, user *model.User, 
 		return threadSource{}, derp.NotFound(location, "Conversation not found")
 	}
 
-	criteria := directMessageCriteria()
+	selfURL := user.ActivityPubURL()
 
-	// A one-person thread only has that person's messages; a group's senders can be anyone in it
-	if !strings.HasPrefix(key, ConversationGroupPrefix) {
-		criteria = criteria.AndEqual("actor.profileUrl", key)
-	}
-
-	notifications, err := service.queryNotifications(session, user.UserID, criteria, option.MaxRows(ConversationScan))
+	received, err := firstMatching(
+		func(visit func([]model.Notification) bool) error {
+			return scanNotifications(session, user.UserID, service.queryNotifications, threadCriteria(key), visit)
+		},
+		func(notification model.Notification) bool { return ReceivedConversationKey(notification) == key },
+		limit,
+	)
 
 	if err != nil {
 		return threadSource{}, derp.Wrap(err, location, "Querying direct messages")
 	}
 
-	objects, err := service.querySent(session, user.UserID, vocab.ObjectTypeNote, vocab.ActivityTypeQuestion)
+	// A message sent to one person is addressed to them, which narrows the read.  A group is told apart by its key.
+	sentCriteria := exp.Expression(exp.All())
+
+	if !strings.HasPrefix(key, ConversationGroupPrefix) {
+		sentCriteria = exp.Equal("permissions", key)
+	}
+
+	sent, err := firstMatching(
+		func(visit func([]model.Object) bool) error {
+			return scanSent(session, user.UserID, service.querySent, sentMessageTypes, sentCriteria, visit)
+		},
+		func(object model.Object) bool { return SentConversationKey(object.Permissions, selfURL) == key },
+		limit,
+	)
 
 	if err != nil {
 		return threadSource{}, derp.Wrap(err, location, "Querying sent messages")
 	}
 
-	result := threadSource{key: key}
-
-	for _, notification := range notifications {
-		if ReceivedConversationKey(notification) == key {
-			result.received = append(result.received, notification)
-		}
-	}
-
-	for _, object := range objects {
-		if SentConversationKey(object.Permissions, user.ActivityPubURL()) == key {
-			result.sent = append(result.sent, object)
-		}
-	}
-
-	if len(result.received) == 0 && len(result.sent) == 0 {
+	if len(received) == 0 && len(sent) == 0 {
 		return threadSource{}, derp.NotFound(location, "Conversation not found")
 	}
 
-	return result, nil
+	return threadSource{key: key, received: received, sent: sent}, nil
 }
 
 // members merges a thread's received and sent messages, newest first
@@ -452,7 +483,7 @@ func (service *Conversation) Thread(session data.Session, user *model.User, thre
 
 	const location = "service.Conversation.Thread"
 
-	source, err := service.loadSource(session, user, threadID)
+	source, err := service.loadSource(session, user, threadID, ConversationMessagesPageSize)
 
 	if derp.IsNotFound(err) {
 		return ConversationView{}, nil
@@ -518,7 +549,28 @@ func (service *Conversation) Thread(session data.Session, user *model.User, thre
 		row.Snippet = plainText(string(messages[length-1].HTML))
 	}
 
-	return ConversationView{ConversationThread: row, Messages: messages}, nil
+	return ConversationView{ConversationThread: row, Messages: messages, Cursor: entries[0].date}, nil
+}
+
+// Changed reports whether a thread has a newer message than the one the page was drawn with, which it tells
+// by the page's cursor.  It reads only the thread's newest message of the User's own, so it is cheap enough
+// to ask often, and it says nothing about a thread that is not the User's: that answers as an empty one does.
+func (service *Conversation) Changed(session data.Session, user *model.User, threadID string, cursor int64) (ConversationChange, error) {
+
+	const location = "service.Conversation.Changed"
+
+	source, err := service.loadSource(session, user, threadID, 1)
+
+	if derp.IsNotFound(err) {
+		return ConversationChange{}, nil
+	}
+
+	if err != nil {
+		return ConversationChange{}, derp.Wrap(err, location, "Loading conversation")
+	}
+
+	latest := source.members()[0].date
+	return ConversationChange{Cursor: latest, Changed: latest != cursor}, nil
 }
 
 // lookupActor reads who an address is from the cache, which is enough to show a name and an avatar.  A
@@ -813,7 +865,8 @@ func (service *Conversation) Send(session data.Session, user *model.User, thread
 		return err
 	}
 
-	source, err := service.loadSource(session, user, threadID)
+	// Only the newest message is needed: the reply answers it, and the recipients come from it
+	source, err := service.loadSource(session, user, threadID, 1)
 
 	if err != nil {
 		return derp.Wrap(err, location, "Loading conversation", derp.WithNotFound())
@@ -964,21 +1017,36 @@ func (service *Conversation) MarkRead(session data.Session, user *model.User, th
 
 	const location = "service.Conversation.MarkRead"
 
-	source, err := service.loadSource(session, user, threadID)
+	// Finding one message proves the thread is the User's, before anything is changed
+	source, err := service.loadSource(session, user, threadID, 1)
 
 	if err != nil {
 		return derp.Wrap(err, location, "Loading conversation", derp.WithNotFound())
 	}
 
-	for index := range source.received {
+	unread := threadCriteria(source.key).AndEqual("readDate", int64(math.MaxInt64))
 
-		if source.received[index].IsRead() {
+	messages, err := firstMatching(
+		func(visit func([]model.Notification) bool) error {
+			return scanNotifications(session, user.UserID, service.queryNotifications, unread, visit)
+		},
+		func(notification model.Notification) bool { return ReceivedConversationKey(notification) == source.key },
+		conversationUnreadScan,
+	)
+
+	if err != nil {
+		return derp.Wrap(err, location, "Finding unread messages")
+	}
+
+	for index := range messages {
+
+		if messages[index].IsRead() {
 			continue
 		}
 
-		source.received[index].MarkRead()
+		messages[index].MarkRead()
 
-		if err := service.notificationService.Save(session, &source.received[index], "Read in the web conversation view"); err != nil {
+		if err := service.notificationService.Save(session, &messages[index], "Read in the web conversation view"); err != nil {
 			return derp.Wrap(err, location, "Marking message read")
 		}
 	}
