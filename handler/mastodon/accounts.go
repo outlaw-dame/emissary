@@ -929,10 +929,7 @@ func PostAccount_Follow(serverFactory *server.Factory) func(model.Authorization,
 
 		defer cancel()
 
-		// Create a new "Following" record
 		followingService := factory.Following()
-		following := model.NewFollowing()
-		following.UserID = auth.UserID
 
 		followingURL, err := resolveAccountURL(factory, session, t.ID)
 
@@ -940,21 +937,38 @@ func PostAccount_Follow(serverFactory *server.Factory) func(model.Authorization,
 			return object.Relationship{}, derp.Wrap(err, location, "Resolving account", t.ID)
 		}
 
-		following.URL = followingURL
+		// RULE: following is idempotent.  An existing Following (pending or accepted) is left as it is,
+		// so tapping Follow twice cannot restart an accepted follow.  Only a declined one is sent again.
+		following := model.NewFollowing()
+		err = followingService.LoadByURL(session, auth.UserID, followingURL, &following)
 
-		// Save the record and begin following the remote user.
-		if err := followingService.Save(session, &following, "Created via Mastodon API"); err != nil {
-			return object.Relationship{}, derp.Wrap(err, location, "Saving following")
+		switch {
+
+		case err == nil:
+			if err := followingService.Refollow(session, &following); err != nil {
+				return object.Relationship{}, derp.Wrap(err, location, "Re-following account", t.ID)
+			}
+
+		case derp.IsNotFound(err):
+
+			// Create a new "Following" record, always owned by the caller
+			following = model.NewFollowing()
+			following.UserID = auth.UserID
+			following.URL = followingURL
+
+			// Save the record and begin following the remote user.
+			if err := followingService.Save(session, &following, "Created via Mastodon API"); err != nil {
+				return object.Relationship{}, derp.Wrap(err, location, "Saving following")
+			}
+
+		default:
+			return object.Relationship{}, derp.Wrap(err, location, "Loading following", t.ID)
 		}
 
-		// Return the "Following" record as a Toot. Relationship.ID must match
-		// whatever Account.ID the caller already knows this account by -- echo
-		// back t.ID verbatim rather than following.Toot()'s own ID (the target's
-		// raw ProfileURL), so it stays consistent whether the caller used a local
-		// short ID or an actor URL.
-		result := following.Toot()
-		result.ID = t.ID
-		return result, nil
+		// Relationship.ID must match whatever Account.ID the caller already knows this account
+		// by, so buildRelationship echoes t.ID verbatim, whether the caller used a local short
+		// ID or an actor URL.
+		return buildRelationship(factory, session, auth, t.ID), nil
 	}
 }
 
@@ -991,24 +1005,29 @@ func PostAccount_Unfollow(serverFactory *server.Factory) func(model.Authorizatio
 			return object.Relationship{}, derp.Wrap(err, location, "Resolving account", t.ID)
 		}
 
-		if err := followingService.LoadByURL(session, auth.UserID, followingURL, &following); err != nil {
+		err = followingService.LoadByURL(session, auth.UserID, followingURL, &following)
+
+		// RULE: unfollowing is idempotent, as in Mastodon.  No record means there is nothing to undo.
+		// A pending request is deleted too, and Delete queues the Undo that cancels it remotely.
+		switch {
+
+		case err == nil:
+			if err := followingService.Delete(session, &following, "Deleted by Mastodon API"); err != nil {
+				return object.Relationship{}, derp.Wrap(err, location, "Deleting following")
+			}
+
+		case !derp.IsNotFound(err):
 			return object.Relationship{}, derp.Wrap(err, location, "Loading following")
 		}
 
-		// Delete the "Following" record
-		if err := followingService.Delete(session, &following, "Deleted by Mastodon API"); err != nil {
-			return object.Relationship{}, derp.Wrap(err, location, "Deleting following")
-		}
-
 		// See the comment in PostAccount_Follow -- Relationship.ID echoes t.ID.
-		result := following.Toot()
-		result.ID = t.ID
-		return result, nil
+		return buildRelationship(factory, session, auth, t.ID), nil
 	}
 }
 
-// buildRelationship describes the caller's relationship to one account: who follows whom, and
-// any block, mute, or private note. The Relationship ID is always the ID the client used (id),
+// buildRelationship describes the caller's relationship to one account: who follows whom (a
+// follow the remote actor has not accepted yet reads as requested, not following), and any
+// block, mute, or private note.  The follow, unfollow, and relationships endpoints all use it. The Relationship ID is always the ID the client used (id),
 // never the resolved actor URL -- the client matches responses to accounts on screen by it.
 func buildRelationship(factory *service.Factory, session data.Session, auth model.Authorization, id string) object.Relationship {
 
@@ -1027,11 +1046,11 @@ func buildRelationship(factory *service.Factory, session data.Session, auth mode
 	following := model.NewFollowing()
 
 	if err := factory.Following().LoadByURL(session, auth.UserID, accountURL, &following); err == nil {
-		relationship.Following = true
-		relationship.Note = following.Notes
-
-		// RULE: Emissary always imports boosts from a followed account; there's no setting to hide them
-		relationship.ShowingReblogs = true
+		state := following.Toot()
+		relationship.Following = state.Following
+		relationship.Requested = state.Requested
+		relationship.Note = state.Note
+		relationship.ShowingReblogs = state.ShowingReblogs
 	}
 
 	// "followed_by": an active Follower record on the caller's own account for that actor.
@@ -1332,7 +1351,9 @@ func PostAccount_Note(serverFactory *server.Factory) func(model.Authorization, t
 // The client calls this for every account it shows -- profile screens, follow
 // buttons -- and expects a JSON array, so a derp.NotImplemented here breaks those
 // screens. Emissary answers "following" from a Following record and
-// "blocking"/"muting" from an ACTOR Rule; every other flag is reported false.
+// "requested" from a Following still awaiting the remote Accept, "followed_by" from a Follower,
+// and "blocking"/"muting" from an ACTOR Rule. "requested_by" is not reported, because the toot
+// Relationship struct has no field for it yet; every other flag is false.
 func GetAccount_Relationships(serverFactory *server.Factory) func(model.Authorization, txn.GetAccount_Relationships) ([]object.Relationship, error) {
 
 	const location = "handler.mastodon_GetAccount_Relationships"
