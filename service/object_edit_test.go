@@ -203,6 +203,37 @@ func TestObject_EditAddressed_RefusesPublic(t *testing.T) {
 	require.Empty(t, calls, "nothing is written for a public object")
 }
 
+// TestObject_EditAddressed_RefusesFollowers confirms a stored message that was tampered to name a
+// followers collection is never edited or sent, in either of its address lists
+func TestObject_EditAddressed_RefusesFollowers(t *testing.T) {
+
+	for _, property := range []string{"to", "cc"} {
+		t.Run(property, func(t *testing.T) {
+
+			objectService, _ := newTestObjectServices()
+			session, err := mockdb.New().Session(context.Background())
+			require.NoError(t, err)
+
+			calls := make([]editCall, 0)
+			objectService.editValue = fakeEditValue(&calls, true)
+
+			message := model.NewObject()
+			message.UserID = primitive.NewObjectID()
+			message.Value = mapof.Any{
+				"type":    "Note",
+				"to":      []any{"https://remote.example/@bob"},
+				property:  []any{"https://example.com/@me/pub/followers"},
+				"content": "<p>old</p>",
+			}
+
+			_, err = objectService.EditAddressed(session, &message, NewDirectNoteEdit("<p>edited</p>", "", time.Now()))
+			require.Error(t, err)
+			require.Equal(t, http.StatusBadRequest, derp.ErrorCode(err))
+			require.Empty(t, calls, "nothing is written")
+		})
+	}
+}
+
 // TestObject_LoadOwnedByURL_OnlyTheAuthor confirms a message is never reached through someone
 // else's account, or through another server's address
 func TestObject_LoadOwnedByURL_OnlyTheAuthor(t *testing.T) {

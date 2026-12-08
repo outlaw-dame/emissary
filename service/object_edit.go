@@ -1,6 +1,8 @@
 package service
 
 import (
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/EmissarySocial/emissary/model"
@@ -81,6 +83,19 @@ func DirectUpdate(value mapof.Any) streams.Document {
 	return streams.NewDocument(activity)
 }
 
+// addressesFollowers returns TRUE when any of a document's recipients is a followers collection,
+// which Emissary and Mastodon both serve at ".../followers"
+func addressesFollowers(document streams.Document) bool {
+
+	for _, recipient := range document.Recipients() {
+		if parsed, err := url.Parse(recipient); err == nil && strings.HasSuffix(strings.TrimSuffix(parsed.Path, "/"), "/followers") {
+			return true
+		}
+	}
+
+	return false
+}
+
 // LoadOwnedByURL loads one of a User's own Objects by its URL.  An URL that names another User's
 // Object, another server's, or nothing at all is not found, so no caller can reach a message by
 // naming someone else's.
@@ -143,6 +158,12 @@ func (service *Object) EditAddressed(session data.Session, object *model.Object,
 	// RULE: Only an addressed note or poll is edited here.  Public posts are Streams.
 	if document.IsPublic() {
 		return "", derp.NotImplemented(location, "Public notes are not supported at this time.")
+	}
+
+	// RULE: A followers collection is an audience too.  A stored message that names one is not a direct
+	// message, so it is refused instead of being sent to everyone who follows the author.
+	if addressesFollowers(document) {
+		return "", derp.BadRequest(location, "Only direct messages can be edited", "addressed to followers")
 	}
 
 	switch document.Type() {
