@@ -46,6 +46,8 @@ type Conversation struct {
 	loadRemote         func(userID primitive.ObjectID, url string, fresh bool) (streams.Document, error)
 	ownVotes           func(session data.Session, userID primitive.ObjectID, pollIDs []string) map[string]model.PollVote
 	castVote           func(session data.Session, user *model.User, question streams.Document, choices []int) error
+
+	groupChecks *groupChecks // what Changed last learned about each group thread
 }
 
 const (
@@ -70,7 +72,7 @@ const (
 
 // NewConversation returns a Conversation service
 func NewConversation() Conversation {
-	return Conversation{}
+	return Conversation{groupChecks: newGroupChecks()}
 }
 
 // Refresh updates any stateful data that is cached inside this service.
@@ -553,11 +555,34 @@ func (service *Conversation) Thread(session data.Session, user *model.User, thre
 }
 
 // Changed reports whether a thread has a newer message than the one the page was drawn with, which it tells
-// by the page's cursor.  It reads only the thread's newest message of the User's own, so it is cheap enough
-// to ask often, and it says nothing about a thread that is not the User's: that answers as an empty one does.
+// by the page's cursor.  It only needs the thread's newest message of the User's own.  A one-person thread is
+// narrowed in the database, so that is one small read.  A group thread is not, so its newest dates are
+// remembered for a while and each call reads only the messages that arrived since the last one.  It says
+// nothing about a thread that is not the User's: that answers as an empty one does.
 func (service *Conversation) Changed(session data.Session, user *model.User, threadID string, cursor int64) (ConversationChange, error) {
 
 	const location = "service.Conversation.Changed"
+
+	key, ok := ConversationKeyFromID(threadID)
+
+	if !ok || user == nil || user.UserID.IsZero() {
+		return ConversationChange{}, nil
+	}
+
+	if strings.HasPrefix(key, ConversationGroupPrefix) {
+
+		latest, err := service.latestInGroup(session, user, key)
+
+		if err != nil {
+			return ConversationChange{}, derp.Wrap(err, location, "Checking group conversation")
+		}
+
+		if latest == 0 {
+			return ConversationChange{}, nil
+		}
+
+		return ConversationChange{Cursor: latest, Changed: latest != cursor}, nil
+	}
 
 	source, err := service.loadSource(session, user, threadID, 1)
 
@@ -571,6 +596,66 @@ func (service *Conversation) Changed(session data.Session, user *model.User, thr
 
 	latest := source.members()[0].date
 	return ConversationChange{Cursor: latest, Changed: latest != cursor}, nil
+}
+
+// latestInGroup returns the date of the newest message of a group thread, or zero if the User has none in it.
+// Within groupCheckLifetime it only reads what is as new as the last read went, and otherwise it reads from the top.
+func (service *Conversation) latestInGroup(session data.Session, user *model.User, key string) (int64, error) {
+
+	name := user.UserID.Hex() + "|" + key
+	now := time.Now()
+	check, _ := service.groupChecks.get(name, now)
+	selfURL := user.ActivityPubURL()
+
+	received, receivedTop, err := newestMatch(
+		func(visit func([]model.Notification) bool) error {
+			return scanNotifications(session, user.UserID, service.queryNotifications, since(threadCriteria(key), check.receivedSeen), visit)
+		},
+		func(notification model.Notification) bool { return ReceivedConversationKey(notification) == key },
+		func(notification model.Notification) int64 { return notification.CreateDate },
+	)
+
+	if err != nil {
+		return 0, derp.Wrap(err, "service.Conversation.latestInGroup", "Querying direct messages")
+	}
+
+	sent, sentTop, err := newestMatch(
+		func(visit func([]model.Object) bool) error {
+			return scanSent(session, user.UserID, service.querySent, sentMessageTypes, since(exp.All(), check.sentSeen), visit)
+		},
+		func(object model.Object) bool { return SentConversationKey(object.Permissions, selfURL) == key },
+		func(object model.Object) int64 { return object.CreateDate },
+	)
+
+	if err != nil {
+		return 0, derp.Wrap(err, "service.Conversation.latestInGroup", "Querying sent messages")
+	}
+
+	// Nothing as new as the last read means the last answer still stands
+	check.received = max(check.received, received)
+	check.sent = max(check.sent, sent)
+
+	latest := max(check.received, check.sent)
+
+	// A thread with no messages is not remembered, so a made-up ID costs nothing to keep
+	if latest == 0 {
+		return 0, nil
+	}
+
+	if receivedTop > 0 {
+		check.receivedSeen = receivedTop
+	}
+
+	if sentTop > 0 {
+		check.sentSeen = sentTop
+	}
+
+	if check.at.IsZero() {
+		check.at = now
+	}
+
+	service.groupChecks.set(name, check)
+	return latest, nil
 }
 
 // lookupActor reads who an address is from the cache, which is enough to show a name and an avatar.  A
@@ -1012,30 +1097,43 @@ func (service *Conversation) Vote(session data.Session, user *model.User, token 
 	return service.castVote(session, user, question, choices)
 }
 
-// MarkRead marks every message the User received in a thread as read
+// MarkRead marks every message the User received in a thread as read.  That includes unread messages older
+// than the ones the page shows (up to conversationUnreadScan of them): opening a thread counts as seeing all
+// of it, and the thread would stay unread in the list for as long as any one message in it was.
 func (service *Conversation) MarkRead(session data.Session, user *model.User, threadID string) error {
 
 	const location = "service.Conversation.MarkRead"
 
-	// Finding one message proves the thread is the User's, before anything is changed
-	source, err := service.loadSource(session, user, threadID, 1)
+	key, ok := ConversationKeyFromID(threadID)
 
-	if err != nil {
-		return derp.Wrap(err, location, "Loading conversation", derp.WithNotFound())
+	if !ok || user == nil || user.UserID.IsZero() {
+		return derp.NotFound(location, "Conversation not found")
 	}
 
-	unread := threadCriteria(source.key).AndEqual("readDate", int64(math.MaxInt64))
+	// The database only returns unread rows, so a thread with nothing unread costs one read.  Every query
+	// names the User, so this cannot reach anyone else's messages.
+	unread := threadCriteria(key).AndEqual("readDate", int64(math.MaxInt64))
 
 	messages, err := firstMatching(
 		func(visit func([]model.Notification) bool) error {
 			return scanNotifications(session, user.UserID, service.queryNotifications, unread, visit)
 		},
-		func(notification model.Notification) bool { return ReceivedConversationKey(notification) == source.key },
+		func(notification model.Notification) bool { return ReceivedConversationKey(notification) == key },
 		conversationUnreadScan,
 	)
 
 	if err != nil {
 		return derp.Wrap(err, location, "Finding unread messages")
+	}
+
+	// With nothing unread to clear, reading the thread is what tells a missing one from a fully read one
+	if len(messages) == 0 {
+
+		if _, err := service.loadSource(session, user, threadID, 1); err != nil {
+			return derp.Wrap(err, location, "Loading conversation", derp.WithNotFound())
+		}
+
+		return nil
 	}
 
 	for index := range messages {

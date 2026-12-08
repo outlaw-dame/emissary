@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/benpate/data"
@@ -480,4 +481,233 @@ func TestScanReceived_StopsOnceFull(t *testing.T) {
 	for _, group := range groups {
 		require.False(t, group.Unread)
 	}
+}
+
+// TestConversation_GroupChangedReadsOnlyWhatArrived confirms the live check on a quiet group in a busy
+// inbox reads the whole inbox once, and after that only the messages that came in since the last check
+func TestConversation_GroupChangedReadsOnlyWhatArrived(t *testing.T) {
+
+	fixture := newConversationFixture(t)
+	group := fixture.receive(t, fixture.alice, testCarol, "Cy", 5, "<p>the group's last word</p>", testBob)
+
+	for index := 0; index < 450; index++ {
+		fixture.receive(t, fixture.alice, testAlice, "Ann", int64(1000+index), "<p>chatter</p>")
+	}
+
+	id := ConversationIDFromKey(ReceivedConversationKey(group))
+	counts := &countingQueries{}
+	counts.watch(fixture)
+
+	// The first check has to read down to the group's message
+	change, err := fixture.service.Changed(fixture.session, fixture.alice, id, 5)
+	require.NoError(t, err)
+	require.Equal(t, ConversationChange{Cursor: 5, Changed: false}, change)
+	require.GreaterOrEqual(t, counts.notificationCalls, 5)
+
+	// Later checks only look at what is newer than the last one saw
+	for round := 0; round < 3; round++ {
+		*counts = countingQueries{}
+		change, err = fixture.service.Changed(fixture.session, fixture.alice, id, 5)
+		require.NoError(t, err)
+		require.False(t, change.Changed)
+		require.Equal(t, 1, counts.notificationCalls)
+		require.Equal(t, 1, counts.sentCalls)
+		require.LessOrEqual(t, counts.notificationRows, 2)
+		require.Zero(t, counts.sentRows)
+	}
+
+	// Unrelated mail arriving costs a read of just that mail, and says nothing changed
+	fixture.receive(t, fixture.alice, testAlice, "Ann", 3000, "<p>more chatter</p>")
+	*counts = countingQueries{}
+	change, err = fixture.service.Changed(fixture.session, fixture.alice, id, 5)
+	require.NoError(t, err)
+	require.False(t, change.Changed)
+	require.Equal(t, 1, counts.notificationCalls)
+	require.LessOrEqual(t, counts.notificationRows, 2)
+
+	// A new group message is seen, and so is a reply the User sends
+	fixture.receive(t, fixture.alice, testBob, "Bo", 4000, "<p>back again</p>", testCarol)
+	change, err = fixture.service.Changed(fixture.session, fixture.alice, id, 5)
+	require.NoError(t, err)
+	require.Equal(t, ConversationChange{Cursor: 4000, Changed: true}, change)
+
+	fixture.send(t, fixture.alice, 5000, "<p>mine</p>", testCarol, testBob)
+	change, err = fixture.service.Changed(fixture.session, fixture.alice, id, 4000)
+	require.NoError(t, err)
+	require.Equal(t, ConversationChange{Cursor: 5000, Changed: true}, change)
+
+	for _, userID := range counts.userIDs {
+		require.Equal(t, fixture.alice.UserID, userID)
+	}
+}
+
+// TestConversation_GroupChangedDoesNotTrustOldAnswers confirms what is remembered about a group expires, so a
+// message that went away is noticed, and that one User's answer is never given to another
+func TestConversation_GroupChangedDoesNotTrustOldAnswers(t *testing.T) {
+
+	fixture := newConversationFixture(t)
+	first := fixture.receive(t, fixture.alice, testCarol, "Cy", 100, "<p>one</p>", testBob)
+	id := ConversationIDFromKey(ReceivedConversationKey(first))
+
+	// Mallory has no messages in that group, even though Alice does
+	change, err := fixture.service.Changed(fixture.session, fixture.alice, id, 100)
+	require.NoError(t, err)
+	require.Equal(t, int64(100), change.Cursor)
+
+	change, err = fixture.service.Changed(fixture.session, fixture.mallory, id, 100)
+	require.NoError(t, err)
+	require.Equal(t, ConversationChange{}, change)
+
+	// Forgetting happens by age: backdate the entry past its lifetime and the next check reads from the top
+	name := fixture.alice.UserID.Hex() + "|" + ReceivedConversationKey(first)
+	entry, found := fixture.service.groupChecks.entries[name]
+	require.True(t, found)
+	entry.at = entry.at.Add(-2 * groupCheckLifetime)
+	fixture.service.groupChecks.entries[name] = entry
+
+	counts := &countingQueries{}
+	counts.watch(fixture)
+
+	change, err = fixture.service.Changed(fixture.session, fixture.alice, id, 100)
+	require.NoError(t, err)
+	require.Equal(t, int64(100), change.Cursor)
+	require.Equal(t, 1, counts.notificationCalls)
+	require.Equal(t, int64(100), fixture.service.groupChecks.entries[name].receivedSeen)
+	require.WithinDuration(t, time.Now(), fixture.service.groupChecks.entries[name].at, time.Minute, "a fresh entry replaced the old one")
+}
+
+// TestConversation_GroupChecksStayBounded confirms the table of remembered groups does not grow without limit
+func TestConversation_GroupChecksStayBounded(t *testing.T) {
+
+	checks := newGroupChecks()
+	now := time.Now()
+
+	for index := 0; index < groupCheckLimit*2; index++ {
+		checks.set(fmt.Sprint(index), groupCheck{received: 1, at: now})
+		require.LessOrEqual(t, len(checks.entries), groupCheckLimit)
+	}
+
+	_, found := checks.get(fmt.Sprint(groupCheckLimit*2-1), now)
+	require.True(t, found, "the newest entry survives")
+
+	_, found = checks.get(fmt.Sprint(groupCheckLimit*2-1), now.Add(groupCheckLifetime))
+	require.False(t, found, "an entry past its lifetime is dropped")
+}
+
+// TestConversation_MarkReadOfGroupsAndMissingThreads confirms a group's unread messages are cleared, a thread
+// with nothing unread is a quiet success, and a thread that is not the User's is not found
+func TestConversation_MarkReadOfGroupsAndMissingThreads(t *testing.T) {
+
+	fixture := newConversationFixture(t)
+	message := fixture.receive(t, fixture.alice, testCarol, "Cy", 100, "<p>hi all</p>", testBob)
+	id := ConversationIDFromKey(ReceivedConversationKey(message))
+
+	require.NoError(t, fixture.service.MarkRead(fixture.session, fixture.alice, id))
+
+	loaded := model.NewNotification()
+	require.NoError(t, fixture.session.Collection("Notification").Load(exp.Equal("_id", message.NotificationID), &loaded))
+	require.True(t, loaded.IsRead())
+
+	require.NoError(t, fixture.service.MarkRead(fixture.session, fixture.alice, id), "nothing left to clear")
+	require.True(t, derp.IsNotFound(fixture.service.MarkRead(fixture.session, fixture.mallory, id)))
+	require.True(t, derp.IsNotFound(fixture.service.MarkRead(fixture.session, fixture.alice, "nonsense")))
+}
+
+// scanFixtureRows builds `count` direct messages, newest first, one per index, whose sender and read state
+// the caller chooses
+func scanFixtureRows(count int, sender func(index int) string, read func(index int) bool) []model.Notification {
+
+	rows := make([]model.Notification, 0, count)
+
+	for index := 0; index < count; index++ {
+		row := model.NewNotification()
+		row.NotificationID = primitive.NewObjectID()
+		row.Type = model.NotificationTypeDirect
+		row.CreateDate = int64(100000 - index)
+		row.Actor = model.PersonLink{ProfileURL: sender(index)}
+
+		if read(index) {
+			row.ReadDate = 1
+		}
+
+		rows = append(rows, row)
+	}
+
+	return rows
+}
+
+// countReads wraps a query so a test can count how many database reads were made
+func countReads(query NotificationQuery, reads *int) NotificationQuery {
+
+	return func(session data.Session, userID primitive.ObjectID, criteria exp.Expression, options ...option.Option) ([]model.Notification, error) {
+		*reads++
+		return query(session, userID, criteria, options...)
+	}
+}
+
+func senderKey(message model.Notification) string { return message.Actor.ProfileURL }
+
+// TestScanReceived_UnreadScanStopsEarly confirms the second scan, which looks for old unread messages, ends as
+// soon as it has nothing left to find, and never reads past the bound
+func TestScanReceived_UnreadScanStopsEarly(t *testing.T) {
+
+	person := func(index int) string { return fmt.Sprintf("https://r.example/@p%d", index%3) }
+
+	t.Run("an inbox with nothing unread costs one extra read", func(t *testing.T) {
+
+		rows := scanFixtureRows(1000, person, func(int) bool { return true })
+		reads := 0
+
+		groups, err := ScanReceived(nil, primitive.NewObjectID(), countReads(pagedFake(rows, nil), &reads), exp.All(), 3, senderKey)
+		require.NoError(t, err)
+		require.Len(t, groups, 3)
+		require.Equal(t, 2, reads, "the first page fills the list, and the unread read comes back empty")
+	})
+
+	t.Run("it stops once every conversation is known to be unread", func(t *testing.T) {
+
+		rows := scanFixtureRows(1000, person, func(int) bool { return false })
+		reads := 0
+
+		groups, err := ScanReceived(nil, primitive.NewObjectID(), countReads(pagedFake(rows, nil), &reads), exp.All(), 3, senderKey)
+		require.NoError(t, err)
+		require.Equal(t, 2, reads)
+
+		for _, group := range groups {
+			require.True(t, group.Unread)
+		}
+	})
+
+	t.Run("an old unread message is still found, within the bound", func(t *testing.T) {
+
+		// The newest 100 messages are read and fill the list.  Everything older is unread and from strangers,
+		// except one old unread message from p1, which the follow-up scan has to reach.
+		sender := func(index int) string {
+			if index == 650 {
+				return "https://r.example/@p1"
+			}
+			if index < 100 {
+				return person(index)
+			}
+			return fmt.Sprintf("https://r.example/@stranger%d", index)
+		}
+
+		rows := scanFixtureRows(1000, sender, func(index int) bool { return index < 100 })
+		reads := 0
+
+		groups, err := ScanReceived(nil, primitive.NewObjectID(), countReads(pagedFake(rows, nil), &reads), exp.All(), 3, senderKey)
+		require.NoError(t, err)
+		require.LessOrEqual(t, reads, 1+ConversationMaxPages)
+
+		unread := 0
+
+		for _, group := range groups {
+			if group.Unread {
+				unread++
+				require.Equal(t, "https://r.example/@p1", group.ActorURL)
+			}
+		}
+
+		require.Equal(t, 1, unread)
+	})
 }

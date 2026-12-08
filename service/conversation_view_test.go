@@ -58,6 +58,7 @@ func newConversationFixture(t *testing.T) *conversationFixture {
 		contentService:      &Content{},
 		notificationService: &notificationService,
 		objectService:       objectService,
+		groupChecks:         newGroupChecks(),
 		queryNotifications: func(session data.Session, userID primitive.ObjectID, criteria exp.Expression, options ...option.Option) ([]model.Notification, error) {
 			return queryTestNotifications(session, userID, criteria, options...)
 		},
