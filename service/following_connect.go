@@ -214,9 +214,8 @@ func (service *Following) ConnectActivityPub(session data.Session, following *mo
 	// Send the ActivityPub Follow request as a post-commit queue task (F3): the signed HTTP
 	// delivery happens after this transaction commits and is independently retryable. The signing
 	// key is resolved in the sender consumer via SendLocator.Actor(localActor.ActorID()).
-	followingURL := service.ActivityPubID(following)
 	log.Debug().Str("loc", location).Msg("Sending ActivityPub Follow request to: " + remoteActor.ID())
-	service.outboxService.SendFollow(session, localActor.ActorID(), followingURL, remoteActor.ID())
+	service.sendFollow(session, following, localActor.ActorID(), remoteActor.ID())
 
 	// Success!
 	return nil
@@ -280,7 +279,7 @@ func (service *Following) ResendUnacceptedFollow(session data.Session, following
 	// The same Follow that ConnectActivityPub sent: same id, so the Accept still names this record,
 	// sent as the same actor, and delivered post-commit (F3) so a rolled-back poll sends nothing.
 	log.Debug().Str("loc", "service.Following.ResendUnacceptedFollow").Msg("Re-sending unaccepted ActivityPub Follow to: " + remoteActor.ID())
-	service.outboxService.SendFollow(session, service.ActivityPubActorID(following), service.ActivityPubID(following), remoteActor.ID())
+	service.sendFollow(session, following, service.ActivityPubActorID(following), remoteActor.ID())
 
 	return true
 }
@@ -329,5 +328,5 @@ func (service *Following) resendFollowOnResume(session data.Session, following *
 		return
 	}
 
-	service.outboxService.SendFollow(session, service.ActivityPubActorID(following), service.ActivityPubID(following), service.followObject(following))
+	service.sendFollow(session, following, service.ActivityPubActorID(following), service.followObject(following))
 }

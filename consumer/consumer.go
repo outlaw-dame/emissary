@@ -78,6 +78,9 @@ func (consumer Consumer) Run(task queue.Task) queue.Result {
 	case sender.OutboxSendToSingleRecipient:
 		return WithSender(consumer.serverFactory, args, SendToSingleRecipient)
 
+	case service.TaskUndoFollow:
+		return WithSession(consumer.serverFactory, args, UndoFollow)
+
 	case "Outbox-Publish":
 		return WithSession(consumer.serverFactory, args, OutboxPublish)
 
@@ -239,6 +242,11 @@ func (consumer Consumer) OnSuccess(task queue.Task) error {
 		return syncStreamSourceSucceeded(consumer.serverFactory, task.Arguments)
 	}
 
+	// A Follow that the remote server took no longer has to be waited for by an Undo
+	if task.Name == sender.OutboxSendToSingleRecipient {
+		return followDeliveryFinished(consumer.serverFactory, task)
+	}
+
 	// No other task reports its successes yet.
 	return nil
 }
@@ -258,6 +266,11 @@ func (consumer Consumer) OnError(task queue.Task, err error) error {
 // OnFailure is called when a task is abandoned and will NOT be tried again.
 // Implements the queue.Consumer interface.
 func (consumer Consumer) OnFailure(task queue.Task, err error) error {
+
+	// A Follow the queue has given up on will never arrive, so an Undo no longer has to wait for it
+	if task.Name == sender.OutboxSendToSingleRecipient || task.Name == sender.OutboxSendToAllRecipients {
+		return followDeliveryFinished(consumer.serverFactory, task)
+	}
 
 	if task.Name == service.TaskSyncStreamSource {
 		return syncStreamSourceFailed(consumer.serverFactory, task.Arguments, err)

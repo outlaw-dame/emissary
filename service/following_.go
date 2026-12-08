@@ -44,6 +44,7 @@ type Following struct {
 	tagFollowService  *TagFollow
 	userService       *User
 	queue             *queue.Queue
+	deliveries        followDeliveries // nil means MongoDB; a test swaps in memory
 }
 
 // NewFollowing returns a fully populated Following service.
