@@ -120,3 +120,7 @@ turbine recovers a panicking task in `consumeSafely`, which has no `Consumer` va
 ## `VerifyFeatureAuthorization` runs without a transaction
 
 It dereferences the FEP-7aa9 stamp a remote account's Accept names, through the owner's client stack, and records it with one conditional update (see [../service/AGENTS.md](../service/AGENTS.md)), so it runs through `WithFactory` with a plain session, as `RefreshRemoteProfile` does. Priority 64. A stamp that fails verification is `Forbidden`: reported once and ended successfully; any other 4xx ends successfully after a debug log; a 429 requeues.
+
+## A Follow's delivery is reported from `Run`, never from `OnSuccess`
+
+turbine runs `OnSuccess` for a `Requeue` result as well as a `Success`, and does not pass the status. A Follow that got an HTTP 429 comes back as a `Requeue`, so reporting it from `OnSuccess` would release a held Undo while the Follow is still on its way. `Run` therefore reports a single-recipient Follow itself, only for `Success` (`afterSingleRecipient`), and `OnFailure` reports one the queue has abandoned. The report carries the send's token (`followOfTask`), so a late report from an older send of the same Follow is ignored; see [../service/AGENTS.md](../service/AGENTS.md). The report is retried a few times with a short backoff, then logged, since the task is already closed by then. Tests inject the reporter through the `finishFollow` field.

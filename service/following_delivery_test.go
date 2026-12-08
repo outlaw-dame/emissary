@@ -16,7 +16,8 @@ import (
 )
 
 // fakeDeliveries is the delivery store held in memory, with the same rules as the MongoDB one: a record per
-// Following that only its own User can read, and a finish time that only moves forward
+// Following that only its own User can read, a finish that only counts for the newest token, and a finish time that
+// only moves forward
 type fakeDeliveries struct {
 	records map[primitive.ObjectID]*fakeDelivery
 	failure error
@@ -24,6 +25,7 @@ type fakeDeliveries struct {
 
 type fakeDelivery struct {
 	userID  primitive.ObjectID
+	token   string
 	queued  int64
 	settled int64
 }
@@ -39,21 +41,26 @@ func (store *fakeDeliveries) record(userID primitive.ObjectID, followingID primi
 	return store.records[followingID]
 }
 
-func (store *fakeDeliveries) queued(_ data.Session, userID primitive.ObjectID, followingID primitive.ObjectID, now time.Time) error {
-	if store.failure != nil {
-		return store.failure
-	}
-	store.record(userID, followingID).queued = now.UnixMilli()
-	return nil
-}
-
-func (store *fakeDeliveries) finished(_ data.Session, userID primitive.ObjectID, followingID primitive.ObjectID, now time.Time) error {
+func (store *fakeDeliveries) queued(_ data.Session, userID primitive.ObjectID, followingID primitive.ObjectID, token string, now time.Time) error {
 	if store.failure != nil {
 		return store.failure
 	}
 	record := store.record(userID, followingID)
-	record.settled = max(record.settled, now.UnixMilli())
+	record.token = token
+	record.queued = now.UnixMilli()
 	return nil
+}
+
+func (store *fakeDeliveries) finished(_ data.Session, userID primitive.ObjectID, followingID primitive.ObjectID, token string, now time.Time) (bool, error) {
+	if store.failure != nil {
+		return false, store.failure
+	}
+	record := store.records[followingID]
+	if token == "" || record == nil || record.userID != userID || record.token != token {
+		return false, nil
+	}
+	record.settled = max(record.settled, now.UnixMilli())
+	return true, nil
 }
 
 func (store *fakeDeliveries) state(_ data.Session, userID primitive.ObjectID, followingID primitive.ObjectID) (int64, int64, error) {
@@ -69,7 +76,7 @@ func (store *fakeDeliveries) state(_ data.Session, userID primitive.ObjectID, fo
 
 // setDelivery writes a delivery record directly, in Unix seconds, to set up a Follow that went out earlier
 func (store *fakeDeliveries) setDelivery(following *model.Following, queued int64, settled int64) {
-	store.records[following.FollowingID] = &fakeDelivery{userID: following.UserID, queued: queued * 1000, settled: settled * 1000}
+	store.records[following.FollowingID] = &fakeDelivery{userID: following.UserID, token: "set-up", queued: queued * 1000, settled: settled * 1000}
 }
 
 // onlyTask returns the one queued task, and fails if there is not exactly one
@@ -131,6 +138,7 @@ func TestFollowing_Disconnect_ResumedOldRowHoldsUndo(t *testing.T) {
 func TestFollowing_Disconnect_ReleasesUndoAfterFollowFinishes(t *testing.T) {
 
 	service, session, tasks := newAcceptTestService()
+	store := service.deliveries.(*fakeDeliveries)
 	following := pendingFollowing()
 
 	service.sendFollow(session, &following, service.ActivityPubActorID(&following), following.ProfileURL)
@@ -147,7 +155,7 @@ func TestFollowing_Disconnect_ReleasesUndoAfterFollowFinishes(t *testing.T) {
 	require.Empty(t, tasks.Drain())
 
 	// The Follow is delivered
-	require.NoError(t, service.FollowDelivered(session, service.ActivityPubID(&following)))
+	require.NoError(t, service.FollowDelivered(session, service.ActivityPubID(&following), store.records[following.FollowingID].token))
 
 	result = service.RunUndoFollow(session, held.Arguments)
 	require.Equal(t, queue.ResultStatusSuccess, result.Status)
@@ -206,9 +214,9 @@ func TestFollowing_Disconnect_UnreadableStateStillSendsUndo(t *testing.T) {
 	held := onlyTask(t, tasks)
 	require.Equal(t, TaskUndoFollow, held.Name, "an unreadable state must hold the Undo, not send it first")
 
-	// Early on, the task fails so that the queue retries it with its own backoff
+	// Early on, it asks to be run again
 	result := service.RunUndoFollow(session, held.Arguments)
-	require.Equal(t, queue.ResultStatusError, result.Status)
+	require.Equal(t, queue.ResultStatusRequeue, result.Status)
 	require.Empty(t, tasks.Drain())
 
 	// Past the limit it goes without knowing
@@ -219,6 +227,101 @@ func TestFollowing_Disconnect_UnreadableStateStillSendsUndo(t *testing.T) {
 	args["since"] = time.Now().Unix() - followUndoMaxHold - 1
 	require.Equal(t, queue.ResultStatusSuccess, service.RunUndoFollow(session, args).Status)
 	require.Equal(t, vocab.ActivityTypeUndo, onlyTask(t, tasks).Arguments.GetString(vocab.PropertyType))
+}
+
+// TestFollowing_RunUndoFollow_UnreadableStateNeverErrors is the third gap.  A task that returns queue.Error is given
+// up on after eight tries (about four hours), and nothing picks it up then, so the unfollow would be lost before
+// its six hour ceiling.  Whatever the age of the held Undo, an unreadable state must never come back as an Error or
+// a Failure, and the Undo must go out by the ceiling.
+func TestFollowing_RunUndoFollow_UnreadableStateNeverErrors(t *testing.T) {
+
+	service, session, tasks := newAcceptTestService()
+	store := service.deliveries.(*fakeDeliveries)
+	following := pendingFollowing()
+
+	store.failure = errors.New("database down")
+	service.Disconnect(session, &following)
+	held := onlyTask(t, tasks)
+
+	now := time.Now().Unix()
+
+	// Look at it as it ages, from new up to the ceiling, past the point where an Error would have been abandoned
+	for _, age := range []int64{0, 60, 600, 3600, 4*3600 + 20*60, 5 * 3600, followUndoMaxHold - 60} {
+
+		args := mapof.Any{}
+		for key, value := range held.Arguments {
+			args[key] = value
+		}
+		args["since"] = now - age
+
+		result := service.RunUndoFollow(session, args)
+
+		require.Equal(t, queue.ResultStatusRequeue, result.Status, "age %d", age)
+		require.NoError(t, result.Error, "age %d", age)
+		require.Equal(t, undoRecheckDelay(age), result.Delay, "age %d", age)
+		require.Empty(t, tasks.Drain(), "age %d: nothing is sent while there is time left", age)
+	}
+
+	// At the ceiling the Undo is sent anyway
+	args := mapof.Any{}
+	for key, value := range held.Arguments {
+		args[key] = value
+	}
+	args["since"] = now - followUndoMaxHold
+
+	require.Equal(t, queue.ResultStatusSuccess, service.RunUndoFollow(session, args).Status)
+	require.Equal(t, vocab.ActivityTypeUndo, onlyTask(t, tasks).Arguments.GetString(vocab.PropertyType))
+}
+
+// TestFollowing_SendFollow_TokenOverlap is the second gap: the same Following sent twice under one activity id.
+// The report of the older send must not release an Undo that is waiting on the newer one.
+func TestFollowing_SendFollow_TokenOverlap(t *testing.T) {
+
+	service, session, tasks := newAcceptTestService()
+	following := pendingFollowing()
+	followID := service.ActivityPubID(&following)
+
+	send := func() string {
+		service.sendFollow(session, &following, service.ActivityPubActorID(&following), following.ProfileURL)
+		task := onlyTask(t, tasks)
+		require.Equal(t, followID, task.Arguments.GetString(vocab.PropertyID))
+		token := task.Arguments.GetString(FollowDeliveryTokenProperty)
+		require.NotEmpty(t, token, "every Follow carries the token of its send")
+		return token
+	}
+
+	first := send()
+	second := send()
+	require.NotEqual(t, first, second)
+
+	// The older send reports in: the newer Follow is still on its way
+	require.NoError(t, service.FollowDelivered(session, followID, first))
+
+	service.Disconnect(session, &following)
+	held := onlyTask(t, tasks)
+	require.Equal(t, TaskUndoFollow, held.Name)
+	require.Equal(t, queue.ResultStatusRequeue, service.RunUndoFollow(session, held.Arguments).Status)
+
+	// The newer send reports in, and the Undo is released
+	require.NoError(t, service.FollowDelivered(session, followID, second))
+	require.Equal(t, queue.ResultStatusSuccess, service.RunUndoFollow(session, held.Arguments).Status)
+	require.Equal(t, vocab.ActivityTypeUndo, onlyTask(t, tasks).Arguments.GetString(vocab.PropertyType))
+}
+
+// TestFollowing_FollowDelivered_WithoutTokenSettlesNothing covers a Follow queued before tokens existed: its report
+// has no token, and must neither settle anything nor fail
+func TestFollowing_FollowDelivered_WithoutTokenSettlesNothing(t *testing.T) {
+
+	service, session, tasks := newAcceptTestService()
+	following := pendingFollowing()
+
+	service.sendFollow(session, &following, service.ActivityPubActorID(&following), following.ProfileURL)
+	tasks.Drain()
+
+	require.NoError(t, service.FollowDelivered(session, service.ActivityPubID(&following), ""))
+
+	service.Disconnect(session, &following)
+	require.Equal(t, TaskUndoFollow, onlyTask(t, tasks).Name)
 }
 
 // TestFollowing_Disconnect_UndoTiming covers a Follow that already finished: an old one is undone at once, a recent
@@ -313,7 +416,7 @@ func TestFollowing_FollowDelivered_IgnoresOtherIDs(t *testing.T) {
 	service, session, _ := newAcceptTestService()
 	store := service.deliveries.(*fakeDeliveries)
 
-	require.NoError(t, service.FollowDelivered(session, "https://relay.example/follow/1"))
+	require.NoError(t, service.FollowDelivered(session, "https://relay.example/follow/1", "token"))
 	require.Empty(t, store.records)
 }
 

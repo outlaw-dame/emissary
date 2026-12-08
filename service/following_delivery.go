@@ -18,6 +18,12 @@ import (
 // TaskUndoFollow is the queue task that holds an Undo of a Follow until the Follow itself has been delivered
 const TaskUndoFollow = "UndoFollow"
 
+// FollowDeliveryTokenProperty is the name of the extra property a Follow carries so that the report of its delivery
+// can be matched to the send it belongs to.  The sender forwards the activity as it is, so remote servers see this
+// property too.  They ignore a property they do not know, and the value is a random id that says nothing about us.
+// It is never stored on the Following.
+const FollowDeliveryTokenProperty = "emissaryDeliveryToken"
+
 // followUndoSettle is how many seconds a delivered Follow gets to be processed by the remote server before an
 // Undo for it may go out.  The two are separate queue tasks, and a server that handles the Undo first has no
 // Follow to cancel, so it keeps the Follow that is processed next.
@@ -38,8 +44,8 @@ const (
 // followDeliveries records where the Follow for each Following stands.  The real one is MongoDB, and a test
 // swaps in memory.
 type followDeliveries interface {
-	queued(session data.Session, userID primitive.ObjectID, followingID primitive.ObjectID, now time.Time) error
-	finished(session data.Session, userID primitive.ObjectID, followingID primitive.ObjectID, now time.Time) error
+	queued(session data.Session, userID primitive.ObjectID, followingID primitive.ObjectID, token string, now time.Time) error
+	finished(session data.Session, userID primitive.ObjectID, followingID primitive.ObjectID, token string, now time.Time) (bool, error)
 	state(session data.Session, userID primitive.ObjectID, followingID primitive.ObjectID) (queued int64, settled int64, err error)
 }
 
@@ -50,12 +56,12 @@ func (mongoFollowDeliveries) collection(session data.Session) data.Collection {
 	return session.Collection(queries.CollectionFollowDelivery)
 }
 
-func (store mongoFollowDeliveries) queued(session data.Session, userID primitive.ObjectID, followingID primitive.ObjectID, now time.Time) error {
-	return queries.FollowDeliveryQueued(session.Context(), store.collection(session), userID, followingID, now)
+func (store mongoFollowDeliveries) queued(session data.Session, userID primitive.ObjectID, followingID primitive.ObjectID, token string, now time.Time) error {
+	return queries.FollowDeliveryQueued(session.Context(), store.collection(session), userID, followingID, token, now)
 }
 
-func (store mongoFollowDeliveries) finished(session data.Session, userID primitive.ObjectID, followingID primitive.ObjectID, now time.Time) error {
-	return queries.FollowDeliveryFinished(session.Context(), store.collection(session), userID, followingID, now)
+func (store mongoFollowDeliveries) finished(session data.Session, userID primitive.ObjectID, followingID primitive.ObjectID, token string, now time.Time) (bool, error) {
+	return queries.FollowDeliveryFinished(session.Context(), store.collection(session), userID, followingID, token, now)
 }
 
 func (store mongoFollowDeliveries) state(session data.Session, userID primitive.ObjectID, followingID primitive.ObjectID) (int64, int64, error) {
@@ -78,19 +84,25 @@ func (service *Following) sendFollow(session data.Session, following *model.Foll
 
 	const location = "service.Following.sendFollow"
 
+	// Each send gets its own token.  The same Following can be sent more than once under the same activity id
+	// (a resend, a resume), and only the report of the newest send may end the wait for it.
+	token := primitive.NewObjectID().Hex()
+
 	// RULE: Record it first, so the Undo can never see a Follow that was queued but not yet marked.  If the
 	// record cannot be written the Follow still goes: a Following that is followed matters more than the ordering.
-	if err := service.deliveryStore().queued(session, following.UserID, following.FollowingID, time.Now()); err != nil {
+	// Its report then matches no record, and the Undo is not held for it.
+	if err := service.deliveryStore().queued(session, following.UserID, following.FollowingID, token, time.Now()); err != nil {
 		derp.Report(derp.Wrap(err, location, "Recording Follow as queued", following.FollowingID))
 	}
 
-	service.outboxService.SendFollow(session, actorURL, service.ActivityPubID(following), objectID)
+	service.outboxService.SendFollow(session, actorURL, service.ActivityPubID(following), objectID, token)
 }
 
-// FollowDelivered records that the Follow named by followID has finished: it was delivered, or its last retry
-// failed.  Either way it cannot arrive later than the Undo.  An id that is not one of this server's Following
-// Follows (a relay subscription's, a stranger's) is ignored.
-func (service *Following) FollowDelivered(session data.Session, followID string) error {
+// FollowDelivered records that the Follow named by followID, sent with this token, has finished: it was delivered,
+// or its last retry failed.  Either way it cannot arrive later than the Undo.  An id that is not one of this
+// server's Following Follows (a relay subscription's, a stranger's) is ignored, and so is a token that is not the
+// newest one for its Following, or no token at all (a Follow queued before tokens existed).
+func (service *Following) FollowDelivered(session data.Session, followID string, token string) error {
 
 	userID, followingID, ok := service.ParseActivityPubID(followID)
 
@@ -98,7 +110,7 @@ func (service *Following) FollowDelivered(session data.Session, followID string)
 		return nil
 	}
 
-	if err := service.deliveryStore().finished(session, userID, followingID, time.Now()); err != nil {
+	if _, err := service.deliveryStore().finished(session, userID, followingID, token, time.Now()); err != nil {
 		return derp.Wrap(err, "service.Following.FollowDelivered", "Recording Follow as delivered", followID)
 	}
 
@@ -132,7 +144,9 @@ func (service *Following) ParseActivityPubID(id string) (userID primitive.Object
 }
 
 // followInFlight returns TRUE while the last Follow queued for a Following has not reported an outcome, and
-// when (Unix seconds) the last one finished.  A Following with no record has nothing in flight.
+// when (Unix seconds) the last one finished.  A Following with no record has nothing in flight, so its Undo goes
+// out at once.  That is the case for a Follow queued before delivery was tracked, which is a one-time gap, and
+// for one whose record could not be written.
 func (service *Following) followInFlight(session data.Session, following *model.Following) (inFlight bool, settled int64, err error) {
 
 	queuedAt, settledAt, err := service.deliveryStore().state(session, following.UserID, following.FollowingID)
@@ -164,7 +178,8 @@ func undoSettleDelay(settled int64, now int64) int64 {
 // The Undo must reach the remote server after the Follow, or the server keeps the Follow that arrives next.
 // While a Follow is still on its way (queued, or being retried after a failed delivery) the Undo is held in a
 // task of its own that checks back with backoff (RunUndoFollow).  Once the Follow has finished, the Undo goes
-// out after a short settle.
+// out after a short settle.  A Following with no delivery record at all has nothing to wait for, and its Undo goes
+// out at once (see followInFlight).
 func (service *Following) disconnect_ActivityPub(session data.Session, following *model.Following) {
 
 	const location = "service.Following.disconnect_ActivityPub"
@@ -212,6 +227,11 @@ func (service *Following) sendUndo(session data.Session, actorURL string, follow
 // RunUndoFollow is one look of a held Undo at its Follow.  While the Follow is still in flight it asks to run
 // again later, waiting longer each time.  Once the Follow has finished, or the Undo has been held for
 // followUndoMaxHold, it queues the Undo, so an unfollow is never lost.
+//
+// RULE: A held Undo never returns queue.Error.  The queue gives up on an Error after eight tries, about four
+// hours, and nothing then picks the task up again, so the unfollow would be lost before the ceiling.  Not being
+// able to read the state is waited out the same way as a Follow in flight: Requeue starts a fresh copy with a
+// fresh retry count, and the age of the Undo (since) is what ends the wait.
 func (service *Following) RunUndoFollow(session data.Session, args mapof.Any) queue.Result {
 
 	const location = "service.Following.RunUndoFollow"
@@ -232,11 +252,15 @@ func (service *Following) RunUndoFollow(session data.Session, args mapof.Any) qu
 	queuedAt, settledAt, err := service.deliveryStore().state(session, userID, followingID)
 
 	if err != nil {
-		// Out of time, so go without knowing: better early than never
+
+		derp.Report(derp.Wrap(err, location, "Reading Follow delivery state", followingID))
+
+		// Not out of time yet, so wait and look again
 		if now-since < followUndoMaxHold {
-			return queue.Error(derp.Wrap(err, location, "Reading Follow delivery state", followingID))
+			return queue.Requeue(undoRecheckDelay(now - since))
 		}
 
+		// Out of time, so go without knowing: better early than never
 		queuedAt, settledAt = 0, 0
 	}
 
