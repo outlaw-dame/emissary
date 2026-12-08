@@ -12,6 +12,13 @@ const (
 	// read from the top again.  It bounds how stale a deleted message can leave the answer.
 	groupCheckLifetime = 2 * time.Minute
 
+	// missingGroupLifetime is how long a group thread that had no messages is taken as still having none.  A
+	// message that arrives in that time shows up on the next poll after it, so the cost is a few seconds' delay.
+	missingGroupLifetime = 10 * time.Second
+
+	// missingGroupLimit is the most missing threads remembered at once
+	missingGroupLimit = 512
+
 	// groupCheckLimit is the most group threads remembered at once
 	groupCheckLimit = 2048
 )
@@ -33,10 +40,11 @@ type groupCheck struct {
 type groupChecks struct {
 	mutex   sync.Mutex
 	entries map[string]groupCheck
+	missing map[string]time.Time // threads that had no messages, and when that was seen
 }
 
 func newGroupChecks() *groupChecks {
-	return &groupChecks{entries: map[string]groupCheck{}}
+	return &groupChecks{entries: map[string]groupCheck{}, missing: map[string]time.Time{}}
 }
 
 // get returns the entry for a User's thread, if there is one that has not expired
@@ -57,6 +65,57 @@ func (checks *groupChecks) get(name string, now time.Time) (groupCheck, bool) {
 	}
 
 	return entry, true
+}
+
+// isMissing returns TRUE if the thread was found empty within missingGroupLifetime
+func (checks *groupChecks) isMissing(name string, now time.Time) bool {
+
+	if checks == nil {
+		return false
+	}
+
+	checks.mutex.Lock()
+	defer checks.mutex.Unlock()
+
+	seen, found := checks.missing[name]
+
+	if !found {
+		return false
+	}
+
+	if now.Sub(seen) >= missingGroupLifetime {
+		delete(checks.missing, name)
+		return false
+	}
+
+	return true
+}
+
+// markMissing remembers that a thread had no messages.  These are kept apart from the real entries, so a User
+// polling made-up IDs can only push out other made-up IDs.
+func (checks *groupChecks) markMissing(name string, now time.Time) {
+
+	if checks == nil {
+		return
+	}
+
+	checks.mutex.Lock()
+	defer checks.mutex.Unlock()
+
+	if _, found := checks.missing[name]; !found && len(checks.missing) >= missingGroupLimit {
+
+		for key, seen := range checks.missing {
+			if now.Sub(seen) >= missingGroupLifetime {
+				delete(checks.missing, key)
+			}
+		}
+
+		if len(checks.missing) >= missingGroupLimit {
+			clear(checks.missing)
+		}
+	}
+
+	checks.missing[name] = now
 }
 
 // set remembers an entry, making room first if the table is full

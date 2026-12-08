@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -710,4 +711,173 @@ func TestScanReceived_UnreadScanStopsEarly(t *testing.T) {
 
 		require.Equal(t, 1, unread)
 	})
+}
+
+// TestConversation_MarkReadIsOneBatch confirms a thread's unread messages are cleared by one update that names
+// only those messages, not saved one at a time
+func TestConversation_MarkReadIsOneBatch(t *testing.T) {
+
+	fixture := newConversationFixture(t)
+
+	var unread []primitive.ObjectID
+
+	for index := range 30 {
+		n := fixture.receive(t, fixture.alice, testBob, "Bo", int64(1000+index), "<p>hi</p>")
+		unread = append(unread, n.NotificationID)
+	}
+
+	elsewhere := fixture.receive(t, fixture.alice, testCarol, "Cy", 1000, "<p>other thread</p>")
+	theirs := fixture.receive(t, fixture.mallory, testBob, "Bo", 1000, "<p>mallory's</p>")
+
+	require.NoError(t, fixture.service.MarkRead(fixture.session, fixture.alice, EncodeConversationID(testBob)))
+
+	require.Len(t, fixture.marks, 1, "one update for the whole thread")
+	require.ElementsMatch(t, unread, fixture.marks[0])
+	require.NotContains(t, fixture.marks[0], elsewhere.NotificationID)
+	require.NotContains(t, fixture.marks[0], theirs.NotificationID)
+
+	// Nothing left to clear means no update at all
+	require.NoError(t, fixture.service.MarkRead(fixture.session, fixture.alice, EncodeConversationID(testBob)))
+	require.Len(t, fixture.marks, 1)
+}
+
+// TestConversation_MarkReadFailureIsReported confirms a failed update is an error, not a silent success
+func TestConversation_MarkReadFailureIsReported(t *testing.T) {
+
+	fixture := newConversationFixture(t)
+	fixture.receive(t, fixture.alice, testBob, "Bo", 1000, "<p>hi</p>")
+
+	fixture.service.markRead = func(data.Session, primitive.ObjectID, []primitive.ObjectID, int64) error {
+		return errors.New("database is down")
+	}
+
+	require.Error(t, fixture.service.MarkRead(fixture.session, fixture.alice, EncodeConversationID(testBob)))
+}
+
+// TestConversation_NoSuchGroupIsScannedOncePerLifetime confirms polling a group ID with no messages reads the
+// database once, not on every poll, and that a message that arrives is still seen once the answer expires
+func TestConversation_NoSuchGroupIsScannedOncePerLifetime(t *testing.T) {
+
+	fixture := newConversationFixture(t)
+	made := ConversationIDFromKey(ConversationKey([]string{testBob, testCarol}))
+
+	counts := &countingQueries{}
+	counts.watch(fixture)
+
+	for range 5 {
+		change, err := fixture.service.Changed(fixture.session, fixture.alice, made, 0)
+		require.NoError(t, err)
+		require.Equal(t, ConversationChange{}, change)
+	}
+
+	require.Equal(t, 1, counts.notificationCalls, "only the first poll read the database")
+
+	// Another User polling the same ID has an answer of their own
+	_, err := fixture.service.Changed(fixture.session, fixture.mallory, made, 0)
+	require.NoError(t, err)
+	require.Equal(t, 2, counts.notificationCalls)
+
+	// A message arrives, and the next poll after the answer expires finds it
+	first := fixture.receive(t, fixture.alice, testBob, "Bo", 100, "<p>hi</p>", testCarol)
+	require.Equal(t, made, ConversationIDFromKey(ReceivedConversationKey(first)))
+
+	name := fixture.alice.UserID.Hex() + "|" + ReceivedConversationKey(first)
+	fixture.service.groupChecks.missing[name] = time.Now().Add(-2 * missingGroupLifetime)
+
+	change, err := fixture.service.Changed(fixture.session, fixture.alice, made, 0)
+	require.NoError(t, err)
+	require.Equal(t, ConversationChange{Cursor: 100, Changed: true}, change)
+	require.NotContains(t, fixture.service.groupChecks.missing, name, "a thread with messages is no longer missing")
+}
+
+// TestConversation_MissingGroupsStayBounded confirms the table of missing threads cannot grow without limit
+func TestConversation_MissingGroupsStayBounded(t *testing.T) {
+
+	checks := newGroupChecks()
+	now := time.Now()
+
+	for index := 0; index < missingGroupLimit*3; index++ {
+		checks.markMissing(fmt.Sprint(index), now)
+		require.LessOrEqual(t, len(checks.missing), missingGroupLimit)
+	}
+
+	require.True(t, checks.isMissing(fmt.Sprint(missingGroupLimit*3-1), now))
+	require.False(t, checks.isMissing(fmt.Sprint(missingGroupLimit*3-1), now.Add(missingGroupLifetime)), "an old answer expires")
+	require.Empty(t, checks.entries, "made-up IDs never touch the table of real threads")
+
+	var none *groupChecks
+	none.markMissing("x", now)
+	require.False(t, none.isMissing("x", now))
+}
+
+// TestConversation_ReplyToABigGroupIsRefused confirms a reply goes to a group of up to the cap and no more,
+// and that the thread says whether it can be answered from here
+func TestConversation_ReplyToABigGroupIsRefused(t *testing.T) {
+
+	build := func(others int) (*conversationFixture, string) {
+		fixture := newConversationFixture(t)
+		people := make([]string, 0, others)
+		for index := range others {
+			people = append(people, fmt.Sprintf("https://p%d.example/@p", index))
+		}
+		n := fixture.receive(t, fixture.alice, testBob, "Bo", 1000, "<p>hi all</p>", people...)
+		return fixture, ConversationIDFromKey(ReceivedConversationKey(n))
+	}
+
+	// The sender plus nine others is ten people: allowed
+	fixture, id := build(ConversationMaxReplyRecipients - 1)
+	view, err := fixture.service.Thread(fixture.session, fixture.alice, id)
+	require.NoError(t, err)
+	require.True(t, view.CanReply)
+	require.Len(t, view.Participants, ConversationMaxReplyRecipients, "the template can list everyone who gets the reply")
+	require.NoError(t, fixture.service.Send(fixture.session, fixture.alice, id, "ok", ""))
+
+	// One more is not
+	fixture, id = build(ConversationMaxReplyRecipients)
+	view, err = fixture.service.Thread(fixture.session, fixture.alice, id)
+	require.NoError(t, err)
+	require.False(t, view.CanReply)
+	require.Len(t, view.Messages, 1, "it can still be read")
+
+	err = fixture.service.Send(fixture.session, fixture.alice, id, "to everyone", "")
+	require.Equal(t, http.StatusUnprocessableEntity, derp.ErrorCode(err))
+
+	count, err := fixture.session.Collection("Object").Count(exp.All())
+	require.NoError(t, err)
+	require.Zero(t, count, "nothing was sent")
+}
+
+// TestConversation_EditOnlyMessagesInAConversation confirms a User's own object that is not part of a
+// conversation cannot be edited through a message token
+func TestConversation_EditOnlyMessagesInAConversation(t *testing.T) {
+
+	fixture := newConversationFixture(t)
+
+	noRecipients := fixture.send(t, fixture.alice, 1000, "<p>draft</p>", testBob)
+	noRecipients.Permissions = nil
+	require.NoError(t, fixture.session.Collection("Object").Save(&noRecipients, "test"))
+
+	onlyMe := fixture.send(t, fixture.alice, 2000, "<p>note to self</p>", fixture.alice.ProfileURL)
+	onlyMe.Permissions = []string{fixture.alice.ActivityPubURL()}
+	require.NoError(t, fixture.session.Collection("Object").Save(&onlyMe, "test"))
+
+	public := fixture.send(t, fixture.alice, 3000, "<p>to the world</p>", testBob)
+	public.Permissions = []string{vocab.NamespaceActivityStreamsPublic, testBob}
+	require.NoError(t, fixture.session.Collection("Object").Save(&public, "test"))
+
+	article := fixture.send(t, fixture.alice, 4000, "<p>essay</p>", testBob)
+	article.Value[vocab.PropertyType] = vocab.ObjectTypeArticle
+	require.NoError(t, fixture.session.Collection("Object").Save(&article, "test"))
+
+	for name, object := range map[string]model.Object{"no recipients": noRecipients, "only me": onlyMe, "public": public, "article": article} {
+		err := fixture.service.Edit(fixture.session, fixture.alice, object.ObjectID.Hex(), "changed", "")
+		require.Equal(t, http.StatusNotFound, derp.ErrorCode(err), name)
+	}
+
+	require.Empty(t, fixture.edits, "nothing was written")
+
+	// A message in a conversation still edits
+	real := fixture.send(t, fixture.alice, 5000, "<p>hello</p>", testBob)
+	require.NoError(t, fixture.service.Edit(fixture.session, fixture.alice, real.ObjectID.Hex(), "hello again", ""))
+	require.Len(t, fixture.edits, 1)
 }

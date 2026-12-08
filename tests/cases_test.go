@@ -242,6 +242,10 @@ var unpinnedPostReaders = map[string]string{
 	"upload-attachments":         "not pinned: writes the ID, URL, or filename of an uploaded file",
 	"edit-poll":                  "not pinned: builds the poll with model.NewStreamPoll, not through form or schema",
 	"vote-poll":                  "not pinned: writes a ballot through the Poll service",
+	"send-conversation-message":  "not pinned: sends a direct message through service.Conversation, which derives recipients from the thread",
+	"edit-conversation-message":  "not pinned: edits the signed-in User's own message through service.Conversation",
+	"vote-conversation-poll":     "not pinned: writes a ballot through service.Conversation and the Poll service",
+	"mark-conversation-read":     "not pinned: marks the signed-in User's notifications read through service.Conversation",
 }
 
 // newPostCase returns the postCase for a step that applies POST values, or FALSE

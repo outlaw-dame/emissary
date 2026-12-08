@@ -46,6 +46,7 @@ type Conversation struct {
 	loadRemote         func(userID primitive.ObjectID, url string, fresh bool) (streams.Document, error)
 	ownVotes           func(session data.Session, userID primitive.ObjectID, pollIDs []string) map[string]model.PollVote
 	castVote           func(session data.Session, user *model.User, question streams.Document, choices []int) error
+	markRead           func(session data.Session, userID primitive.ObjectID, notificationIDs []primitive.ObjectID, readDate int64) error
 
 	groupChecks *groupChecks // what Changed last learned about each group thread
 }
@@ -59,6 +60,11 @@ const (
 
 	// conversationUnreadScan is the most unread messages MarkRead clears in one request
 	conversationUnreadScan = ConversationMaxPages * ConversationPageSize
+
+	// ConversationMaxReplyRecipients is the most people a reply in the web view is sent to.  A reply goes to
+	// everyone else in the thread, and a sender chooses who that is, so a larger group has to be answered
+	// somewhere that shows the User who will get it.
+	ConversationMaxReplyRecipients = 10
 
 	// conversationWorkers is how many remote messages are fetched at the same time
 	conversationWorkers = 8
@@ -103,6 +109,7 @@ func (service *Conversation) Refresh(factory *Factory) {
 
 	service.ownVotes = service.pollService.OwnVotes
 	service.castVote = service.pollService.VoteRemote
+	service.markRead = service.notificationService.MarkRead
 }
 
 // Close stops any background processes controlled by this service
@@ -172,6 +179,7 @@ func (message ConversationMessage) IsEdited() bool {
 type ConversationView struct {
 	ConversationThread
 	Messages []ConversationMessage
+	CanReply bool  // FALSE when a reply would go to more than ConversationMaxReplyRecipients people.  Participants lists them.
 	Cursor   int64 // When the newest message was saved, in milliseconds, for Changed to compare against
 }
 
@@ -551,7 +559,7 @@ func (service *Conversation) Thread(session data.Session, user *model.User, thre
 		row.Snippet = plainText(string(messages[length-1].HTML))
 	}
 
-	return ConversationView{ConversationThread: row, Messages: messages, Cursor: entries[0].date}, nil
+	return ConversationView{ConversationThread: row, Messages: messages, CanReply: len(members) <= ConversationMaxReplyRecipients, Cursor: entries[0].date}, nil
 }
 
 // Changed reports whether a thread has a newer message than the one the page was drawn with, which it tells
@@ -604,6 +612,12 @@ func (service *Conversation) latestInGroup(session data.Session, user *model.Use
 
 	name := user.UserID.Hex() + "|" + key
 	now := time.Now()
+
+	// A thread that was empty a moment ago is taken as still empty, so a made-up ID costs one full read, not one per poll
+	if service.groupChecks.isMissing(name, now) {
+		return 0, nil
+	}
+
 	check, _ := service.groupChecks.get(name, now)
 	selfURL := user.ActivityPubURL()
 
@@ -637,8 +651,9 @@ func (service *Conversation) latestInGroup(session data.Session, user *model.Use
 
 	latest := max(check.received, check.sent)
 
-	// A thread with no messages is not remembered, so a made-up ID costs nothing to keep
+	// A thread with no messages is remembered as missing for a few seconds, in a table of its own
 	if latest == 0 {
+		service.groupChecks.markMissing(name, now)
 		return 0, nil
 	}
 
@@ -974,6 +989,11 @@ func (service *Conversation) Send(session data.Session, user *model.User, thread
 		return derp.NotFound(location, "Conversation not found")
 	}
 
+	// RULE: The sender of a message picks who else is in its thread, so a reply to a big group is not sent from here
+	if len(recipients) > ConversationMaxReplyRecipients {
+		return derp.BadRequest(location, fmt.Sprintf("A reply from here goes to up to %d people", ConversationMaxReplyRecipients), derp.WithCode(http.StatusUnprocessableEntity))
+	}
+
 	// The reply answers the newest message, which keeps it in the same thread on other servers
 	inReplyTo := ""
 
@@ -1045,6 +1065,12 @@ func (service *Conversation) Edit(session data.Session, user *model.User, token 
 	}
 
 	document := streams.NewDocument(message.Value)
+
+	// RULE: Only a message that belongs to a conversation is edited here: a direct Note or Question that
+	// names someone besides the User, and nothing addressed to the public or to followers
+	if SentConversationKey(message.Permissions, user.ActivityPubURL()) == "" || !slices.Contains(sentMessageTypes, document.Type()) {
+		return derp.NotFound(location, "Message not found")
+	}
 
 	// RULE: A poll's text may be edited, but a poll has nothing to say without its question, as in the API
 	_, isPoll := model.ParseRemotePoll(document)
@@ -1136,17 +1162,21 @@ func (service *Conversation) MarkRead(session data.Session, user *model.User, th
 		return nil
 	}
 
+	// One update for the whole thread, limited to this User's own unread rows
+	ids := make([]primitive.ObjectID, 0, len(messages))
+
 	for index := range messages {
-
-		if messages[index].IsRead() {
-			continue
+		if !messages[index].IsRead() {
+			ids = append(ids, messages[index].NotificationID)
 		}
+	}
 
-		messages[index].MarkRead()
+	if len(ids) == 0 {
+		return nil
+	}
 
-		if err := service.notificationService.Save(session, &messages[index], "Read in the web conversation view"); err != nil {
-			return derp.Wrap(err, location, "Marking message read")
-		}
+	if err := service.markRead(session, user.UserID, ids, time.Now().Unix()); err != nil {
+		return derp.Wrap(err, location, "Marking messages read")
 	}
 
 	return nil
