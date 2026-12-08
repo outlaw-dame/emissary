@@ -36,7 +36,6 @@ type conversationFixture struct {
 	votes   []string // the questions voted on
 	edits   []editCall
 	marks   [][]primitive.ObjectID // the ID list of each batch update the service asked for
-	logged  []primitive.ObjectID   // the User behind each ConversationLog entry the service asked for
 }
 
 func newConversationFixture(t *testing.T) *conversationFixture {
@@ -80,9 +79,6 @@ func newConversationFixture(t *testing.T) *conversationFixture {
 		castVote: func(_ data.Session, _ *model.User, question streams.Document, _ []int) error {
 			fixture.votes = append(fixture.votes, question.ID())
 			return nil
-		},
-		appendLog: func(_ data.Session, userID primitive.ObjectID) {
-			fixture.logged = append(fixture.logged, userID)
 		},
 		// Stands in for Notification.MarkRead, which needs MongoDB.  It keeps the same rule: only the User's own unread rows.
 		markRead: func(session data.Session, userID primitive.ObjectID, ids []primitive.ObjectID, readDate int64) error {

@@ -2,14 +2,12 @@ package queries
 
 import (
 	"context"
-	"errors"
 
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/benpate/data"
 	"github.com/benpate/derp"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
-	"go.mongodb.org/mongo-driver/mongo"
 )
 
 /******************************************
@@ -51,44 +49,11 @@ func AppendConversationLog(ctx context.Context, session data.Session, userID pri
 // counter, the oldest retained sequence, and at most `limit` entries numbered above `after`, oldest first.
 // A User whose conversations never changed gets an empty page, not an error.
 func LoadConversationLogAfter(ctx context.Context, session data.Session, userID primitive.ObjectID, after int64, limit int) (model.ConversationLogPage, error) {
-
-	const location = "queries.LoadConversationLogAfter"
-
-	collection := mongoCollection(session.Collection(ConversationLogCollection))
-
-	if collection == nil {
-		return model.ConversationLogPage{}, derp.Internal(location, "Collection must be a MongoDB collection")
-	}
-
-	result := model.ConversationLogPage{}
-
-	if err := collection.FindOne(ctx, bson.M{"_id": userID}, logPageProjection(after, limit)).Decode(&result); err != nil {
-
-		if errors.Is(err, mongo.ErrNoDocuments) {
-			return model.ConversationLogPage{}, nil
-		}
-
-		return model.ConversationLogPage{}, derp.Wrap(err, location, "Loading conversation log page", userID)
-	}
-
-	return result, nil
+	return loadLogAfter(ctx, session, ConversationLogCollection, userID, after, limit)
 }
 
 // DeleteConversationLog removes the User's conversation log. Its next change starts a new log from 1, and
 // every browser still holding an offset into the old one is told it is gone.
 func DeleteConversationLog(ctx context.Context, session data.Session, userID primitive.ObjectID) error {
-
-	const location = "queries.DeleteConversationLog"
-
-	collection := mongoCollection(session.Collection(ConversationLogCollection))
-
-	if collection == nil {
-		return derp.Internal(location, "Collection must be a MongoDB collection")
-	}
-
-	if _, err := collection.DeleteOne(ctx, bson.M{"_id": userID}); err != nil {
-		return derp.Wrap(err, location, "Deleting conversation log", userID)
-	}
-
-	return nil
+	return deleteLog(ctx, session, ConversationLogCollection, userID)
 }

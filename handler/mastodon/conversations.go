@@ -256,17 +256,17 @@ func PostConversationRead(serverFactory *server.Factory) func(model.Authorizatio
 			return struct{}{}, derp.Wrap(err, location, "Finding conversation", t.ID, derp.WithBadRequest())
 		}
 
+		// One update for the thread, limited to this User's own unread rows (which also tells their open conversation views)
+		unread := make([]primitive.ObjectID, 0, len(messages))
+
 		for index := range messages {
-
-			if messages[index].IsRead() {
-				continue
+			if !messages[index].IsRead() {
+				unread = append(unread, messages[index].NotificationID)
 			}
+		}
 
-			messages[index].MarkRead()
-
-			if err := factory.Notification().Save(session, &messages[index], "Read via Mastodon API"); err != nil {
-				return struct{}{}, derp.Wrap(err, location, "Marking message read", t.ID)
-			}
+		if err := factory.Notification().MarkRead(session, auth.UserID, unread, time.Now().Unix()); err != nil {
+			return struct{}{}, derp.Wrap(err, location, "Marking messages read", t.ID)
 		}
 
 		return struct{}{}, nil

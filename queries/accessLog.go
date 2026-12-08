@@ -52,51 +52,62 @@ func AppendAccessLog(ctx context.Context, session data.Session, identityID primi
 // the oldest retained sequence, and at most `limit` entries numbered above `after`, oldest first.
 // An Identity whose access never changed gets an empty page, not an error.
 func LoadAccessLogAfter(ctx context.Context, session data.Session, identityID primitive.ObjectID, after int64, limit int) (model.AccessLogPage, error) {
-
-	const location = "queries.LoadAccessLogAfter"
-
-	collection := mongoCollection(session.Collection(AccessLogCollection))
-
-	if collection == nil {
-		return model.AccessLogPage{}, derp.Internal(location, "Collection must be a MongoDB collection")
-	}
-
-	result := model.AccessLogPage{}
-
-	if err := collection.FindOne(ctx, bson.M{"_id": identityID}, logPageProjection(after, limit)).Decode(&result); err != nil {
-
-		if errors.Is(err, mongo.ErrNoDocuments) {
-			return model.AccessLogPage{}, nil
-		}
-
-		return model.AccessLogPage{}, derp.Wrap(err, location, "Loading access log page", identityID)
-	}
-
-	return result, nil
+	return loadLogAfter(ctx, session, AccessLogCollection, identityID, after, limit)
 }
 
 // DeleteAccessLog removes the Identity's access log. Its next change starts a new log from 1, and every
 // browser still holding an offset into the old one is told it is gone.
 func DeleteAccessLog(ctx context.Context, session data.Session, identityID primitive.ObjectID) error {
-
-	const location = "queries.DeleteAccessLog"
-
-	collection := mongoCollection(session.Collection(AccessLogCollection))
-
-	if collection == nil {
-		return derp.Internal(location, "Collection must be a MongoDB collection")
-	}
-
-	if _, err := collection.DeleteOne(ctx, bson.M{"_id": identityID}); err != nil {
-		return derp.Wrap(err, location, "Deleting access log", identityID)
-	}
-
-	return nil
+	return deleteLog(ctx, session, AccessLogCollection, identityID)
 }
 
 /******************************************
  * Shared by every per-owner log
  ******************************************/
+
+// loadLogAfter returns one page of the log document `ownerID` in `collectionName` (a log whose entries are a
+// number and a date) for a reader at `after`. An owner whose log was never written gets an empty page, not an error.
+func loadLogAfter(ctx context.Context, session data.Session, collectionName string, ownerID primitive.ObjectID, after int64, limit int) (model.AccessLogPage, error) {
+
+	const location = "queries.loadLogAfter"
+
+	collection := mongoCollection(session.Collection(collectionName))
+
+	if collection == nil {
+		return model.AccessLogPage{}, derp.Internal(location, "Collection must be a MongoDB collection", collectionName)
+	}
+
+	result := model.AccessLogPage{}
+
+	if err := collection.FindOne(ctx, bson.M{"_id": ownerID}, logPageProjection(after, limit)).Decode(&result); err != nil {
+
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			return model.AccessLogPage{}, nil
+		}
+
+		return model.AccessLogPage{}, derp.Wrap(err, location, "Loading log page", collectionName, ownerID)
+	}
+
+	return result, nil
+}
+
+// deleteLog removes the log document `ownerID` in `collectionName`.
+func deleteLog(ctx context.Context, session data.Session, collectionName string, ownerID primitive.ObjectID) error {
+
+	const location = "queries.deleteLog"
+
+	collection := mongoCollection(session.Collection(collectionName))
+
+	if collection == nil {
+		return derp.Internal(location, "Collection must be a MongoDB collection", collectionName)
+	}
+
+	if _, err := collection.DeleteOne(ctx, bson.M{"_id": ownerID}); err != nil {
+		return derp.Wrap(err, location, "Deleting log", collectionName, ownerID)
+	}
+
+	return nil
+}
 
 // appendLog appends one entry to the log document `ownerID` in `collectionName`, and returns the sequence it
 // was given. The entry's fields must already be wrapped in $literal; appendLog adds its `seq`. It is safe with

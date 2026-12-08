@@ -3,6 +3,7 @@ package service
 import (
 	"iter"
 	"math"
+	"slices"
 
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/queries"
@@ -118,14 +119,29 @@ func (service *Notification) Save(session data.Session, notification *model.Noti
 	return nil
 }
 
-// Delete removes an Notification from the database (virtual/soft delete)
+// Delete removes an Notification from the database (virtual/soft delete).  A direct message that goes away
+// is announced to the User's conversation views.
 func (service *Notification) Delete(session data.Session, notification *model.Notification, note string) error {
 
 	const location = "service.Notification.Delete"
 
-	// Delete this Notification
-	if err := service.collection(session).Delete(notification, note); err != nil {
+	if err := service.remove(session, notification, note); err != nil {
 		return derp.Wrap(err, location, "Deleting Notification", notification)
+	}
+
+	if notification.Type == model.NotificationTypeDirect {
+		appendConversationLog(session, service.queue, service.host, notification.UserID)
+	}
+
+	return nil
+}
+
+// remove soft-deletes a Notification without announcing it.  Callers that delete many at once use it, and
+// announce once at the end.
+func (service *Notification) remove(session data.Session, notification *model.Notification, note string) error {
+
+	if err := service.collection(session).Delete(notification, note); err != nil {
+		return derp.Wrap(err, "service.Notification.remove", "Deleting Notification", notification)
 	}
 
 	return nil
@@ -331,12 +347,17 @@ func (service *Notification) MarkAllRead(session data.Session, userID primitive.
 		return derp.Wrap(err, location, "Marking notifications read", userID)
 	}
 
+	// Direct messages are part of "all" and of the mention tab, so the User's conversation views drop their unread marks
+	if len(types) == 0 || slices.Contains(types, model.NotificationTypeDirect) {
+		appendConversationLog(session, service.queue, service.host, userID)
+	}
+
 	return nil
 }
 
 // MarkRead sets the readDate on the listed Notifications, in one update.  Only Notifications that belong to
 // the provided User and are still unread are touched, so a list of IDs that includes someone else's changes
-// nothing of theirs.
+// nothing of theirs.  Its callers read direct messages, so it announces the change to the User's conversation views.
 func (service *Notification) MarkRead(session data.Session, userID primitive.ObjectID, notificationIDs []primitive.ObjectID, readDate int64) error {
 
 	const location = "service.Notification.MarkRead"
@@ -355,6 +376,8 @@ func (service *Notification) MarkRead(session data.Session, userID primitive.Obj
 	if err := queries.RawUpdate(session.Context(), service.collection(session), criteria, update); err != nil {
 		return derp.Wrap(err, location, "Marking notifications read", userID)
 	}
+
+	appendConversationLog(session, service.queue, service.host, userID)
 
 	return nil
 }
@@ -433,10 +456,18 @@ func (service *Notification) DeleteByUserID(session data.Session, userID primiti
 		return derp.Wrap(err, location, "Querying Notifications by UserID", userID)
 	}
 
+	deletedDirect := false
+
 	for notification := range rangeFunc {
-		if err := service.Delete(session, &notification, note); err != nil {
+		if err := service.remove(session, &notification, note); err != nil {
 			return derp.Wrap(err, location, "Deleting Notification", notification)
 		}
+
+		deletedDirect = deletedDirect || (notification.Type == model.NotificationTypeDirect)
+	}
+
+	if deletedDirect {
+		appendConversationLog(session, service.queue, service.host, userID)
 	}
 
 	return nil
@@ -486,11 +517,6 @@ func (service *Notification) DeleteByActivityID(session data.Session, userID pri
 
 	if err := service.Delete(session, &notification, note); err != nil {
 		return derp.Wrap(err, location, "Deleting Notification", notification)
-	}
-
-	// A retracted direct message leaves the conversation view
-	if notification.Type == model.NotificationTypeDirect {
-		appendConversationLog(session, service.queue, service.host, userID)
 	}
 
 	return nil
@@ -551,7 +577,7 @@ func (service *Notification) DeleteByObjectURL(session data.Session, userID prim
 	deletedDirect := false
 
 	for notification := range rangeFunc {
-		if err := service.Delete(session, &notification, note); err != nil {
+		if err := service.remove(session, &notification, note); err != nil {
 			return derp.Wrap(err, location, "Deleting Notification", notification)
 		}
 
