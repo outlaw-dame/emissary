@@ -40,7 +40,8 @@ func TestUnreadCountTypes(t *testing.T) {
 
 	// exclude_types[] removes, and still never adds an unlisted type
 	excluded := unreadCountTypes(nil, []string{"favourite", "reblog"})
-	require.ElementsMatch(t, []string{model.NotificationTypeDirect, model.NotificationTypeMention, model.NotificationTypeReply, model.NotificationTypeFollow, model.NotificationTypePoll}, excluded)
+	require.ElementsMatch(t, []string{model.NotificationTypeDirect, model.NotificationTypeMention, model.NotificationTypeReply, model.NotificationTypeFollow, model.NotificationTypePoll, model.NotificationTypeQuote}, excluded)
+	require.ElementsMatch(t, []string{model.NotificationTypeQuote}, unreadCountTypes([]string{"quote"}, nil))
 	require.NotContains(t, excluded, model.NotificationTypeRecommend)
 
 	// A filter that names no listed type counts nothing

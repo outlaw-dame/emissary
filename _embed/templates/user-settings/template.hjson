@@ -1123,6 +1123,8 @@
 							{type:"toggle", path:"privacyOptOut", options:{true-text:"YES. Ask that my content not be sold or shared", false-text:"NO. Do not send this request.", "show-if-option":"show-gpc"}}
 							{type:"html", description:"<div class='text-lg bold'>Publication Recommendations</div>Publications on this server can keep a list of other publications they recommend to their readers. When you turn this off, no publication can add you to its list, and you disappear from every list you are already on. You can also remove yourself from any one list."}
 							{type:"toggle", path:"allowRecommend", options:{true-text:"YES. Let publications recommend me", false-text:"NO. DO NOT let publications recommend me."}}
+							{type:"html", description:"<div class='text-lg bold'>Who Can Quote My New Posts</div>Other people can quote your public posts with their own commentary, and you are asked first, automatically. This sets who is approved for the posts you write from now on. A post can choose its own, and you can take any post out of a quote later."}
+							{type:"select", path:"quotePolicy", options:{enum:[{value:"everyone", label:"Anyone"}, {value:"followers", label:"Followers only"}, {value:"nobody", label:"Just me"}]}}
 							{type:"html", description:"<div class='text-lg bold'>Bridge to Bluesky</div>When you enable this option, your profile and posts will be connected to ATProto networks (like BlueSky, BlackSky, EuroSky, and others) via <a href='https://fed.brid.gy'>Bridgy Fed</a>.",  options:{"show-if-option":"show-bluesky"}}
 							{type:"toggle", path:"isBridgeBluesky", options:{true-text:"YES. Show my posts on BlueSky", false-text:"NO. DO NOT show my posts on BlueSky.", "show-if-option":"show-bluesky"}}
 						]	

@@ -151,6 +151,9 @@ func New(stepInfo mapof.Any, funcMap template.FuncMap) (Step, error) {
 	case "remove-feature-self":
 		return NewRemoveFeatureSelf(stepInfo)
 
+	case "detach-quote":
+		return NewDetachQuote(stepInfo)
+
 	case "edit-poll":
 		return NewEditPoll(stepInfo)
 

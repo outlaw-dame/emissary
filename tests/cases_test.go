@@ -229,6 +229,7 @@ var unpinnedPostReaders = map[string]string{
 	"follow-tags":                "not pinned: follows hashtags through the TagFollow service",
 	"remove-recommendation-self": "not pinned: marks a Recommendation removed through service.Recommendation",
 	"remove-feature-self":        "not pinned: revokes a FeatureAuthorization through service.FeatureAuthorization",
+	"detach-quote":               "not pinned: revokes a QuoteAuthorization through service.QuoteAuthorization",
 	"require-password":           "not pinned: checks a password against the database",
 	"set-circle-sharing":         "not pinned: reads circle IDs that must exist in the database",
 	"set-password":               "not pinned: hashes and stores a password through the User service",

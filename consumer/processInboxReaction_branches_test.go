@@ -20,6 +20,9 @@ type fakeReactionDeps struct {
 	responses    []string
 	newsItems    []string
 	originTypes  []string
+	quotes       []string
+	signers      []string // The signed actor each quote was bound to
+	localQuote   bool
 }
 
 func (deps *fakeReactionDeps) LoadDocument(_ primitive.ObjectID, url string) (streams.Document, error) {
@@ -40,6 +43,12 @@ func (deps *fakeReactionDeps) LoadFollowing(_ primitive.ObjectID, followingID pr
 	}
 	following.FollowingID = followingID
 	return nil
+}
+
+func (deps *fakeReactionDeps) ReceiveQuoteAnnounce(_ *model.User, signedActorID string, announce streams.Document, quoted streams.Document) (bool, error) {
+	deps.quotes = append(deps.quotes, announce.ID()+" quotes "+quoted.ID())
+	deps.signers = append(deps.signers, signedActorID)
+	return deps.localQuote, nil
 }
 
 func (deps *fakeReactionDeps) SaveNewsItem(_ *model.Following, document streams.Document, originType string) error {
@@ -103,6 +112,35 @@ func TestProcessInboxReaction_Branches(t *testing.T) {
 		require.Equal(t, queue.Success().Status, processInboxReaction(deps, &user, args(true)).Status)
 		require.Equal(t, []string{post}, deps.responses)
 		require.Empty(t, deps.newsItems)
+	})
+}
+
+// TestProcessInboxReaction_QuoteAnnounce drives an FEP-dd4b quote (an Announce with commentary): the Announce
+// itself reaches the newsfeed as a post quoting the object, a quote of a remote post is still counted as a share,
+// and a quote of a local post is recorded (or refused) by its policy alone
+func TestProcessInboxReaction_QuoteAnnounce(t *testing.T) {
+
+	user := model.NewUser()
+	post := "https://remote.example/posts/1"
+	announce := "https://remote.example/announces/1"
+
+	args := mapof.Any{"objectId": post, "activityId": announce, "activityType": vocab.ActivityTypeAnnounce, "originType": model.OriginTypeAnnounce, "followingId": primitive.NewObjectID().Hex(), "quote": true, "actorId": "https://remote.example/users/alice"}
+
+	t.Run("A quote of a remote post is a share, and its own post in the newsfeed", func(t *testing.T) {
+		deps := &fakeReactionDeps{}
+		require.Equal(t, queue.Success().Status, processInboxReaction(deps, &user, args).Status)
+		require.Equal(t, []string{announce + " quotes " + post}, deps.quotes)
+		require.Equal(t, []string{post}, deps.responses)
+		require.Equal(t, []string{announce}, deps.newsItems, "the Announce, with its commentary, is the newsfeed item")
+		require.Equal(t, []string{model.OriginTypePrimary}, deps.originTypes)
+	})
+
+	t.Run("A quote of a local post is recorded by its policy, never as a bare share", func(t *testing.T) {
+		deps := &fakeReactionDeps{localQuote: true}
+		require.Equal(t, queue.Success().Status, processInboxReaction(deps, &user, args).Status)
+		require.Empty(t, deps.responses, "the quote service decided whether it joins the shares collection")
+		require.Equal(t, []string{"https://remote.example/users/alice"}, deps.signers, "the quote is bound to the signed sender the inbox recorded")
+		require.Equal(t, []string{announce}, deps.newsItems)
 	})
 }
 

@@ -47,6 +47,14 @@ func (service *Notification) NotifyFromActivity(session data.Session, user *mode
 		return service.notifyFromCreateOrUpdate(session, user, activity)
 
 	case vocab.ActivityTypeLike, vocab.ActivityTypeDislike, vocab.ActivityTypeAnnounce:
+
+		// RULE: An Announce with commentary is an FEP-dd4b quote, not a boost.  It notifies (QUOTE) only once
+		// the quoted Stream's policy approves it, which ProcessInboxReaction decides
+		// (QuoteAuthorization.ReceiveQuoteAnnounce), so nothing is notified here.
+		if IsQuoteAnnounce(activity) {
+			return nil
+		}
+
 		// The reacted-to object must be a local Stream owned by this user.
 		if stream := model.NewStream(); service.loadLocalStreamOwnedBy(session, activity.Object().ID(), user, &stream) {
 			return service.NotifyReaction(session, user, activity, &stream)
