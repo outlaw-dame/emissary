@@ -12,8 +12,12 @@ const (
 	// read from the top again.  It bounds how stale a deleted message can leave the answer.
 	groupCheckLifetime = 2 * time.Minute
 
-	// missingGroupLifetime is how long a group thread that had no messages is taken as still having none.  A
-	// message that arrives in that time shows up on the next poll after it, so the cost is a few seconds' delay.
+	// missingGroupLifetime is how long a group thread that had no messages is taken as still having none.  It
+	// exists so that a made-up thread ID, asked about over and over, costs one full read rather than one per
+	// request.  The price is that a message arriving in a thread found empty in that time is not seen by a
+	// check made inside it.  A view that refreshes on the conversation stream's entries is told once, so it shows
+	// that message at its next refresh (the next entry, or a reload).  Only a thread that was found empty can
+	// be missed, and a thread with no messages is not one a view is open on.
 	missingGroupLifetime = 10 * time.Second
 
 	// missingGroupLimit is the most missing threads remembered at once
@@ -92,7 +96,7 @@ func (checks *groupChecks) isMissing(name string, now time.Time) bool {
 }
 
 // markMissing remembers that a thread had no messages.  These are kept apart from the real entries, so a User
-// polling made-up IDs can only push out other made-up IDs.
+// asking about made-up IDs can only push out other made-up IDs.
 func (checks *groupChecks) markMissing(name string, now time.Time) {
 
 	if checks == nil {

@@ -120,6 +120,9 @@ func (consumer Consumer) Run(task queue.Task) queue.Result {
 	case "AppendAccessLog":
 		return WithSession(consumer.serverFactory, args, AppendAccessLog)
 
+	case "AppendConversationLog":
+		return WithSession(consumer.serverFactory, args, AppendConversationLog)
+
 	case "AppendNotificationLog":
 		return WithSession(consumer.serverFactory, args, AppendNotificationLog)
 

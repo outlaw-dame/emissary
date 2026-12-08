@@ -202,8 +202,11 @@ func (service *Object) CreateAddressed(session data.Session, userID primitive.Ob
 	return objectURL, activityURL, nil
 }
 
-// publishDirectMessageSent sends a realtime nudge for a User's new direct message, published post-commit and inline
+// publishDirectMessageSent sends a realtime nudge for a User's new or edited direct message, published
+// post-commit and inline, and adds an entry to their ConversationLog for the conversation views that follow it
 func (service *Object) publishDirectMessageSent(session data.Session, object *model.Object) {
+
+	appendConversationLog(session, service.queue, service.host, object.UserID)
 
 	// Post-commit, so the nudge cannot arrive before the Object is visible; inline, because the
 	// broker holds live sockets in this process

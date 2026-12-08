@@ -299,3 +299,19 @@ func urlPath(t *testing.T, value string) string {
 
 	return parsed.Path
 }
+
+// TestRoutes_ConversationStream asserts the conversation stream answers GET and HEAD at its one fixed path.
+// Who may read it is not decided here: GetConversationStream takes the signed-in *model.User, so the compiler
+// only lets it be registered through handler.WithAuthenticatedUser, and the path names no User.
+func TestRoutes_ConversationStream(t *testing.T) {
+
+	e := makeTestRoutes()
+
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		require.Equal(t, "/@me/streams/conversations", matchedRoute(e, method, "/@me/streams/conversations"), method)
+	}
+
+	// Another User's ID in place of "me" does not reach the stream
+	other := "/@" + primitive.NewObjectID().Hex() + "/streams/conversations"
+	require.NotEqual(t, "/@me/streams/conversations", matchedRoute(e, http.MethodGet, other))
+}

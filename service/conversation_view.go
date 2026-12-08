@@ -613,7 +613,7 @@ func (service *Conversation) latestInGroup(session data.Session, user *model.Use
 	name := user.UserID.Hex() + "|" + key
 	now := time.Now()
 
-	// A thread that was empty a moment ago is taken as still empty, so a made-up ID costs one full read, not one per poll
+	// A thread that was empty a moment ago is taken as still empty, so a made-up ID costs one full read, not one per request
 	if service.groupChecks.isMissing(name, now) {
 		return 0, nil
 	}

@@ -364,6 +364,9 @@ func (factory *Factory) Refresh(newConfig config.Domain, attachmentOriginals afe
 		// Wake durable access streams when any server appends to an Identity's AccessLog
 		go queries.WatchAccessLog(refreshContext, factory.server, factory.sseUpdateChannel)
 
+		// Wake durable conversation streams when any server appends to a User's ConversationLog
+		go queries.WatchConversationLog(refreshContext, factory.server, factory.sseUpdateChannel)
+
 		// Watch for updates to the Domain record, which may be saved by another server
 		go queries.WatchDomain(refreshContext, factory.server, factory.domainService.publish)
 

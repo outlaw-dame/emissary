@@ -627,6 +627,8 @@ func makeApplicationRoutes(factory *server.Factory, e *echo.Echo) {
 
 	e.GET("/@me/streams/notifications", handler.WithAuthenticatedUser(factory, handler.GetNotificationStream))
 	e.HEAD("/@me/streams/notifications", handler.WithAuthenticatedUser(factory, handler.GetNotificationStream))
+	e.GET("/@me/streams/conversations", handler.WithAuthenticatedUser(factory, handler.GetConversationStream))
+	e.HEAD("/@me/streams/conversations", handler.WithAuthenticatedUser(factory, handler.GetConversationStream))
 	e.GET("/@guest/streams/access", handler.WithFactory(factory, handler.GetAccessStream))
 	e.HEAD("/@guest/streams/access", handler.WithFactory(factory, handler.GetAccessStream))
 	e.GET("/@me/sse", handler.WithAuthenticatedUser(factory, handler.ServerSentEvent_Me))

@@ -479,12 +479,7 @@ func (service *User) Delete(session data.Session, user *model.User, note string)
 		return derp.Wrap(err, location, "Deleting User's external connections", user.UserID, note)
 	}
 
-	// Delete the User's notification log (the durable stream behind /@me/streams/notifications).  It holds
-	// only pointers to Notifications, so it is removed outright rather than recycled, and a failure is
-	// reported without stopping the deletion: an orphaned log is never read again, and costs one document.
-	if err := queries.DeleteNotificationLog(session.Context(), session, user.UserID); err != nil {
-		derp.Report(derp.Wrap(err, location, "Deleting User's notification log", user.UserID, note))
-	}
+	service.deleteStreamLogs(session, user, note)
 
 	// Delete the User from the database
 	if err := service.collection(session).Delete(user, note); err != nil {
@@ -929,6 +924,23 @@ func (service *User) SetOwner(session data.Session, owner config.Owner) error {
 	}
 
 	return nil
+}
+
+// deleteStreamLogs removes the User's durable stream logs: the notification log (behind /@me/streams/notifications)
+// and the conversation log (behind /@me/streams/conversations).  They hold only pointers and counters, so they are
+// removed outright rather than recycled.  A failure is reported without stopping the deletion: an orphaned log is
+// never read again, and costs one document.
+func (service *User) deleteStreamLogs(session data.Session, user *model.User, note string) {
+
+	const location = "service.User.deleteStreamLogs"
+
+	if err := queries.DeleteNotificationLog(session.Context(), session, user.UserID); err != nil {
+		derp.Report(derp.Wrap(err, location, "Deleting User's notification log", user.UserID, note))
+	}
+
+	if err := queries.DeleteConversationLog(session.Context(), session, user.UserID); err != nil {
+		derp.Report(derp.Wrap(err, location, "Deleting User's conversation log", user.UserID, note))
+	}
 }
 
 // DeleteImage removes the User's banner image and clears the reference to it.

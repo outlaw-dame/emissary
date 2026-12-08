@@ -3,7 +3,6 @@ package handler
 import (
 	"context"
 	"encoding/json"
-	"math"
 	"net/http"
 	"sync"
 
@@ -57,14 +56,7 @@ func (reader notificationLogReader) Read(ctx context.Context, after uint64, limi
 
 	const location = "handler.notificationLogReader.Read"
 
-	// RULE: No sequence exceeds MaxInt64, so a larger offset is past the tail whatever it is
-	afterSequence := int64(math.MaxInt64)
-
-	if after < math.MaxInt64 {
-		afterSequence = int64(after)
-	}
-
-	page, err := reader.service.LoadLogAfter(ctx, reader.session, reader.userID, afterSequence, limit)
+	page, err := reader.service.LoadLogAfter(ctx, reader.session, reader.userID, logOffset(after), limit)
 
 	if err != nil {
 		return durablestream.Batch{}, derp.Wrap(err, location, "Loading notification log", reader.userID)

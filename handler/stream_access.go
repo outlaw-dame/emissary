@@ -57,8 +57,9 @@ type accessLogReader struct {
 	identityID primitive.ObjectID
 }
 
-// accessLogMessage is the JSON a browser receives for each entry. It says only that access changed, and when.
-type accessLogMessage struct {
+// contentFreeLogMessage is the JSON a browser receives for each entry of a log that carries no content
+// (the access and conversation logs). It says only that something changed, and when.
+type contentFreeLogMessage struct {
 	Sequence   int64 `json:"seq"`
 	CreateDate int64 `json:"createDate"`
 }
@@ -68,25 +69,30 @@ func (reader accessLogReader) Read(ctx context.Context, after uint64, limit int)
 
 	const location = "handler.accessLogReader.Read"
 
-	// RULE: No sequence exceeds MaxInt64, so a larger offset is past the tail whatever it is
-	afterSequence := int64(math.MaxInt64)
-
-	if after < math.MaxInt64 {
-		afterSequence = int64(after)
-	}
-
-	page, err := queries.LoadAccessLogAfter(ctx, reader.session, reader.identityID, afterSequence, limit)
+	page, err := queries.LoadAccessLogAfter(ctx, reader.session, reader.identityID, logOffset(after), limit)
 
 	if err != nil {
 		return durablestream.Batch{}, derp.Wrap(err, location, "Loading access log", reader.identityID)
 	}
 
-	return accessLogBatch(page, after, limit), nil
+	return contentFreeLogBatch(page, after, limit), nil
 }
 
-// accessLogBatch turns a loaded page into the batch a reader at `after` should receive. The page is already
+// logOffset converts a stream offset into the sequence to read after.  No sequence exceeds MaxInt64, so a
+// larger offset is past the tail whatever it is.
+func logOffset(after uint64) int64 {
+
+	if after < math.MaxInt64 {
+		return int64(after)
+	}
+
+	return math.MaxInt64
+}
+
+// contentFreeLogBatch turns a loaded page into the batch a reader at `after` should receive. The access log
+// and the conversation log share it, because their entries have the same two fields. The page is already
 // filtered in the database; this filters again so the batch is right for any page it is given.
-func accessLogBatch(page model.AccessLogPage, after uint64, limit int) durablestream.Batch {
+func contentFreeLogBatch(page model.AccessLogPage, after uint64, limit int) durablestream.Batch {
 
 	result := durablestream.Batch{}
 
@@ -108,7 +114,7 @@ func accessLogBatch(page model.AccessLogPage, after uint64, limit int) durablest
 			continue
 		}
 
-		encoded, err := json.Marshal(accessLogMessage{Sequence: entry.Sequence, CreateDate: entry.CreateDate})
+		encoded, err := json.Marshal(contentFreeLogMessage{Sequence: entry.Sequence, CreateDate: entry.CreateDate})
 
 		if err != nil {
 			continue // a struct of ints always marshals; this is only defensive

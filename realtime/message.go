@@ -103,6 +103,17 @@ func NewMessage_AccessLog(identityID primitive.ObjectID) Message {
 	}
 }
 
+// NewMessage_ConversationLog creates the wake-up sent when a User's ConversationLog has a new entry.
+// Only durable-stream readers subscribe to it; the browser never sees this message itself.
+func NewMessage_ConversationLog(userID primitive.ObjectID) Message {
+	return Message{
+		ObjectID: userID,
+		Topic:    TopicConversationLog,
+		Event:    "conversation-log", // RULE: Never "" -- an empty event fires every sse:message trigger
+		Data:     "conversation log",
+	}
+}
+
 // NewMessage_NewsItem creates a new realtime message sent when a NewsItem is added to a User's home timeline
 func NewMessage_NewsItem(userID primitive.ObjectID) Message {
 	return Message{
