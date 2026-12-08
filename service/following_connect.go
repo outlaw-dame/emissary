@@ -285,9 +285,9 @@ func (service *Following) ResendUnacceptedFollow(session data.Session, following
 	return true
 }
 
-// Resume re-activates a BLOCKED Following on the user's explicit re-follow (R8): ActivityPub rows
-// re-send their Follow request (an Undo/Follow went out when the row was blocked), poll rows simply
-// resume polling. Never called by the restore pass -- re-following is a user decision.
+// Resume re-activates a BLOCKED Following on the user's explicit re-follow (R8): ActivityPub rows and
+// rows still waiting on an answer re-send their Follow request (an Undo/Follow went out when the row
+// was blocked), poll rows simply resume polling. Never called by the restore pass -- re-following is a user decision.
 func (service *Following) Resume(session data.Session, following *model.Following) error {
 
 	const location = "service.Following.Resume"
@@ -309,18 +309,25 @@ func (service *Following) Resume(session data.Session, following *model.Followin
 		return derp.Validation("You have blocked this account. Remove the block rule before following it.")
 	}
 
-	// Re-send the ActivityPub Follow request (poll rows have nothing to send)
-	if following.Method == model.FollowingMethodActivityPub {
-
-		localActor, err := service.userService.ActivityPubActor(session, following.UserID)
-
-		if err != nil {
-			return derp.Wrap(err, location, "Getting ActivityPub actor", following.UserID)
-		}
-
-		service.outboxService.SendFollow(session, localActor.ActorID(), service.ActivityPubID(following), following.ProfileURL)
-	}
+	service.resendFollowOnResume(session, following)
 
 	// Back to LOADING: the Accept handler (or the next poll) promotes it to SUCCESS from here
 	return service.SetStatusLoading(session, following)
+}
+
+// resendFollowOnResume sends the Follow again for a row that is being resumed.  Two kinds of row had a
+// Follow out when they were blocked, and an Undo went after it: an accepted one (method ACTIVITYPUB)
+// and one still waiting for an answer (no method yet, but a resolved actor).  Both need a fresh Follow
+// now, with the same id so a later Accept still names this record.  Rows polled over RSS or similar
+// have nobody to ask.
+func (service *Following) resendFollowOnResume(session data.Session, following *model.Following) {
+
+	accepted := following.Method == model.FollowingMethodActivityPub
+	pending := following.Method == "" && following.ProfileURL != ""
+
+	if !accepted && !pending {
+		return
+	}
+
+	service.outboxService.SendFollow(session, service.ActivityPubActorID(following), service.ActivityPubID(following), service.followObject(following))
 }

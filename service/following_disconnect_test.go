@@ -158,3 +158,58 @@ func TestFollowing_FollowExisting_LeavesFollowsAlone(t *testing.T) {
 
 	require.Empty(t, tasks.Drain())
 }
+
+// TestFollowing_ResendFollowOnResume covers which blocked rows get a Follow when the user follows
+// again.  A request that was still pending when it was blocked used to get nothing until a poll.
+func TestFollowing_ResendFollowOnResume(t *testing.T) {
+
+	// Pending: no method yet, but the actor is resolved
+	t.Run("pending row sends its Follow at once", func(t *testing.T) {
+		service, session, tasks := newAcceptTestService()
+		following := pendingFollowing()
+		following.Status = model.FollowingStatusBlocked
+
+		service.resendFollowOnResume(session, &following)
+
+		queued := tasks.Drain()
+		require.Len(t, queued, 1)
+		require.Equal(t, sender.OutboxSendToAllRecipients, queued[0].Name)
+
+		follow := queued[0].Arguments
+		require.Equal(t, vocab.ActivityTypeFollow, follow.GetString(vocab.PropertyType))
+		require.Equal(t, service.ActivityPubID(&following), follow.GetString(vocab.PropertyID))
+		require.Equal(t, service.ActivityPubActorID(&following), follow.GetString(vocab.PropertyActor))
+		require.Equal(t, "https://relay.example/tag/fediverse", follow.GetString(vocab.PropertyObject))
+		require.Equal(t, []string{"https://relay.example/tag/fediverse"}, follow[vocab.PropertyTo])
+	})
+
+	t.Run("accepted ActivityPub row still sends its Follow", func(t *testing.T) {
+		service, session, tasks := newAcceptTestService()
+		following := pendingFollowing()
+		following.Status = model.FollowingStatusBlocked
+		following.Method = model.FollowingMethodActivityPub
+
+		service.resendFollowOnResume(session, &following)
+		require.Len(t, tasks.Drain(), 1)
+	})
+
+	t.Run("polled row has nobody to ask", func(t *testing.T) {
+		service, session, tasks := newAcceptTestService()
+		following := pendingFollowing()
+		following.Status = model.FollowingStatusBlocked
+		following.Method = model.FollowingMethodPoll
+
+		service.resendFollowOnResume(session, &following)
+		require.Empty(t, tasks.Drain())
+	})
+
+	t.Run("row that never resolved an actor sends nothing", func(t *testing.T) {
+		service, session, tasks := newAcceptTestService()
+		following := pendingFollowing()
+		following.Status = model.FollowingStatusBlocked
+		following.ProfileURL = ""
+
+		service.resendFollowOnResume(session, &following)
+		require.Empty(t, tasks.Drain())
+	})
+}
