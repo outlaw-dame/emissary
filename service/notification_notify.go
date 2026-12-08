@@ -2,6 +2,7 @@ package service
 
 import (
 	"html"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,6 +22,9 @@ import (
 
 // objectSummaryMaxLength caps the length of the plain-text ObjectSummary snapshot
 const objectSummaryMaxLength = 200
+
+// maxDirectParticipants caps how many other recipients a direct message Notification remembers
+const maxDirectParticipants = 50
 
 /******************************************
  * Central Detection Hook
@@ -140,6 +144,7 @@ func (service *Notification) NotifyDirectMessage(session data.Session, user *mod
 	// (see the Subtype note in model/notification_constants.go).  It is stamped here rather than in
 	// notify(), which stamps follow-state for every other type.
 	notification.Subtype = messageCodec(object)
+	notification.Participants = directParticipants(object, user, activity.ActorID())
 
 	// RULE: never snapshot MLS ciphertext as a display summary.  The object's content is an opaque
 	// base64 blob that only the recipient's Conversations client can decrypt, so storing it would
@@ -149,6 +154,34 @@ func (service *Notification) NotifyDirectMessage(session data.Session, user *mod
 	}
 
 	return service.notify(session, user, activity, &notification)
+}
+
+// directParticipants returns the other people a direct message was addressed to: everyone on its
+// recipient lists except the recipient User, its sender, the public collection, and any followers
+// collection.  It is empty for a message sent to this User alone.  The list is capped, because an
+// address list comes from the sender and a message to hundreds of people is not a conversation.
+func directParticipants(object streams.Document, user *model.User, senderURL string) []string {
+
+	var result []string
+
+	for _, recipient := range object.Recipients() {
+
+		if (recipient == "") || (recipient == senderURL) || (recipient == user.ActivityPubURL()) || isBroadcastAddress(recipient) {
+			continue
+		}
+
+		if slices.Contains(result, recipient) {
+			continue
+		}
+
+		result = append(result, recipient)
+
+		if len(result) >= maxDirectParticipants {
+			break
+		}
+	}
+
+	return result
 }
 
 // NotifyMention creates a MENTION notification for the recipient User.

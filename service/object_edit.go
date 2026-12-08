@@ -88,12 +88,19 @@ func DirectUpdate(value mapof.Any) streams.Document {
 func addressesFollowers(document streams.Document) bool {
 
 	for _, recipient := range document.Recipients() {
-		if parsed, err := url.Parse(recipient); err == nil && strings.HasSuffix(strings.TrimSuffix(parsed.Path, "/"), "/followers") {
+		if isFollowersAddress(recipient) {
 			return true
 		}
 	}
 
 	return false
+}
+
+// isFollowersAddress returns TRUE when one recipient is a followers collection
+func isFollowersAddress(recipient string) bool {
+
+	parsed, err := url.Parse(recipient)
+	return (err == nil) && strings.HasSuffix(strings.TrimSuffix(parsed.Path, "/"), "/followers")
 }
 
 // LoadOwnedByURL loads one of a User's own Objects by its URL.  An URL that names another User's

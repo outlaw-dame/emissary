@@ -1,11 +1,7 @@
 package mastodon
 
 import (
-	"cmp"
-	"encoding/base64"
 	"html"
-	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -18,7 +14,6 @@ import (
 	"github.com/benpate/exp"
 	"github.com/benpate/hannibal/streams"
 	"github.com/benpate/hannibal/vocab"
-	"github.com/benpate/rosetta/mapof"
 	"github.com/benpate/toot"
 	"github.com/benpate/toot/object"
 	"github.com/benpate/toot/txn"
@@ -26,153 +21,35 @@ import (
 )
 
 const (
-	conversationIDPrefix = "c_" // Marks a conversation ID, which packs in the other person's profile address
-	conversationScan     = 200  // Most direct messages read to build the list
-	conversationWorkers  = 8    // Conversations built at the same time
+	conversationScan    = service.ConversationScan // Most direct messages read to build the list
+	conversationWorkers = 8                        // Conversations built at the same time
 )
 
-// conversationGroup is the signed-in User's direct messages with one person: the latest one they
-// received from them, and the latest one they sent to them when that is newer.
-type conversationGroup struct {
-	ActorURL string
-	Latest   model.Notification
-	Sent     *sentMessage
-	Unread   bool
-}
+// The grouping of direct messages into conversations is shared with the web conversation view
+// (service/conversation.go), so a conversation means the same thing on both.
+type (
+	conversationGroup = service.ConversationGroup
+	sentMessage       = service.SentMessage
+)
 
-// sentMessage is a direct message the signed-in User sent to one person
-type sentMessage struct {
-	RecipientURL string
-	Date         int64
-	Note         mapof.Any
-}
-
-// latestDate returns when the conversation's newest message, received or sent, was created
-func (group conversationGroup) latestDate() int64 {
-
-	if group.Sent != nil && group.Sent.Date > group.Latest.CreateDate {
-		return group.Sent.Date
-	}
-
-	return group.Latest.CreateDate
-}
-
-// encodeConversationID turns the other person's profile address into a conversation ID.
-func encodeConversationID(actorURL string) string {
-	return conversationIDPrefix + base64.RawURLEncoding.EncodeToString([]byte(actorURL))
-}
-
-// decodeConversationID reverses encodeConversationID, reporting false for anything else.
-func decodeConversationID(id string) (string, bool) {
-
-	encoded, found := strings.CutPrefix(id, conversationIDPrefix)
-
-	if !found {
-		return "", false
-	}
-
-	raw, err := base64.RawURLEncoding.DecodeString(encoded)
-
-	if err != nil || len(raw) == 0 {
-		return "", false
-	}
-
-	return string(raw), true
-}
-
-// groupConversations gathers direct messages (newest first) into one conversation per sender, ordered by
-// each conversation's latest message and stopping at limit. A conversation is unread if any of its messages is.
-func groupConversations(messages []model.Notification, limit int) []conversationGroup {
-
-	result := []conversationGroup{}
-	index := map[string]int{}
-
-	for _, message := range messages {
-
-		actorURL := message.Actor.ProfileURL
-
-		if actorURL == "" {
-			continue
-		}
-
-		position, found := index[actorURL]
-
-		if !found {
-
-			if len(result) >= limit {
-				continue
-			}
-
-			index[actorURL] = len(result)
-			result = append(result, conversationGroup{ActorURL: actorURL, Latest: message})
-			position = len(result) - 1
-		}
-
-		if message.NotRead() {
-			result[position].Unread = true
-		}
-	}
-
-	return result
-}
-
-// addSentMessages merges the User's sent direct messages (newest first) into the received conversations,
-// adding one for a person only messaged while there is room, and orders them newest first
-func addSentMessages(groups []conversationGroup, sent []sentMessage, limit int) []conversationGroup {
-
-	index := make(map[string]int, len(groups))
-
-	for position, group := range groups {
-		index[group.ActorURL] = position
-	}
-
-	for _, message := range sent {
-
-		position, found := index[message.RecipientURL]
-
-		if !found {
-
-			if len(groups) >= limit {
-				continue
-			}
-
-			index[message.RecipientURL] = len(groups)
-			groups = append(groups, conversationGroup{ActorURL: message.RecipientURL, Sent: &message})
-			continue
-		}
-
-		// Only the newest sent message can stand for the conversation
-		if groups[position].Sent == nil && message.Date > groups[position].Latest.CreateDate {
-			groups[position].Sent = &message
-		}
-	}
-
-	slices.SortStableFunc(groups, func(a conversationGroup, b conversationGroup) int {
-		return cmp.Compare(b.latestDate(), a.latestDate())
-	})
-
-	return groups
-}
+var (
+	encodeConversationID = service.EncodeConversationID
+	decodeConversationID = service.DecodeConversationID
+	groupConversations   = service.GroupConversations
+	addSentMessages      = service.AddSentMessages
+	sentTo               = service.SentTo
+)
 
 // sentDirectMessages returns the direct messages a User has sent, newest first, once per recipient.
 func sentDirectMessages(factory *service.Factory, session data.Session, userID primitive.ObjectID) ([]sentMessage, error) {
 
-	criteria := exp.Equal("userId", userID).AndEqual("value.type", vocab.ObjectTypeNote)
-	objects, err := factory.Object().Range(session, criteria, option.SortDesc("createDate"), option.MaxRows(conversationScan))
+	objects, err := factory.Object().QuerySentDirect(session, userID, vocab.ObjectTypeNote)
 
 	if err != nil {
 		return nil, derp.Wrap(err, "handler.mastodon.sentDirectMessages", "Querying sent messages")
 	}
 
-	result := make([]sentMessage, 0)
-
-	for object := range objects {
-		for _, recipient := range object.Permissions {
-			result = append(result, sentMessage{RecipientURL: recipient, Date: object.CreateDate, Note: object.Value})
-		}
-	}
-
-	return result, nil
+	return service.SentMessagesByRecipient(objects), nil
 }
 
 // directMessageStatus builds a Status from what a direct-message notification saved, for when the
@@ -213,7 +90,7 @@ func conversationToToot(factory *service.Factory, session data.Session, auth mod
 
 	var status object.Status
 
-	if group.Sent != nil && group.Sent.Date >= group.latestDate() {
+	if group.Sent != nil && group.Sent.Date >= group.LatestDate() {
 
 		// The User's own message is saved here, so it never needs fetching
 		status = documentToStatus(streams.NewDocument(group.Sent.Note), self)
@@ -429,18 +306,4 @@ func conversationForActor(factory *service.Factory, session data.Session, auth m
 	}
 
 	return conversationToToot(factory, session, auth, groups[0], user.Toot(factory.Host()), newAccountMemo()), nil
-}
-
-// sentTo returns the sent messages addressed to one person
-func sentTo(sent []sentMessage, recipientURL string) []sentMessage {
-
-	result := make([]sentMessage, 0)
-
-	for _, message := range sent {
-		if message.RecipientURL == recipientURL {
-			result = append(result, message)
-		}
-	}
-
-	return result
 }

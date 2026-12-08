@@ -75,12 +75,6 @@ func newDirectActivity(host string, actorURL string, contentHTML string, spoiler
 // declares them.  Nil signals add nothing.
 func newDirectActivityWithSignals(host string, actorURL string, contentHTML string, spoilerText string, inReplyTo string, mentions model.TagList, recipients []string, signals mapof.Any) streams.Document {
 
-	to := make([]any, 0, len(recipients))
-
-	for _, recipient := range recipients {
-		to = append(to, recipient)
-	}
-
 	tags := make([]any, 0, len(mentions))
 
 	for _, mention := range mentions {
@@ -90,37 +84,7 @@ func newDirectActivityWithSignals(host string, actorURL string, contentHTML stri
 	// Link each @mention in the text to its actor, as Mastodon does, so every reader shows them as mentions
 	contentHTML = markMentionLinks(contentHTML, mentionsForDocument(streams.NewDocument(mapof.Any{vocab.PropertyTag: tags})))
 
-	note := mapof.Any{
-		vocab.PropertyType:         vocab.ObjectTypeNote,
-		vocab.PropertyAttributedTo: actorURL,
-		vocab.PropertyContent:      contentHTML,
-		vocab.PropertyPublished:    time.Now().UTC().Format(time.RFC3339),
-		vocab.PropertyTo:           to,
-		vocab.PropertyTag:          tags,
-	}
-
-	if inReplyTo != "" {
-		note[vocab.PropertyInReplyTo] = inReplyTo
-	}
-
-	// Mastodon shows "summary" as the content warning, and reads its own "sensitive" extension
-	if spoilerText != "" {
-		note[vocab.PropertySummary] = spoilerText
-		note[propertySensitive] = true
-	}
-
-	model.ApplyConsentSignals(note, signals)
-
-	activity := mapof.Any{
-		vocab.PropertyType:   vocab.ActivityTypeCreate,
-		vocab.PropertyActor:  actorURL,
-		vocab.PropertyTo:     to,
-		vocab.PropertyObject: note,
-	}
-
-	model.ApplyConsentSignals(activity, model.ActivityConsentSignals(signals))
-
-	return streams.NewDocument(activity)
+	return service.NewDirectActivity(actorURL, contentHTML, spoilerText, inReplyTo, tags, recipients, signals)
 }
 
 // directRecipients returns a direct message's resolved @mention tags and the actor URLs it is

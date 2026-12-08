@@ -292,3 +292,51 @@ func TestQuestionAddressedTo(t *testing.T) {
 	require.False(t, QuestionAddressedTo(question, "https://a.example/users/other/followers"))
 	require.False(t, QuestionAddressedTo(question, ""))
 }
+
+// TestNewRemotePollView: a poll stored as a direct message's Question is drawn by the same rules as a Stream's
+func TestNewRemotePollView(t *testing.T) {
+
+	poll := RemotePoll{
+		URL:         "https://example.com/@a/pub/objects/1",
+		Options:     []string{"Tea", "Coffee"},
+		Counts:      []int{3, 1},
+		VotersCount: 4,
+		EndTime:     pollTestNow.Add(time.Hour),
+	}
+
+	// Someone it was sent to, who has not voted: a ballot, with the counts the author's server reports
+	voter := NewRemotePollView(poll, false, false, true, nil, pollTestNow)
+	require.True(t, voter.CanVote)
+	require.False(t, voter.ShowResults())
+	require.True(t, voter.ShowTotals)
+	require.Equal(t, 4, voter.VotersCount)
+	require.Equal(t, 75, voter.Options[0].Percent)
+
+	// Once they voted: results, with their own choice
+	voted := NewRemotePollView(poll, false, false, true, []int{1}, pollTestNow)
+	require.False(t, voted.CanVote)
+	require.True(t, voted.ShowResults())
+	require.True(t, voted.Options[1].Chosen)
+	require.Equal(t, []int{1}, voted.Toot("p").OwnVotes)
+
+	// The author has voted by writing it, and sees counts they hid from everyone else
+	hidden := NewRemotePollView(poll, true, true, true, nil, pollTestNow)
+	require.True(t, hidden.IsAuthor)
+	require.True(t, hidden.Voted)
+	require.False(t, hidden.CanVote)
+	require.True(t, hidden.OnlyAuthor)
+	require.Equal(t, 3, hidden.Options[0].Votes)
+
+	// A hidden poll shows its counts to no one else until it ends
+	other := NewRemotePollView(poll, true, false, true, []int{0}, pollTestNow)
+	require.False(t, other.ShowTotals)
+	require.Zero(t, other.Options[0].Votes)
+
+	closed := NewRemotePollView(poll, true, false, true, []int{0}, pollTestNow.Add(2*time.Hour))
+	require.True(t, closed.Expired)
+	require.True(t, closed.ShowTotals)
+	require.Equal(t, 3, closed.Options[0].Votes)
+
+	// A visitor who is not signed in cannot vote
+	require.False(t, NewRemotePollView(poll, false, false, false, nil, pollTestNow).CanVote)
+}

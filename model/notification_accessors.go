@@ -17,6 +17,7 @@ func NotificationSchema() schema.Element {
 			"activityId":     schema.String{Format: "url"},
 			"objectUrl":      schema.String{Format: "url"},
 			"objectSummary":  schema.String{Format: "text", MaxLength: 1024},
+			"participants":   schema.Array{Items: schema.String{MaxLength: 2048}, MaxLength: 100},
 			"streamId":       schema.String{Format: "objectId"},
 			"inReplyTo":      schema.String{Format: "url"},
 			"readDate":       schema.Integer{BitSize: 64},
@@ -53,6 +54,9 @@ func (notification *Notification) GetPointer(name string) (any, bool) {
 
 	case "inReplyTo":
 		return &notification.InReplyTo, true
+
+	case "participants":
+		return &notification.Participants, true
 
 	case "readDate":
 		return &notification.ReadDate, true

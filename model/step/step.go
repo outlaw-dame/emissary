@@ -166,6 +166,18 @@ func New(stepInfo mapof.Any, funcMap template.FuncMap) (Step, error) {
 	case "set-bookmark":
 		return NewSetBookmark(stepInfo, funcMap)
 
+	case "send-conversation-message":
+		return NewSendConversationMessage(stepInfo)
+
+	case "edit-conversation-message":
+		return NewEditConversationMessage(stepInfo)
+
+	case "vote-conversation-poll":
+		return NewVoteConversationPoll(stepInfo)
+
+	case "mark-conversation-read":
+		return NewMarkConversationRead(stepInfo)
+
 	case "mark-notifications-read":
 		return NewMarkNotificationsRead(stepInfo)
 

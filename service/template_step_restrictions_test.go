@@ -120,3 +120,29 @@ func TestStartupComplete_RequiresAdminTemplate(t *testing.T) {
 		require.True(t, containsValidationError(errors, modelMessage), "non-Domain template must be rejected")
 	}
 }
+
+// TestConversationSteps_RequireConversationTemplate asserts a template with the user-conversations role and
+// the Conversations model (the shape of Qwertylicious's qwerty-conversations) validates with every
+// conversation step, and that any other role or model is refused when the template loads
+func TestConversationSteps_RequireConversationTemplate(t *testing.T) {
+
+	const roleMessage = "Step can only be used in Templates with a specific templateRole"
+	const modelMessage = "Step can only be used in specific Templates"
+
+	for _, name := range []string{"send-conversation-message", "edit-conversation-message", "vote-conversation-poll", "mark-conversation-read"} {
+
+		step, err := modelStep.New(map[string]any{"do": name}, nil)
+		require.Nil(t, err, name)
+
+		errors := validateOneTemplate(newStepRestrictionTemplate("qwerty-conversations", "user-conversations", "Conversations", step))
+		require.False(t, containsValidationError(errors, roleMessage), name)
+		require.False(t, containsValidationError(errors, modelMessage), name)
+
+		// The notifications page builds a User, and a public Stream page must never run these
+		errors = validateOneTemplate(newStepRestrictionTemplate("elsewhere", "user-notifications", "Conversations", step))
+		require.True(t, containsValidationError(errors, roleMessage), name)
+
+		errors = validateOneTemplate(newStepRestrictionTemplate("public", "user-conversations", "Stream", step))
+		require.True(t, containsValidationError(errors, modelMessage), name)
+	}
+}
