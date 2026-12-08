@@ -91,7 +91,12 @@ func TestFollowing_Disconnect_SendsNothing(t *testing.T) {
 	unresolved := pendingFollowing()
 	unresolved.ProfileURL = ""
 
+	legacy := pendingFollowing()
+	legacy.Method = "WEBSUB"
+	legacy.Status = model.FollowingStatusSuccess
+
 	tests := map[string]model.Following{
+		"legacy":     legacy,
 		"declined":   declined,
 		"polled":     polled,
 		"failed":     failed,

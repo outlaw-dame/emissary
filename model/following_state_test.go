@@ -25,6 +25,8 @@ func TestFollowing_FollowState(t *testing.T) {
 		{name: "import pending", status: FollowingStatusImportPending, state: FollowStateNone},
 		{name: "accepted over ActivityPub", method: FollowingMethodActivityPub, status: FollowingStatusSuccess, state: FollowStateAccepted, following: true},
 		{name: "polled feed", method: FollowingMethodPoll, status: FollowingStatusSuccess, state: FollowStateAccepted, following: true},
+		{name: "legacy WebSub feed", method: "WEBSUB", status: FollowingStatusSuccess, state: FollowStateAccepted, following: true},
+		{name: "legacy RSS-Cloud feed", method: "RSS-CLOUD", status: FollowingStatusSuccess, state: FollowStateAccepted, following: true},
 		{name: "declined", method: FollowingMethodPoll, status: FollowingStatusSuccess, declined: true, state: FollowStateNone},
 		{name: "declined before it ever answered", status: FollowingStatusLoading, declined: true, state: FollowStateNone},
 		{name: "failed to connect", status: FollowingStatusFailure, state: FollowStateNone},
@@ -63,4 +65,27 @@ func TestFollowing_FollowState(t *testing.T) {
 			require.Equal(t, test.following, result.Note != "")
 		})
 	}
+}
+
+// TestFollowing_Relocate confirms a moved Following starts over: a decline or accept from the old
+// actor must not carry to the new one.
+func TestFollowing_Relocate(t *testing.T) {
+
+	following := NewFollowing()
+	following.ProfileURL = "https://old.example/users/alice"
+	following.Method = FollowingMethodPoll
+	following.Status = FollowingStatusSuccess
+	following.Declined = true
+	following.ErrorCount = 3
+	following.StatusMessage = "Follow request declined."
+
+	following.Relocate("https://new.example/users/alice")
+
+	require.Equal(t, "https://new.example/users/alice", following.ProfileURL)
+	require.Equal(t, FollowingStatusNew, following.Status)
+	require.Empty(t, following.Method)
+	require.False(t, following.Declined)
+	require.Zero(t, following.ErrorCount)
+	require.Empty(t, following.StatusMessage)
+	require.Equal(t, FollowStatePending, following.FollowState())
 }

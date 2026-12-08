@@ -619,11 +619,7 @@ func (service *Following) Move(session data.Session, following *model.Following,
 	}
 
 	// Reset this Following record to connect to the new URL
-	following.ProfileURL = targetURL
-	following.Status = model.FollowingStatusNew
-	following.Method = ""
-	following.StatusMessage = ""
-	following.ErrorCount = 0
+	following.Relocate(targetURL)
 
 	// Save the updated Following record
 	if err := service.Save(session, following, "Moving to new URL"); err != nil {

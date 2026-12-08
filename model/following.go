@@ -113,9 +113,9 @@ func (following Following) FollowState() string {
 		return FollowStateNone
 	}
 
-	switch following.Method {
-
-	case FollowingMethodActivityPub, FollowingMethodPoll:
+	// Any method that is set means the question is settled.  That includes names this code no longer
+	// defines, such as WEBSUB or RSS-CLOUD on rows saved before those methods were removed.
+	if following.Method != "" {
 		return FollowStateAccepted
 	}
 
@@ -130,6 +130,18 @@ func (following Following) FollowState() string {
 	}
 
 	return FollowStateNone
+}
+
+// Relocate points this Following at a new profile URL and clears everything learned from the old
+// actor, so the next connect sends a fresh Follow.  A decline or an accept from the old actor says
+// nothing about the new one.
+func (following *Following) Relocate(targetURL string) {
+	following.ProfileURL = targetURL
+	following.Status = FollowingStatusNew
+	following.Method = ""
+	following.StatusMessage = ""
+	following.ErrorCount = 0
+	following.Declined = false
 }
 
 // Toot returns this Following as its Mastodon API equivalent.  Following is true only once the
