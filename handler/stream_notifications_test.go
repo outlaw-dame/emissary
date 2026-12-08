@@ -41,6 +41,13 @@ func TestNotificationLogBatch(t *testing.T) {
 		require.Equal(t, notificationLogMessage{Sequence: 6, NotificationID: second.Hex(), Type: "REPLY", CreateDate: 2}, message)
 	})
 
+	t.Run("ABulkChangeNamesNoNotification", func(t *testing.T) {
+		bulk := model.NotificationLogPage{Sequence: 1, Earliest: 1, Entries: []model.NotificationLogEntry{{Sequence: 1, CreateDate: 9}}}
+		batch := notificationLogBatch(bulk, 0, 100)
+		require.Len(t, batch.Messages, 1)
+		require.JSONEq(t, `{"seq":1,"createDate":9}`, string(batch.Messages[0].Data), "no zero ObjectID, nothing but the counters")
+	})
+
 	t.Run("Limit", func(t *testing.T) {
 		batch := notificationLogBatch(log, 4, 1)
 		require.Len(t, batch.Messages, 1)

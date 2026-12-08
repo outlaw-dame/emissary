@@ -12,19 +12,28 @@ import (
 
 // RawUpdate applies a raw MongoDB update to every record matching the provided criteria
 func RawUpdate(ctx context.Context, collection data.Collection, criteria exp.Expression, update bson.M) error {
+	_, err := RawUpdateCount(ctx, collection, criteria, update)
+	return err
+}
+
+// RawUpdateCount applies a raw MongoDB update to every record matching the provided criteria, and returns
+// how many records it actually changed.  A record that already holds the new values matches but is not
+// counted, so a zero means the update was a no-op.
+func RawUpdateCount(ctx context.Context, collection data.Collection, criteria exp.Expression, update bson.M) (int64, error) {
 
 	// Guarantee that we're using MongoDB
 	mongo := mongoCollection(collection)
 
 	if mongo == nil {
-		return derp.Internal("queries.RawUpdate", "Collection is not a MongoDB collection")
+		return 0, derp.Internal("queries.RawUpdate", "Collection is not a MongoDB collection")
 	}
 
 	// Update the database
-	if _, err := mongo.UpdateMany(ctx, mongodb.ExpressionToBSON(criteria), update); err != nil {
-		return derp.Wrap(err, "queries.RawUpdate", "Updating records", criteria, update)
+	result, err := mongo.UpdateMany(ctx, mongodb.ExpressionToBSON(criteria), update)
+
+	if err != nil {
+		return 0, derp.Wrap(err, "queries.RawUpdate", "Updating records", criteria, update)
 	}
 
-	// Silence is golden.
-	return nil
+	return result.ModifiedCount, nil
 }

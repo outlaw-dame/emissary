@@ -119,8 +119,8 @@ func (service *Notification) Save(session data.Session, notification *model.Noti
 	return nil
 }
 
-// Delete removes an Notification from the database (virtual/soft delete).  A direct message that goes away
-// is announced to the User's conversation views.
+// Delete removes an Notification from the database (virtual/soft delete).  Removing an unread one is announced
+// on the User's notification stream, and a direct message that goes away on their conversation views.
 func (service *Notification) Delete(session data.Session, notification *model.Notification, note string) error {
 
 	const location = "service.Notification.Delete"
@@ -129,11 +129,18 @@ func (service *Notification) Delete(session data.Session, notification *model.No
 		return derp.Wrap(err, location, "Deleting Notification", notification)
 	}
 
-	if notification.Type == model.NotificationTypeDirect {
-		appendConversationLog(session, service.queue, service.host, notification.UserID)
-	}
+	changes := notificationChanges{}
+	changes.add(notification)
+	service.announceChanges(session, changes)
 
 	return nil
+}
+
+// DeleteMany removes every listed Notification (virtual/soft delete), however many Users own them.  It announces
+// once per User, not once per row, and only what actually changed.  The caller has already decided that each
+// row may be removed.
+func (service *Notification) DeleteMany(session data.Session, notifications []model.Notification, note string) error {
+	return service.removeAll(session, slices.Values(notifications), note)
 }
 
 // remove soft-deletes a Notification without announcing it.  Callers that delete many at once use it, and
@@ -142,6 +149,25 @@ func (service *Notification) remove(session data.Session, notification *model.No
 
 	if err := service.collection(session).Delete(notification, note); err != nil {
 		return derp.Wrap(err, "service.Notification.remove", "Deleting Notification", notification)
+	}
+
+	return nil
+}
+
+// removeAll soft-deletes every Notification the iterator yields, then announces what changed once per User.
+// Rows removed before a failure are still announced, so a stream never misses a change that was made.
+func (service *Notification) removeAll(session data.Session, notifications iter.Seq[model.Notification], note string) error {
+
+	changes := notificationChanges{}
+	defer func() { service.announceChanges(session, changes) }()
+
+	for notification := range notifications {
+
+		if err := service.remove(session, &notification, note); err != nil {
+			return derp.Wrap(err, "service.Notification.removeAll", "Deleting Notification", notification)
+		}
+
+		changes.add(&notification)
 	}
 
 	return nil
@@ -343,21 +369,30 @@ func (service *Notification) MarkAllRead(session data.Session, userID primitive.
 
 	update := bson.M{"$set": bson.M{"readDate": readDate}}
 
-	if err := queries.RawUpdate(session.Context(), service.collection(session), criteria, update); err != nil {
+	changed, err := queries.RawUpdateCount(session.Context(), service.collection(session), criteria, update)
+
+	if err != nil {
 		return derp.Wrap(err, location, "Marking notifications read", userID)
 	}
 
-	// Direct messages are part of "all" and of the mention tab, so the User's conversation views drop their unread marks
-	if len(types) == 0 || slices.Contains(types, model.NotificationTypeDirect) {
-		appendConversationLog(session, service.queue, service.host, userID)
+	// Nothing was unread, so nothing changed for anyone watching
+	if changed == 0 {
+		return nil
 	}
+
+	// Direct messages are part of "all" and of the mention tab, so the User's conversation views drop their unread marks
+	service.announceChanges(session, notificationChanges{userID: {
+		unread: true,
+		direct: len(types) == 0 || slices.Contains(types, model.NotificationTypeDirect),
+	}})
 
 	return nil
 }
 
 // MarkRead sets the readDate on the listed Notifications, in one update.  Only Notifications that belong to
 // the provided User and are still unread are touched, so a list of IDs that includes someone else's changes
-// nothing of theirs.  Its callers read direct messages, so it announces the change to the User's conversation views.
+// nothing of theirs.  When it changes anything it tells the User's notification stream, and, because its callers
+// read direct messages, their conversation views.
 func (service *Notification) MarkRead(session data.Session, userID primitive.ObjectID, notificationIDs []primitive.ObjectID, readDate int64) error {
 
 	const location = "service.Notification.MarkRead"
@@ -373,11 +408,18 @@ func (service *Notification) MarkRead(session data.Session, userID primitive.Obj
 
 	update := bson.M{"$set": bson.M{"readDate": readDate}}
 
-	if err := queries.RawUpdate(session.Context(), service.collection(session), criteria, update); err != nil {
+	changed, err := queries.RawUpdateCount(session.Context(), service.collection(session), criteria, update)
+
+	if err != nil {
 		return derp.Wrap(err, location, "Marking notifications read", userID)
 	}
 
-	appendConversationLog(session, service.queue, service.host, userID)
+	// Nothing was unread, so nothing changed for anyone watching
+	if changed == 0 {
+		return nil
+	}
+
+	service.announceChanges(session, notificationChanges{userID: {unread: true, direct: true}})
 
 	return nil
 }
@@ -456,21 +498,7 @@ func (service *Notification) DeleteByUserID(session data.Session, userID primiti
 		return derp.Wrap(err, location, "Querying Notifications by UserID", userID)
 	}
 
-	deletedDirect := false
-
-	for notification := range rangeFunc {
-		if err := service.remove(session, &notification, note); err != nil {
-			return derp.Wrap(err, location, "Deleting Notification", notification)
-		}
-
-		deletedDirect = deletedDirect || (notification.Type == model.NotificationTypeDirect)
-	}
-
-	if deletedDirect {
-		appendConversationLog(session, service.queue, service.host, userID)
-	}
-
-	return nil
+	return service.removeAll(session, rangeFunc, note)
 }
 
 // DeleteByStreamID soft-deletes every Notification that references the provided Stream.
@@ -484,13 +512,7 @@ func (service *Notification) DeleteByStreamID(session data.Session, streamID pri
 		return derp.Wrap(err, location, "Querying Notifications by StreamID", streamID)
 	}
 
-	for _, notification := range notifications {
-		if err := service.Delete(session, &notification, note); err != nil {
-			return derp.Wrap(err, location, "Deleting Notification", notification)
-		}
-	}
-
-	return nil
+	return service.removeAll(session, slices.Values(notifications), note)
 }
 
 // DeleteByActivityID soft-deletes the Notification (if any) for a User matching the provided
@@ -545,15 +567,9 @@ func (service *Notification) DeleteFollowByActor(session data.Session, userID pr
 		return derp.Wrap(err, location, "Querying FOLLOW notifications by actor", userID, actorURL)
 	}
 
-	// Delete every matching FOLLOW notification (normally one, but loop in case dedup let
+	// Delete every matching FOLLOW notification (normally one, but there may be more if dedup let
 	// duplicates through under a varying/synthetic activityId).
-	for notification := range rangeFunc {
-		if err := service.Delete(session, &notification, note); err != nil {
-			return derp.Wrap(err, location, "Deleting FOLLOW notification", notification)
-		}
-	}
-
-	return nil
+	return service.removeAll(session, rangeFunc, note)
 }
 
 // DeleteByObjectURL soft-deletes every Notification for a User whose ObjectURL matches the
@@ -574,20 +590,5 @@ func (service *Notification) DeleteByObjectURL(session data.Session, userID prim
 		return derp.Wrap(err, location, "Querying Notifications by ObjectURL", userID, objectURL)
 	}
 
-	deletedDirect := false
-
-	for notification := range rangeFunc {
-		if err := service.remove(session, &notification, note); err != nil {
-			return derp.Wrap(err, location, "Deleting Notification", notification)
-		}
-
-		deletedDirect = deletedDirect || (notification.Type == model.NotificationTypeDirect)
-	}
-
-	// A retracted direct message leaves the conversation view
-	if deletedDirect {
-		appendConversationLog(session, service.queue, service.host, userID)
-	}
-
-	return nil
+	return service.removeAll(session, rangeFunc, note)
 }

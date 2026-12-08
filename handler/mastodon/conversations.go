@@ -225,10 +225,8 @@ func DeleteConversation(serverFactory *server.Factory) func(model.Authorization,
 			return struct{}{}, derp.Wrap(err, location, "Finding conversation", t.ID, derp.WithBadRequest())
 		}
 
-		for index := range messages {
-			if err := factory.Notification().Delete(session, &messages[index], "Removed via Mastodon API"); err != nil {
-				return struct{}{}, derp.Wrap(err, location, "Removing message", t.ID)
-			}
+		if err := factory.Notification().DeleteMany(session, messages, "Removed via Mastodon API"); err != nil {
+			return struct{}{}, derp.Wrap(err, location, "Removing messages", t.ID)
 		}
 
 		return struct{}{}, nil

@@ -187,15 +187,17 @@ func ruleCleanup_notifications(factory *service.Factory, session data.Session, u
 		return derp.Wrap(err, location, "Ranging Notifications", userID)
 	}
 
+	matches := []model.Notification{}
+
 	for notification := range rangeFunc {
-
-		if !slices.Contains(model.ActorMatchKeys(notification.Actor.ProfileURL), matchKey) {
-			continue
+		if slices.Contains(model.ActorMatchKeys(notification.Actor.ProfileURL), matchKey) {
+			matches = append(matches, notification)
 		}
+	}
 
-		if err := notificationService.Delete(session, &notification, "Removed by rule"); err != nil {
-			return derp.Wrap(err, location, "Deleting Notification", notification.NotificationID)
-		}
+	// One call, so the notification stream hears about the whole cleanup once
+	if err := notificationService.DeleteMany(session, matches, "Removed by rule"); err != nil {
+		return derp.Wrap(err, location, "Deleting Notifications", userID)
 	}
 
 	return nil
