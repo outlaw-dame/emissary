@@ -52,6 +52,10 @@ type suggestionExtension struct {
 	Topics           []string         `json:"topics,omitempty"`            // The topics (model.CanonicalTopic) through which `interests` matched, such as "ai" for a followed #MachineLearning
 	Languages        []string         `json:"languages,omitempty"`         // The languages this account writes in, when known (only with include_interests=true or languages=)
 	LanguageMatch    string           `json:"language_match,omitempty"`    // "match" or "other": whether it writes in one of the reader's languages, when both are known (only with include_interests=true or languages=)
+	FeaturedIn       int              `json:"featured_in,omitempty"`       // How many public publications' Recommends lists on this server include this account (only with include_interests=true)
+	PinnedPosts      int              `json:"pinned_posts,omitempty"`      // How many posts it pins, when known (only with include_interests=true)
+	ListedIn         int              `json:"listed_in,omitempty"`         // How many directories and discovery lists, other than FediDB's, list it (only with include_interests=true)
+	OptedIn          bool             `json:"opted_in,omitempty"`          // TRUE when it publishes both discoverable and indexable as TRUE (only with include_interests=true)
 	Reason           string           `json:"reason,omitempty"`            // A plain-text sentence, such as "Recommended by The Slow Hour" or "Based on your interest in #writing"; absent when only languages are sent
 }
 
@@ -509,7 +513,7 @@ func buildSuggestions(candidates []model.SuggestionCandidate, accounts map[strin
 			Account: account,
 		}
 
-		if extension := withLanguages(suggestionExtensionFor(candidate, publications), candidate); extension != nil {
+		if extension := withLanguages(withSignals(suggestionExtensionFor(candidate, publications), candidate), candidate); extension != nil {
 			entity.Emissary = extension
 		}
 
@@ -537,6 +541,7 @@ func suggestionsForClient(candidates []model.SuggestionCandidate, includeInteres
 
 		candidate.Interests = nil
 		candidate.RelatedInterests = nil
+		candidate.FeaturedInCount, candidate.PinnedCount, candidate.DirectoryCount, candidate.OptedIn = 0, 0, 0, false
 		result = append(result, candidate)
 	}
 
@@ -622,6 +627,31 @@ func suggestionExtensionFor(candidate model.SuggestionCandidate, publications ma
 	}
 
 	return nil
+}
+
+// withSignals adds the facts that rank a candidate (collections, pinned posts, directory listings, an opt-in) to
+// an extension, creating one when there is none, and names them in the reason when nothing else already does.
+// It adds nothing for a candidate without signals, so a client that did not ask for them sees none.
+func withSignals(extension *suggestionExtension, candidate model.SuggestionCandidate) *suggestionExtension {
+
+	if !candidate.HasSignals() {
+		return extension
+	}
+
+	if extension == nil {
+		extension = &suggestionExtension{}
+	}
+
+	extension.FeaturedIn = candidate.FeaturedInCount
+	extension.PinnedPosts = candidate.PinnedCount
+	extension.ListedIn = candidate.DirectoryCount
+	extension.OptedIn = candidate.OptedIn
+
+	if extension.Reason == "" {
+		extension.Reason = model.SuggestionSignalReason(candidate.FeaturedInCount, candidate.DirectoryCount)
+	}
+
+	return extension
 }
 
 // interestTopics returns the topic (model.CanonicalTopic) of each matched hashtag, each once, in order

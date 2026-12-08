@@ -232,3 +232,81 @@ func TestSuggestionMerger_InterestOnly(t *testing.T) {
 	require.True(t, list[1].IsInterestOnly())
 	require.Equal(t, []string{}, list[1].Sources)
 }
+
+// TestCountCollections counts each publication once per account, however many rows it has
+func TestCountCollections(t *testing.T) {
+
+	one := primitive.NewObjectID()
+	two := primitive.NewObjectID()
+
+	item := func(owner primitive.ObjectID, actorID string) model.RecommendationItem {
+		return model.RecommendationItem{Recommendation: model.Recommendation{UserID: owner, ActorID: actorID}}
+	}
+
+	counts := countCollections([]model.RecommendationItem{
+		item(one, "a"), item(two, "a"), item(two, "a"), item(one, "b"), item(one, ""), item(primitive.NilObjectID, "c"),
+	})
+
+	require.Equal(t, map[string]int{"a": 2, "b": 1}, counts)
+}
+
+// TestRemoteProfileDirectoryCount counts discovery listings other than FediDB's, once each, while they are fresh
+func TestRemoteProfileDirectoryCount(t *testing.T) {
+
+	now := time.Now()
+	fresh := now.Add(-time.Hour).Unix()
+	stale := now.Add(-2 * remoteProfilePopularMaxAge).Unix()
+
+	profile := model.NewRemoteProfile()
+	add := func(name string, date int64) {
+		profile.Sources[model.RemoteProfileSourceKey(name)] = model.RemoteProfileSource{Name: name, Date: date}
+	}
+
+	add(model.DiscoverySourceFediDB, fresh)
+	add("directory:mastodon.social", fresh)
+	add("directory:other.example", fresh)
+	add("directory:old.example", stale)
+	add(model.DiscoverySourceOwncast, fresh)
+	add(suggestionRefreshSourceName, fresh) // a queued read is not a listing
+	add("directory:", fresh)
+	add("made-up-source", fresh)
+
+	require.Equal(t, 3, remoteProfileDirectoryCount(profile, now))
+	require.Equal(t, 0, remoteProfileDirectoryCount(model.NewRemoteProfile(), now))
+}
+
+// TestApplyProfileSignals reads pins, listings, and an opt-in from the loaded records, and counts an opt-in only when both flags are TRUE
+func TestApplyProfileSignals(t *testing.T) {
+
+	now := time.Now()
+	yes, no := true, false
+
+	listed := model.NewRemoteProfile()
+	listed.ActorID = "https://remote.example/users/listed"
+	listed.PinnedIDs = []string{"a", "b"}
+	listed.Discoverable, listed.Indexable = &yes, &yes
+	listed.Sources[model.RemoteProfileSourceKey("directory:remote.example")] = model.RemoteProfileSource{Name: "directory:remote.example", Date: now.Unix()}
+
+	half := model.NewRemoteProfile()
+	half.ActorID = "https://remote.example/users/half"
+	half.Discoverable, half.Indexable = &yes, nil
+
+	silent := model.NewRemoteProfile()
+	silent.ActorID = "https://remote.example/users/silent"
+	silent.Discoverable, silent.Indexable = &yes, &no
+
+	localID := primitive.NewObjectID()
+	result := SuggestionList{
+		Users:    map[primitive.ObjectID]model.User{localID: {UserID: localID, IsDiscoverable: true, IsIndexable: true}},
+		Profiles: map[string]model.RemoteProfile{listed.ActorID: listed, half.ActorID: half, silent.ActorID: silent},
+	}
+
+	candidates := []model.SuggestionCandidate{{ActorID: listed.ActorID}, {ActorID: half.ActorID}, {ActorID: silent.ActorID}, {ActorID: "local", LocalUserID: localID}, {ActorID: "unknown"}}
+	applyProfileSignals(candidates, &result, now)
+
+	require.Equal(t, model.SuggestionCandidate{ActorID: listed.ActorID, PinnedCount: 2, DirectoryCount: 1, OptedIn: true}, candidates[0])
+	require.False(t, candidates[1].OptedIn, "an unpublished indexable flag is not an opt-in")
+	require.False(t, candidates[2].OptedIn)
+	require.True(t, candidates[3].OptedIn)
+	require.False(t, candidates[4].HasSignals())
+}

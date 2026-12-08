@@ -164,6 +164,7 @@ func TestSuggestion_Query(t *testing.T) {
 	}
 
 	profile(remote("good"), true, bson.M{})
+	profile(remote("picked"), true, bson.M{}) // A list shows only accounts whose own actor was read, so the pick needs a profile
 	profile(remote("popular"), true, popular(2))
 	profile(remote("popular-refuses"), false, popular(1))
 
@@ -377,4 +378,154 @@ func TestSuggestion_QueryInterests(t *testing.T) {
 	require.Equal(t, []string{"Writing"}, list.Candidates[2].Interests)
 	require.False(t, list.Candidates[2].LocalUserID.IsZero())
 	require.Empty(t, session.tasks.Drain(), "an interest never queues a read")
+}
+
+// TestSuggestion_QueryCollectionsAndSignals proves the collection count ranks and suggests (two lists at least),
+// that pins, directories, and opt-ins rank, that none of it applies without include_interests, and that an
+// account that refuses, was dismissed, or is blocked is never ranked or shown however many lists name it
+func TestSuggestion_QueryCollectionsAndSignals(t *testing.T) {
+
+	database := newDomainTestDatabase(t)
+	ctx := context.Background()
+	now := time.Now()
+
+	insert := func(collection string, document bson.M) {
+		document["deleteDate"] = 0
+		_, err := database.Collection(collection).InsertOne(ctx, document)
+		require.NoError(t, err)
+	}
+
+	local := func(username string) string { return suggestionTestHost + "/@" + username }
+	remote := func(username string) string { return "https://remote.example/users/" + username }
+
+	addUser := func(username string, accountType string, isPublic bool, isDiscoverable bool, noRecommend bool) primitive.ObjectID {
+		userID := primitive.NewObjectID()
+		insert("User", bson.M{
+			"_id": userID, "username": username, "displayName": username, "profileUrl": local(username),
+			"accountType": accountType, "isPublic": isPublic, "isDiscoverable": isDiscoverable, "noRecommend": noRecommend,
+		})
+		return userID
+	}
+
+	// A remote profile that has been read (a row on a list is hidden until then), with the flags and sources given
+	profile := func(username string, fields bson.M) {
+		document := bson.M{
+			"_id": primitive.NewObjectID(), "actorId": remote(username), "fetchedDate": now.Unix(),
+			"isBot": false, "isSuspended": false, "isMemorial": false, "movedTo": "", "isOptedOut": false, "isUnavailable": false,
+			"activeUntil": now.Add(time.Hour).Unix(), "sources": bson.M{},
+		}
+		for key, value := range fields {
+			document[key] = value
+		}
+		insert("RemoteProfile", document)
+	}
+
+	source := func(name string) bson.M {
+		return bson.M{model.RemoteProfileSourceKey(name): bson.M{"name": name, "reason": "writer", "date": now.Unix()}}
+	}
+
+	viewerID := addUser("viewer", model.AccountTypeStandard, true, false, false)
+
+	// Four publications on the server, and one that is hidden and so never counts
+	pubs := []primitive.ObjectID{
+		addUser("pub-1", model.AccountTypeWriter, true, true, false),
+		addUser("pub-2", model.AccountTypeWriter, true, true, false),
+		addUser("pub-3", model.AccountTypeWriter, true, true, false),
+		addUser("pub-4", model.AccountTypeWriter, true, true, false),
+	}
+	hidden := addUser("pub-hidden", model.AccountTypeWriter, true, false, false)
+	privatePub := addUser("pub-private", model.AccountTypeWriter, false, true, false)
+
+	listed := func(owner primitive.ObjectID, actorID string, removed int64) {
+		insert("Recommendation", bson.M{"_id": primitive.NewObjectID(), "userId": owner, "actorId": actorID, "rank": 1, "removedDate": removed})
+	}
+
+	list := func(username string, owners ...primitive.ObjectID) {
+		for _, owner := range owners {
+			listed(owner, remote(username), 0)
+		}
+	}
+
+	yes := true
+	no := false
+
+	// Listed by three publications, with two pins and a directory listing
+	profile("star", bson.M{"pinnedIds": []string{"a", "b"}, "sources": source("directory:remote.example")})
+	list("star", pubs[0], pubs[1], pubs[2])
+
+	// Listed by two, opted in, and by a hidden and a private publication, which do not count
+	profile("pair", bson.M{"discoverable": yes, "indexable": yes})
+	list("pair", pubs[0], pubs[1], hidden, privatePub)
+
+	// Listed by one publication that counts: not enough to be suggested
+	profile("single", bson.M{})
+	list("single", pubs[3], hidden, privatePub)
+
+	// A removed row does not count
+	profile("removed", bson.M{})
+	list("removed", pubs[0])
+	listed(pubs[1], remote("removed"), now.Unix())
+
+	// A listing in a directory alone suggests nothing, and is not consent
+	profile("directory-only", bson.M{"sources": source("directory:remote.example")})
+
+	// Everyone who refuses, whatever the number of lists
+	profile("refuses", bson.M{"discoverable": no})
+	profile("refuses-indexing", bson.M{"indexable": no})
+	profile("opted-out", bson.M{"isOptedOut": true})
+	profile("dismissed", bson.M{})
+	profile("blocked", bson.M{})
+	for _, name := range []string{"refuses", "refuses-indexing", "opted-out", "dismissed", "blocked"} {
+		list(name, pubs[0], pubs[1], pubs[2], pubs[3])
+	}
+
+	// A local publication that turned off recommendations, named by every list
+	addUser("local-norec", model.AccountTypeWriter, true, true, true)
+	for _, owner := range pubs {
+		listed(owner, local("local-norec"), 0)
+	}
+
+	// An account never read cannot be seen on a list, so it is not counted
+	insert("RemoteProfile", bson.M{"_id": primitive.NewObjectID(), "actorId": remote("unread"), "fetchedDate": 0, "sources": bson.M{}})
+	list("unread", pubs[0], pubs[1], pubs[2])
+
+	insert("SuggestionDismissal", bson.M{"_id": primitive.NewObjectID(), "userId": viewerID, "actorId": remote("dismissed"), "createDate": now.UnixMilli()})
+	insert("Rule", bson.M{"_id": primitive.NewObjectID(), "userId": viewerID, "type": model.RuleTypeActor, "action": model.RuleActionBlock, "trigger": remote("blocked"), "matchKey": model.RuleMatchKey(model.RuleTypeActor, remote("blocked")), "expireDate": 0})
+
+	session := spoolingSession{Session: newStreamTokenSession(t, database), tasks: postcommit.NewTasks()}
+	service := newSuggestionTestService(nil)
+
+	viewer := model.NewUser()
+	require.NoError(t, service.userService.LoadByID(session, viewerID, &viewer))
+
+	// Not asked: nothing is read, so nothing is suggested for a collection
+	result, err := service.Query(session, &viewer, 40, now, false, model.LanguageFilter{})
+	require.NoError(t, err)
+	require.Empty(t, result.Candidates)
+
+	// Asked: the account in more lists first, and only the accounts in at least two
+	result, err = service.Query(session, &viewer, 40, now, true, model.LanguageFilter{})
+	require.NoError(t, err)
+
+	actorIDs := make([]string, 0, len(result.Candidates))
+	for _, candidate := range result.Candidates {
+		actorIDs = append(actorIDs, candidate.ActorID)
+	}
+
+	require.Equal(t, []string{remote("star"), remote("pair")}, actorIDs)
+
+	star, pair := result.Candidates[0], result.Candidates[1]
+	require.Equal(t, model.SuggestionCandidate{ActorID: remote("star"), Sources: []string{}, FeaturedInCount: 3, PinnedCount: 2, DirectoryCount: 1}, withoutOrder(star))
+	require.Equal(t, model.SuggestionCandidate{ActorID: remote("pair"), Sources: []string{}, FeaturedInCount: 2, OptedIn: true}, withoutOrder(pair))
+	require.True(t, star.IsInterestOnly())
+
+	// The profiles of both were read for consent, and nothing was queued for a read
+	require.Contains(t, result.Profiles, remote("star"))
+	require.Empty(t, session.tasks.Drain())
+}
+
+// withoutOrder returns a candidate without the order it was found in, which is not what a test compares
+func withoutOrder(candidate model.SuggestionCandidate) model.SuggestionCandidate {
+	candidate.Order = 0
+	return candidate
 }

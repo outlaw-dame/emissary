@@ -190,3 +190,63 @@ func TestSuggestionInterestReason(t *testing.T) {
 	require.Equal(t, "Based on your interests in #writing and #poetry", SuggestionInterestReason([]string{"writing", " ", "poetry"}))
 	require.Equal(t, "Based on your interests in #a, #b, and #c", SuggestionInterestReason([]string{"a", "b", "c"}))
 }
+
+// TestCompareSuggestionCandidates_Signals orders by collections, then pins, then directories, then an opt-in,
+// all after interests and languages and all below a staff pick, a publication's pick, and matched interests
+func TestCompareSuggestionCandidates_Signals(t *testing.T) {
+
+	featured := SuggestionCandidate{ActorID: "featured", Sources: []string{SuggestionSourceFeatured}, Order: 9}
+	picked := SuggestionCandidate{ActorID: "picked", RecommendedBy: []primitive.ObjectID{primitive.NewObjectID()}, Order: 8}
+	interest := SuggestionCandidate{ActorID: "interest", Interests: []string{"a"}, Order: 7}
+	collections3 := SuggestionCandidate{ActorID: "collections3", FeaturedInCount: 3, Order: 6}
+	collections2 := SuggestionCandidate{ActorID: "collections2", FeaturedInCount: 2, PinnedCount: 5, DirectoryCount: 5, OptedIn: true, Order: 5}
+	pins := SuggestionCandidate{ActorID: "pins", PinnedCount: 2, Order: 4}
+	directories := SuggestionCandidate{ActorID: "directories", DirectoryCount: 2, Order: 3}
+	optedIn := SuggestionCandidate{ActorID: "opted-in", OptedIn: true, Order: 2}
+	friend := SuggestionCandidate{ActorID: "friend", Sources: []string{SuggestionSourceFriendsOfFriends}, FriendCount: 9, Order: 1}
+	popular := SuggestionCandidate{ActorID: "popular", Sources: []string{SuggestionSourceMostFollowed}, PopularRank: 1, Order: 0}
+
+	list := []SuggestionCandidate{popular, friend, optedIn, directories, pins, collections2, collections3, interest, picked, featured}
+	slices.SortStableFunc(list, CompareSuggestionCandidates)
+
+	order := make([]string, 0, len(list))
+	for _, candidate := range list {
+		order = append(order, candidate.ActorID)
+	}
+
+	require.Equal(t, []string{"featured", "picked", "interest", "collections3", "collections2", "pins", "directories", "opted-in", "friend", "popular"}, order)
+
+	// A better language match outranks any signal
+	german := SuggestionCandidate{ActorID: "match", LanguageMatch: LanguageMatchUnknown + 1, Order: 9}
+	require.Negative(t, CompareSuggestionCandidates(german, collections3))
+
+	// With no signal on either side, nothing changes
+	a := SuggestionCandidate{Sources: []string{SuggestionSourceMostFollowed}, Order: 0}
+	b := SuggestionCandidate{Sources: []string{SuggestionSourceMostFollowed}, Order: 1}
+	require.Negative(t, CompareSuggestionCandidates(a, b))
+}
+
+// TestSuggestionCandidate_Signals needs two collections for the reason, and never counts a pin, a directory, or an opt-in as one
+func TestSuggestionCandidate_Signals(t *testing.T) {
+
+	require.False(t, SuggestionCandidate{FeaturedInCount: 1}.HasReason())
+	require.True(t, SuggestionCandidate{FeaturedInCount: SuggestionMinCollections}.HasReason())
+	require.False(t, SuggestionCandidate{PinnedCount: 5, DirectoryCount: 5, OptedIn: true}.HasReason())
+
+	require.True(t, SuggestionCandidate{FeaturedInCount: 2}.IsInterestOnly())
+	require.False(t, SuggestionCandidate{FeaturedInCount: 2, Sources: []string{SuggestionSourceMostFollowed}}.IsInterestOnly())
+	require.False(t, SuggestionCandidate{FeaturedInCount: 1}.IsInterestOnly())
+
+	require.False(t, SuggestionCandidate{}.HasSignals())
+	require.True(t, SuggestionCandidate{OptedIn: true}.HasSignals())
+}
+
+// TestSuggestionSignalReason names collections first, then directories, and nothing for a pin or an opt-in
+func TestSuggestionSignalReason(t *testing.T) {
+
+	require.Equal(t, "Featured in 3 collections", SuggestionSignalReason(3, 2))
+	require.Equal(t, "Featured in 1 collection", SuggestionSignalReason(1, 0))
+	require.Equal(t, "Listed in 2 directories", SuggestionSignalReason(0, 2))
+	require.Equal(t, "Listed in 1 directory", SuggestionSignalReason(0, 1))
+	require.Equal(t, "", SuggestionSignalReason(0, 0))
+}
