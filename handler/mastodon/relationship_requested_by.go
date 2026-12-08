@@ -3,6 +3,7 @@ package mastodon
 import (
 	"bytes"
 	"encoding/json"
+	"mime"
 	"net/http"
 	"strings"
 
@@ -33,6 +34,13 @@ var relationshipRoutes = map[string]string{
 	route.PostFollowRequest_Authorize:     http.MethodPost,
 	route.PostFollowRequest_Reject:        http.MethodPost,
 }
+
+// maxRelationshipIDs is how many account ids one request is looked at for. Mastodon caps the same list at 40.
+const maxRelationshipIDs = 40
+
+// maxRelationshipBody is the most response the middleware will hold back to rewrite. A bigger answer is sent
+// as the handler wrote it.
+const maxRelationshipBody = 1 << 20
 
 // RequestedBy adds Mastodon's `requested_by` flag to every Relationship the API returns.  toot's Relationship
 // has no field for it (v0.12.2 is the newest checked) and every handler's return type is fixed to that struct,
@@ -86,6 +94,11 @@ func requestedBy(authorize func(*http.Request) (model.Authorization, error), loo
 				return next(ctx)
 			}
 
+			// toot-echo's handler does a database lookup for every id in the list, so cut it down before it runs
+			if ctx.Path() == route.GetAccount_Relationships {
+				limitRelationshipIDs(request)
+			}
+
 			// Let the handler answer into a buffer
 			response := ctx.Response()
 			original := response.Writer
@@ -97,8 +110,10 @@ func requestedBy(authorize func(*http.Request) (model.Authorization, error), loo
 
 			body := buffer.body.Bytes()
 
-			// RULE: Only a successful answer is changed. Authorizing again is safe: toot-echo already accepted this token.
-			if (err == nil) && (buffer.status == http.StatusOK) {
+			// RULE: Only a successful JSON answer that fit in the buffer is changed. Authorizing again is safe:
+			// toot-echo already accepted this token. (toot-echo does not leave the result in the Echo context,
+			// so there is nothing to reuse and this stays a second token check.)
+			if (err == nil) && buffer.holding() && (buffer.status == http.StatusOK) {
 
 				if auth, authErr := authorize(request); (authErr == nil) && !auth.UserID.IsZero() {
 
@@ -145,14 +160,28 @@ func addRequestedBy(body []byte, lookup func(ids []string) map[string]bool) ([]b
 		entities = []map[string]json.RawMessage{entity}
 	}
 
-	// Collect the IDs the client used: the response echoes them, so they identify each account
+	// Collect the IDs the client used: the response echoes them, so they identify each account.
+	// Only the first maxRelationshipIDs distinct ones are looked up; any others get requested_by false.
 	ids := make([]string, 0, len(entities))
+	seen := make(map[string]struct{}, len(entities))
 
 	for _, entity := range entities {
 		var id string
-		if json.Unmarshal(entity["id"], &id) == nil && id != "" {
-			ids = append(ids, id)
+
+		if json.Unmarshal(entity["id"], &id) != nil || id == "" {
+			continue
 		}
+
+		if _, duplicate := seen[id]; duplicate {
+			continue
+		}
+
+		if len(ids) == maxRelationshipIDs {
+			break
+		}
+
+		seen[id] = struct{}{}
+		ids = append(ids, id)
 	}
 
 	requested := lookup(ids)
@@ -182,6 +211,42 @@ func addRequestedBy(body []byte, lookup func(ids []string) map[string]bool) ([]b
 	}
 
 	return result, true
+}
+
+// limitRelationshipIDs trims the `id[]` query values to the first maxRelationshipIDs distinct ones, in order,
+// so neither toot-echo's handler nor the lookup here does work for an unbounded list.
+func limitRelationshipIDs(request *http.Request) {
+
+	query := request.URL.Query()
+	values := query["id[]"]
+
+	if len(values) == 0 {
+		return
+	}
+
+	kept := make([]string, 0, min(len(values), maxRelationshipIDs))
+	seen := make(map[string]struct{}, len(values))
+
+	for _, value := range values {
+
+		if _, duplicate := seen[value]; duplicate {
+			continue
+		}
+
+		if len(kept) == maxRelationshipIDs {
+			break
+		}
+
+		seen[value] = struct{}{}
+		kept = append(kept, value)
+	}
+
+	if len(kept) == len(values) {
+		return
+	}
+
+	query["id[]"] = kept
+	request.URL.RawQuery = query.Encode()
 }
 
 // requestedByAccounts returns the account IDs (as the client wrote them) that have a pending follow request
@@ -223,34 +288,85 @@ func loadFollowerOf(factory *service.Factory, session data.Session, userID primi
 	return follower, true
 }
 
-// bufferedResponse holds an answer back so its body can be changed before it is sent
+// bufferedResponse holds an answer back so its body can be changed before it is sent. It only holds a 200
+// JSON answer. Anything else, or a body past maxRelationshipBody, is handed straight through unchanged.
 type bufferedResponse struct {
 	target http.ResponseWriter
 	status int
+	mode   bufferMode
 	body   bytes.Buffer
+}
+
+type bufferMode int
+
+const (
+	bufferUndecided bufferMode = iota
+	bufferHolding
+	bufferPassing
+)
+
+// holding is true while the whole answer is still in the buffer
+func (buffer *bufferedResponse) holding() bool {
+	return buffer.mode == bufferHolding
 }
 
 func (buffer *bufferedResponse) Header() http.Header {
 	return buffer.target.Header()
 }
 
+// decide picks, once, whether to hold this answer or let it through
+func (buffer *bufferedResponse) decide(status int) {
+
+	if buffer.mode != bufferUndecided {
+		return
+	}
+
+	buffer.status = status
+
+	if (status == http.StatusOK) && isJSON(buffer.target.Header().Get("Content-Type")) {
+		buffer.mode = bufferHolding
+		return
+	}
+
+	buffer.mode = bufferPassing
+	buffer.target.WriteHeader(status)
+}
+
 func (buffer *bufferedResponse) WriteHeader(status int) {
-	if buffer.status == 0 {
-		buffer.status = status
+	if buffer.mode == bufferUndecided {
+		buffer.decide(status)
 	}
 }
 
 func (buffer *bufferedResponse) Write(data []byte) (int, error) {
-	if buffer.status == 0 {
-		buffer.status = http.StatusOK
+
+	buffer.decide(http.StatusOK)
+
+	if buffer.mode == bufferPassing {
+		return buffer.target.Write(data)
 	}
+
+	// Too big to rewrite: send what is held so far, then let the rest through as it comes
+	if buffer.body.Len()+len(data) > maxRelationshipBody {
+		buffer.mode = bufferPassing
+		buffer.target.WriteHeader(buffer.status)
+
+		if _, err := buffer.target.Write(buffer.body.Bytes()); err != nil {
+			return 0, err
+		}
+
+		buffer.body = bytes.Buffer{}
+		return buffer.target.Write(data)
+	}
+
 	return buffer.body.Write(data)
 }
 
-// flush sends the held answer, with body in place of what was written.  Nothing is sent when the handler wrote nothing.
+// flush sends the held answer, with body in place of what was written.  Nothing is sent when the answer
+// already went through or the handler wrote nothing.
 func (buffer *bufferedResponse) flush(response *echo.Response, body []byte) error {
 
-	if buffer.status == 0 {
+	if !buffer.holding() {
 		return nil
 	}
 
@@ -258,4 +374,10 @@ func (buffer *bufferedResponse) flush(response *echo.Response, body []byte) erro
 	buffer.target.WriteHeader(buffer.status)
 	_, err := buffer.target.Write(body)
 	return err
+}
+
+// isJSON is true for application/json, with or without parameters such as charset
+func isJSON(contentType string) bool {
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	return (err == nil) && (mediaType == "application/json")
 }

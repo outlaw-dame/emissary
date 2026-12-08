@@ -3,8 +3,10 @@ package mastodon
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -26,6 +28,7 @@ type requestedByRig struct {
 	requested  map[string]bool
 	lookedUpBy []primitive.ObjectID
 	lookedUp   [][]string
+	query      string
 }
 
 func (rig *requestedByRig) serve(t *testing.T, method string, routePath string, bearer bool, handler echo.HandlerFunc) *httptest.ResponseRecorder {
@@ -42,13 +45,19 @@ func (rig *requestedByRig) serve(t *testing.T, method string, routePath string, 
 	lookup := func(_ *http.Request, auth model.Authorization, ids []string) map[string]bool {
 		rig.lookedUpBy = append(rig.lookedUpBy, auth.UserID)
 		rig.lookedUp = append(rig.lookedUp, ids)
-		return rig.requested
+
+		// Answer only for the ids asked about, like the real lookup
+		answer := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			answer[id] = rig.requested[id]
+		}
+		return answer
 	}
 
 	e := echo.New()
 	e.Add(method, routePath, handler, requestedBy(authorize, lookup))
 
-	request := httptest.NewRequest(method, strings.NewReplacer(":id", "u_abc", ":account_id", "u_abc").Replace(routePath), nil)
+	request := httptest.NewRequest(method, strings.NewReplacer(":id", "u_abc", ":account_id", "u_abc").Replace(routePath)+rig.query, nil)
 
 	if bearer {
 		request.Header.Set("Authorization", "Bearer token")
@@ -267,4 +276,152 @@ func TestRequestedByAccounts(t *testing.T) {
 	require.True(t, buildRelationship(test.domain, session, alice, accepted).FollowedBy)
 	require.False(t, buildRelationship(test.domain, session, alice, askedAlice).FollowedBy)
 	require.False(t, buildRelationship(test.domain, session, bob, accepted).FollowedBy)
+}
+
+// numberedIDs makes ids "a0", "a1", ... "a<count-1>"
+func numberedIDs(count int) []string {
+	ids := make([]string, count)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("a%d", i)
+	}
+	return ids
+}
+
+func TestRequestedBy_CapsTheIDsHandedToTheHandler(t *testing.T) {
+
+	// 60 ids with every one repeated once: 120 values, 60 distinct, only the first 40 should get through
+	values := url.Values{}
+	for _, id := range numberedIDs(60) {
+		values.Add("id[]", id)
+		values.Add("id[]", id)
+	}
+
+	rig := &requestedByRig{userID: primitive.NewObjectID(), query: "?" + values.Encode()}
+	var seen []string
+
+	rig.serve(t, http.MethodGet, route.GetAccount_Relationships, true, func(ctx echo.Context) error {
+		seen = ctx.QueryParams()["id[]"]
+		return ctx.JSON(http.StatusOK, []object.Relationship{})
+	})
+
+	require.Equal(t, numberedIDs(40), seen)
+}
+
+func TestRequestedBy_ShortListIsLeftAsSent(t *testing.T) {
+
+	rig := &requestedByRig{userID: primitive.NewObjectID(), query: "?id[]=b&id[]=a&other=1"}
+	var seen url.Values
+
+	rig.serve(t, http.MethodGet, route.GetAccount_Relationships, true, func(ctx echo.Context) error {
+		seen = ctx.QueryParams()
+		return ctx.JSON(http.StatusOK, []object.Relationship{})
+	})
+
+	require.Equal(t, []string{"b", "a"}, seen["id[]"])
+	require.Equal(t, "1", seen.Get("other"))
+}
+
+func TestRequestedBy_LooksUpAtMostTheCapAndDedupes(t *testing.T) {
+
+	// A handler that ignores the query and answers for 60 accounts (the first repeated), account 45 pending
+	rig := &requestedByRig{userID: primitive.NewObjectID(), requested: map[string]bool{"a1": true, "a45": true}}
+
+	recorder := rig.serve(t, http.MethodGet, route.GetAccount_Relationships, true, func(ctx echo.Context) error {
+		list := []object.Relationship{{ID: "a0"}}
+
+		for _, id := range numberedIDs(60) {
+			list = append(list, object.Relationship{ID: id})
+		}
+
+		return ctx.JSON(http.StatusOK, list)
+	})
+
+	require.Len(t, rig.lookedUp, 1)
+	require.Equal(t, numberedIDs(40), rig.lookedUp[0])
+
+	var body []map[string]any
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &body))
+	require.Len(t, body, 61)
+	require.Equal(t, true, body[2]["requested_by"])   // a1
+	require.Equal(t, false, body[46]["requested_by"]) // a45 is past the cap, so it is reported false
+}
+
+func TestRequestedBy_JSONWithCharsetIsStillRewritten(t *testing.T) {
+
+	rig := &requestedByRig{userID: primitive.NewObjectID(), requested: map[string]bool{"u_abc": true}}
+
+	recorder := rig.serve(t, http.MethodPost, route.PostAccount_Follow, true, func(ctx echo.Context) error {
+		return ctx.Blob(http.StatusOK, "application/json; charset=utf-8", []byte(`{"id":"u_abc"}`))
+	})
+
+	require.JSONEq(t, `{"id":"u_abc","requested_by":true}`, recorder.Body.String())
+}
+
+func TestRequestedBy_NonJSONContentTypeIsUntouched(t *testing.T) {
+
+	for _, contentType := range []string{"text/plain", "text/html", "application/xml", "application/jsonp", ""} {
+		t.Run(contentType, func(t *testing.T) {
+
+			rig := &requestedByRig{userID: primitive.NewObjectID(), requested: map[string]bool{"u_abc": true}}
+			original := `{"id":"u_abc"}`
+
+			recorder := rig.serve(t, http.MethodPost, route.PostAccount_Follow, true, func(ctx echo.Context) error {
+				if contentType != "" {
+					ctx.Response().Header().Set("Content-Type", contentType)
+				}
+				ctx.Response().Header().Set("X-Kept", "yes")
+				ctx.Response().WriteHeader(http.StatusOK)
+				_, err := ctx.Response().Write([]byte(original))
+				return err
+			})
+
+			require.Equal(t, http.StatusOK, recorder.Code)
+			require.Equal(t, original, recorder.Body.String())
+			require.Equal(t, "yes", recorder.Header().Get("X-Kept"))
+			require.Empty(t, rig.lookedUp)
+		})
+	}
+}
+
+func TestRequestedBy_OversizedBodyIsSentWhole(t *testing.T) {
+
+	rig := &requestedByRig{userID: primitive.NewObjectID(), requested: map[string]bool{"u_abc": true}}
+
+	// A valid Relationship whose note is a little over the limit, written in pieces
+	original := `{"id":"u_abc","note":"` + strings.Repeat("x", maxRelationshipBody+10) + `"}`
+
+	recorder := rig.serve(t, http.MethodPost, route.PostAccount_Follow, true, func(ctx echo.Context) error {
+		ctx.Response().Header().Set("Content-Type", "application/json")
+		ctx.Response().Header().Set("Content-Length", fmt.Sprint(len(original)))
+		ctx.Response().Header().Set("X-Kept", "yes")
+		ctx.Response().WriteHeader(http.StatusOK)
+
+		for start := 0; start < len(original); start += 100_000 {
+			if _, err := ctx.Response().Write([]byte(original[start:min(start+100_000, len(original))])); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.Equal(t, len(original), recorder.Body.Len())
+	require.True(t, original == recorder.Body.String(), "body was changed")
+	require.Equal(t, fmt.Sprint(len(original)), recorder.Header().Get("Content-Length"))
+	require.Equal(t, "yes", recorder.Header().Get("X-Kept"))
+	require.Empty(t, rig.lookedUp)
+}
+
+func TestRequestedBy_BodyAtTheLimitIsStillRewritten(t *testing.T) {
+
+	rig := &requestedByRig{userID: primitive.NewObjectID(), requested: map[string]bool{"u_abc": true}}
+	prefix, suffix := `{"id":"u_abc","note":"`, `"}`
+	original := prefix + strings.Repeat("x", maxRelationshipBody-len(prefix)-len(suffix)) + suffix
+	require.Equal(t, maxRelationshipBody, len(original))
+
+	recorder := rig.serve(t, http.MethodPost, route.PostAccount_Follow, true, func(ctx echo.Context) error {
+		return ctx.JSONBlob(http.StatusOK, []byte(original))
+	})
+
+	require.Contains(t, recorder.Body.String(), `"requested_by":true`)
 }
