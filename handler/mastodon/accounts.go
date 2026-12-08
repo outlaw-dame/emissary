@@ -1060,9 +1060,7 @@ func buildRelationship(factory *service.Factory, session data.Session, auth mode
 	}
 
 	// "followed_by": an active Follower record on the caller's own account for that actor.
-	follower := model.NewFollower()
-
-	if err := factory.Follower().LoadByActor(session, auth.UserID, accountURL, &follower); err == nil && follower.StateID == model.FollowerStateActive {
+	if follower, found := loadFollowerOf(factory, session, auth.UserID, accountURL); found && follower.StateID == model.FollowerStateActive {
 		relationship.FollowedBy = true
 	}
 

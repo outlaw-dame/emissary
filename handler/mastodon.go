@@ -298,6 +298,12 @@ func MastodonUpdateCredentialsPreferences(serverFactory *server.Factory) echo.Mi
 	return mastodon.UpdateCredentialsPreferences(serverFactory)
 }
 
+// MastodonRequestedBy returns the middleware that adds `requested_by` to every Relationship the API returns
+// (toot's Relationship has no field for it)
+func MastodonRequestedBy(serverFactory *server.Factory) echo.MiddlewareFunc {
+	return mastodon.RequestedBy(serverFactory)
+}
+
 // MastodonSuggestionsV1 returns the deprecated v1 follow-suggestions handler, a plain list of Accounts (not in toot)
 func MastodonSuggestionsV1(serverFactory *server.Factory) echo.HandlerFunc {
 	return mastodon.GetSuggestionsV1(serverFactory)
