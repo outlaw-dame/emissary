@@ -49,6 +49,11 @@ func (service *Following) Follow(session data.Session, userID primitive.ObjectID
 			}
 		}
 
+		// RULE: a declined request starts over on an explicit re-follow, like Mastodon
+		if err := service.Refollow(session, &following); err != nil {
+			return model.NewFollowing(), derp.Wrap(err, location, "Re-following declined Following", following.FollowingID)
+		}
+
 		return following, nil
 	}
 
@@ -66,6 +71,22 @@ func (service *Following) Follow(session data.Session, userID primitive.ObjectID
 
 	// Success!
 	return following, nil
+}
+
+// Refollow sends a new Follow request for a Following that the remote actor declined.  Any other
+// Following is left alone, so a repeated follow of a pending or accepted account changes nothing.
+func (service *Following) Refollow(session data.Session, following *model.Following) error {
+
+	if !following.Declined {
+		return nil
+	}
+
+	following.Declined = false
+	following.Method = ""
+	following.StatusMessage = ""
+	following.ErrorCount = 0
+
+	return service.Connect(session, following)
 }
 
 // Connect attempts to connect to a new URL and determines how to follow it.

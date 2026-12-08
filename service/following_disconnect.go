@@ -48,9 +48,14 @@ func (service *Following) Unfollow(session data.Session, userID primitive.Object
 // synchronously inside the deleting transaction; the actual send happens post-commit.
 func (service *Following) Disconnect(session data.Session, following *model.Following) {
 
-	switch following.Method {
+	switch {
 
-	case model.FollowingMethodActivityPub:
+	case following.Method == model.FollowingMethodActivityPub:
+		service.disconnect_ActivityPub(session, following)
+
+	case following.FollowState() == model.FollowStatePending && following.ProfileURL != "":
+		// A request the remote actor has not answered yet.  Our Follow is already out (or queued),
+		// so cancel it, otherwise the remote server keeps a request nobody can see or withdraw.
 		service.disconnect_ActivityPub(session, following)
 	}
 }

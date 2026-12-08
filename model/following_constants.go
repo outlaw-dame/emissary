@@ -12,6 +12,19 @@ const FollowingMethodActivityPub = "ACTIVITYPUB"
 const FollowingMethodPoll = "POLL"
 
 /******************************************
+ * Following States (see Following.FollowState)
+ ******************************************/
+
+// FollowStateNone means there is no follow: none was made, it was declined, or it failed
+const FollowStateNone = "none"
+
+// FollowStatePending means our Follow was sent and the remote actor has not answered yet
+const FollowStatePending = "pending"
+
+// FollowStateAccepted means the remote actor accepted, or is polled and has nothing to accept
+const FollowStateAccepted = "accepted"
+
+/******************************************
  * Following Statuses
  ******************************************/
 

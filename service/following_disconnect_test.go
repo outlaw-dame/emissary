@@ -1,0 +1,119 @@
+package service
+
+import (
+	"testing"
+
+	"github.com/EmissarySocial/emissary/model"
+	"github.com/benpate/hannibal/sender"
+	"github.com/benpate/hannibal/vocab"
+	"github.com/benpate/rosetta/mapof"
+	"github.com/stretchr/testify/require"
+)
+
+// pendingFollowing is a Following whose Follow went out but whose Accept has not come back
+func pendingFollowing() model.Following {
+	following := unacceptedFollowing(1_800_000_000)
+	following.Status = model.FollowingStatusLoading
+	following.URL = "https://relay.example/@fediverse"
+	following.ProfileURL = "https://relay.example/tag/fediverse"
+	return following
+}
+
+// TestFollowing_Disconnect_PendingSendsUndo confirms that unfollowing a request nobody has answered
+// cancels it, with an Undo that names the same Follow id and the same actor that Connect sent.
+func TestFollowing_Disconnect_PendingSendsUndo(t *testing.T) {
+
+	service, session, tasks := newAcceptTestService()
+	following := pendingFollowing()
+
+	service.Disconnect(session, &following)
+
+	queued := tasks.Drain()
+	require.Len(t, queued, 1)
+	require.Equal(t, sender.OutboxSendToAllRecipients, queued[0].Name)
+
+	undo := queued[0].Arguments
+	require.Equal(t, vocab.ActivityTypeUndo, undo.GetString(vocab.PropertyType))
+	require.Equal(t, "https://emissary.example/@"+following.UserID.Hex(), undo.GetString(vocab.PropertyActor))
+
+	follow, ok := undo[vocab.PropertyObject].(mapof.Any)
+	require.True(t, ok)
+	require.Equal(t, vocab.ActivityTypeFollow, follow.GetString(vocab.PropertyType))
+	require.Equal(t, service.ActivityPubID(&following), follow.GetString(vocab.PropertyID))
+	require.Equal(t, service.ActivityPubActorID(&following), follow.GetString(vocab.PropertyActor))
+
+	// The object is the resolved actor, not the human-facing URL the user typed
+	require.Equal(t, "https://relay.example/tag/fediverse", follow.GetString(vocab.PropertyObject))
+	require.Equal(t, []string{"https://relay.example/tag/fediverse"}, undo[vocab.PropertyTo])
+}
+
+// TestFollowing_Disconnect_AcceptedSendsUndo keeps the existing behavior for an accepted follow
+func TestFollowing_Disconnect_AcceptedSendsUndo(t *testing.T) {
+
+	service, session, tasks := newAcceptTestService()
+	following := pendingFollowing()
+	following.Method = model.FollowingMethodActivityPub
+	following.Status = model.FollowingStatusSuccess
+
+	service.Disconnect(session, &following)
+	require.Len(t, tasks.Drain(), 1)
+}
+
+// TestFollowing_Disconnect_SendsNothing covers the follows that no remote server is holding
+func TestFollowing_Disconnect_SendsNothing(t *testing.T) {
+
+	declined := pendingFollowing()
+	declined.Method = model.FollowingMethodPoll
+	declined.Declined = true
+
+	polled := pendingFollowing()
+	polled.Method = model.FollowingMethodPoll
+	polled.Status = model.FollowingStatusSuccess
+
+	failed := pendingFollowing()
+	failed.Status = model.FollowingStatusFailure
+
+	unresolved := pendingFollowing()
+	unresolved.ProfileURL = ""
+
+	tests := map[string]model.Following{
+		"declined":   declined,
+		"polled":     polled,
+		"failed":     failed,
+		"unresolved": unresolved,
+	}
+
+	for name, following := range tests {
+		t.Run(name, func(t *testing.T) {
+			service, session, tasks := newAcceptTestService()
+			service.Disconnect(session, &following)
+			require.Empty(t, tasks.Drain())
+		})
+	}
+}
+
+// TestFollowing_AsJSONLD_FallsBackToURL covers a Following that never resolved its actor
+func TestFollowing_AsJSONLD_FallsBackToURL(t *testing.T) {
+
+	service, _, _ := newAcceptTestService()
+	following := pendingFollowing()
+	following.ProfileURL = ""
+
+	require.Equal(t, following.URL, service.AsJSONLD(&following).GetString(vocab.PropertyObject))
+}
+
+// TestFollowing_Refollow only restarts a declined request
+func TestFollowing_Refollow_LeavesOthersAlone(t *testing.T) {
+
+	service, session, tasks := newAcceptTestService()
+
+	for _, method := range []string{"", model.FollowingMethodActivityPub, model.FollowingMethodPoll} {
+		following := pendingFollowing()
+		following.Method = method
+
+		require.NoError(t, service.Refollow(session, &following))
+		require.Equal(t, method, following.Method)
+	}
+
+	require.Empty(t, tasks.Drain())
+}

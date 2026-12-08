@@ -37,6 +37,7 @@ type Following struct {
 	AccountType   string             `json:"accountType"   bson:"accountType,omitempty"` // Account type the followed actor declares or implies (see AccountTypeOfActor); empty reads as standard
 	IsBot         bool               `json:"isBot"         bson:"isBot,omitempty"`       // TRUE when the followed actor is automated (an Application or Service)
 	HasArticles   bool               `json:"hasArticles"   bson:"hasArticles,omitempty"` // TRUE once this account has delivered a long-form Article to the User's Newsfeed
+	Declined      bool               `json:"-"             bson:"declined,omitempty"`    // TRUE when the remote actor rejected our Follow request (set by the inbox, never by a form)
 
 	journal.Journal `json:"-" bson:",inline"`
 }
@@ -101,13 +102,54 @@ func (following *Following) RolesToPrivilegeIDs(roleIDs ...string) Permissions {
  * Mastodon API Methods
  ******************************************/
 
-// Toot returns this Following as its Mastodon API equivalent
+// FollowState reports where this Following stands with the remote actor, using Mastodon's
+// vocabulary.  A Follow stays pending until the remote server answers it: an Accept sets the
+// ActivityPub method, a Reject sets Declined, and an actor with no inbox (RSS, Atom, and so on)
+// is polled instead, which counts as followed because there is nobody to ask.
+func (following Following) FollowState() string {
+
+	// A deleted or declined Following is not a follow, whatever else it says
+	if following.IsDeleted() || following.Declined {
+		return FollowStateNone
+	}
+
+	switch following.Method {
+
+	case FollowingMethodActivityPub, FollowingMethodPoll:
+		return FollowStateAccepted
+	}
+
+	// No method yet.  Only a Following that is still connecting is waiting on an answer; one
+	// that failed, is blocked, or is paused has no request outstanding.
+	switch following.Status {
+
+	case FollowingStatusNew, FollowingStatusLoading:
+		return FollowStatePending
+	}
+
+	return FollowStateNone
+}
+
+// Toot returns this Following as its Mastodon API equivalent.  Following is true only once the
+// remote actor has accepted, and Requested is true while the request is still waiting.
 func (following Following) Toot() object.Relationship {
 
-	return object.Relationship{
+	state := following.FollowState()
+
+	result := object.Relationship{
 		ID:        following.ProfileURL,
-		Following: !following.IsDeleted(),
+		Following: state == FollowStateAccepted,
+		Requested: state == FollowStatePending,
 	}
+
+	if result.Following {
+		result.Note = following.Notes
+
+		// RULE: Emissary always imports boosts from a followed account; there's no setting to hide them
+		result.ShowingReblogs = true
+	}
+
+	return result
 }
 
 /******************************************

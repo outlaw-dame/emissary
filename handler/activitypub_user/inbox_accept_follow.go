@@ -54,6 +54,7 @@ func inbox_AcceptFollow(context Context, activity streams.Document) error {
 	following.Label = remoteActor.Name()
 	following.IconURL = first.String(remoteActor.IconOrImage().URL(), following.IconURL)
 	following.Method = model.FollowingMethodActivityPub
+	following.Declined = false
 	following.Secret = ""
 	following.PollDuration = 30
 
