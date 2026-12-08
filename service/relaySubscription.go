@@ -316,7 +316,7 @@ func (service *RelaySubscription) sendFollow(session data.Session, subscription 
 	}
 
 	log.Debug().Str("relay", subscription.RelayActorID).Msg("Sending Follow to relay")
-	service.outboxService.SendFollow(session, service.actorID, subscription.FollowActivityID, subscription.RelayActorID)
+	service.outboxService.SendFollow(session, service.actorID, subscription.FollowActivityID, subscription.RelayActorID, "")
 	return nil
 }
 

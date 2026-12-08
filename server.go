@@ -288,6 +288,10 @@ func makeStandardRoutes(factory *server.Factory, e *echo.Echo) {
 	// toot-echo's handler (handler/mastodon/emissary_preferences.go)
 	e.Use(handler.MastodonUpdateCredentialsPreferences(factory))
 
+	// Mastodon's `requested_by` on every Relationship the API returns, which toot's Relationship has no field for.
+	// It acts only on the relationship routes, after toot-echo's handler answers (handler/mastodon/relationship_requested_by.go)
+	e.Use(handler.MastodonRequestedBy(factory))
+
 	// Restore Steranko in the future
 	// e.Use(steranko.Middleware(factory))
 

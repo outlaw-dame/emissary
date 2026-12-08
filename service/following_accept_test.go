@@ -66,6 +66,7 @@ func newAcceptTestService() (*Following, followerSession, *postcommit.Tasks) {
 	service.host = "https://emissary.example"
 	service.hostname = "emissary.example"
 	service.outboxService = &outboxService
+	service.deliveries = newFakeDeliveries()
 
 	tasks := postcommit.NewTasks()
 	session := followerSession{ctx: postcommit.WithContext(context.Background(), tasks)}

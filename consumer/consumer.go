@@ -9,6 +9,7 @@ import (
 // Consumer is the primary queue consumer for Emissary.  It handles background tasks that are triggered by the queue.
 type Consumer struct {
 	serverFactory ServerFactory
+	finishFollow  followFinisher
 }
 
 // RULE: Every method of queue.Consumer is required, so a hook whose name or signature drifted
@@ -19,6 +20,7 @@ var _ queue.Consumer = Consumer{}
 func New(serverFactory ServerFactory) Consumer {
 	return Consumer{
 		serverFactory: serverFactory,
+		finishFollow:  followDeliveryFinished(serverFactory),
 	}
 }
 
@@ -76,7 +78,10 @@ func (consumer Consumer) Run(task queue.Task) queue.Result {
 		return WithSender(consumer.serverFactory, args, SendToAllRecipients)
 
 	case sender.OutboxSendToSingleRecipient:
-		return WithSender(consumer.serverFactory, args, SendToSingleRecipient)
+		return consumer.afterSingleRecipient(task, WithSender(consumer.serverFactory, args, SendToSingleRecipient))
+
+	case service.TaskUndoFollow:
+		return WithSession(consumer.serverFactory, args, UndoFollow)
 
 	case "Outbox-Publish":
 		return WithSession(consumer.serverFactory, args, OutboxPublish)
@@ -239,6 +244,10 @@ func (consumer Consumer) OnSuccess(task queue.Task) error {
 		return syncStreamSourceSucceeded(consumer.serverFactory, task.Arguments)
 	}
 
+	// RULE: A Follow's delivery is NOT reported here.  The queue calls OnSuccess for a Requeue (an HTTP 429, with the
+	// same Follow coming back later) as well as for a Success, and this hook is not told which.  The Follow is
+	// reported from Run instead (afterSingleRecipient), where the result is known.
+
 	// No other task reports its successes yet.
 	return nil
 }
@@ -259,10 +268,29 @@ func (consumer Consumer) OnError(task queue.Task, err error) error {
 // Implements the queue.Consumer interface.
 func (consumer Consumer) OnFailure(task queue.Task, err error) error {
 
+	// A Follow the queue has given up on will never arrive, so an Undo no longer has to wait for it
+	if task.Name == sender.OutboxSendToSingleRecipient || task.Name == sender.OutboxSendToAllRecipients {
+		consumer.settleFollow(task)
+		return nil
+	}
+
 	if task.Name == service.TaskSyncStreamSource {
 		return syncStreamSourceFailed(consumer.serverFactory, task.Arguments, err)
 	}
 
 	// No other task reports its abandonment yet.
 	return nil
+}
+
+// afterSingleRecipient passes on the result of one delivery attempt, and first reports a Follow that the remote
+// server took.  Only a real Success counts: a Requeue means the server asked us to come back later, so the Follow
+// has not arrived yet, and an Undo released now could beat it.  A task the queue gives up on is reported from
+// OnFailure.
+func (consumer Consumer) afterSingleRecipient(task queue.Task, result queue.Result) queue.Result {
+
+	if result.Status == queue.ResultStatusSuccess {
+		consumer.settleFollow(task)
+	}
+
+	return result
 }
