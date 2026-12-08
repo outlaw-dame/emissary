@@ -122,3 +122,25 @@ func TestCrossOriginProtection_OpenRoutes(t *testing.T) {
 
 	require.Equal(t, http.StatusForbidden, derp.ErrorCode(post(http.MethodDelete, "/oauth/token")))
 }
+
+// TestCrossOriginProtection_ConversationSteps verifies that a cross-site page cannot send, edit, vote or
+// mark read in a conversation, using the same open routes the server registers
+func TestCrossOriginProtection_ConversationSteps(t *testing.T) {
+
+	protection := CrossOriginProtection("POST /oauth/token", "POST /oauth/revoke")
+
+	for _, action := range []string{"send", "edit", "vote", "read"} {
+
+		request := httptest.NewRequest(http.MethodPost, "https://emissary.example/@me/conversations/"+action, nil)
+		request.Header.Set("Sec-Fetch-Site", "cross-site")
+		request.Header.Set("Origin", "https://attacker.example")
+		request.Host = "emissary.example"
+
+		reached := false
+		ctx := echo.New().NewContext(request, httptest.NewRecorder())
+		err := protection(func(_ echo.Context) error { reached = true; return nil })(ctx)
+
+		require.Equal(t, http.StatusForbidden, derp.ErrorCode(err), action)
+		require.False(t, reached, action)
+	}
+}

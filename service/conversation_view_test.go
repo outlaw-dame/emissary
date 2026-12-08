@@ -371,6 +371,30 @@ func TestConversation_NeutralizesMarkup(t *testing.T) {
 	require.NotContains(t, threads[0].Snippet, "<")
 }
 
+// TestConversation_AuthorMismatchFallsBackToSummary refuses to draw a fetched message under a sender
+// who did not write it
+func TestConversation_AuthorMismatchFallsBackToSummary(t *testing.T) {
+
+	fixture := newConversationFixture(t)
+
+	n := fixture.receive(t, fixture.alice, testBob, "Bo", 1000, "<p>forged</p>")
+	n.ObjectSummary = "what the notification saved"
+	require.NoError(t, fixture.session.Collection("Notification").Save(&n, "test"))
+	fixture.remote[n.ObjectURL].Map()[vocab.PropertyAttributedTo] = testCarol
+
+	view, err := fixture.service.Thread(fixture.session, fixture.alice, EncodeConversationID(testBob))
+	require.NoError(t, err)
+	require.Len(t, view.Messages, 1)
+	require.NotContains(t, string(view.Messages[0].HTML), "forged")
+	require.Contains(t, string(view.Messages[0].HTML), "what the notification saved")
+
+	// The real author is drawn normally
+	fixture.remote[n.ObjectURL].Map()[vocab.PropertyAttributedTo] = testBob
+	view, err = fixture.service.Thread(fixture.session, fixture.alice, EncodeConversationID(testBob))
+	require.NoError(t, err)
+	require.Contains(t, string(view.Messages[0].HTML), "forged")
+}
+
 // TestConversation_UnreachableMessageFallsBackToSummary draws the saved plain-text summary, escaped
 func TestConversation_UnreachableMessageFallsBackToSummary(t *testing.T) {
 

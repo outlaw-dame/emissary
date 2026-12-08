@@ -946,7 +946,7 @@ func (service *Template) Load(templateID string) (model.Template, error) {
 
 // LoadByRole retrieves the Template that plays a role for a model, for a page that is not chosen by
 // a Template ID.  A Template whose ID is the role itself always wins, so an app that ships its own
-// Template under that ID is not replaced.  Otherwise, the Template that declares the role (and
+// Template under that ID (and for that model) is not replaced.  Otherwise, the Template that declares the role (and
 // builds the named model) with the lowest ID is used, so the answer does not depend on load order.
 func (service *Template) LoadByRole(templateRole string, modelName string) (model.Template, error) {
 
@@ -954,7 +954,7 @@ func (service *Template) LoadByRole(templateRole string, modelName string) (mode
 	service.templateLock.RLock()
 	defer service.templateLock.RUnlock()
 
-	if template, ok := service.templates[templateRole]; ok {
+	if template, ok := service.templates[templateRole]; ok && (template.Model == modelName) {
 		return template, nil
 	}
 

@@ -178,6 +178,12 @@ func TestTemplate_LoadByRole(t *testing.T) {
 
 	_, err = service.LoadByRole("user-settings", "User")
 	require.Error(t, err)
+
+	// A Template whose ID is the role, but that builds another model, does not win
+	service.templates["user-conversations"] = build("user-conversations", "user-conversations", "Stream")
+	found, err = service.LoadByRole("user-conversations", "Conversations")
+	require.NoError(t, err)
+	require.Equal(t, "another-conversation", found.TemplateID)
 }
 
 // TestNotification_SaveKeepsParticipants confirms a direct message's other recipients pass the schema and come back

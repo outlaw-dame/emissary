@@ -695,6 +695,12 @@ func (service *Conversation) receivedMessage(notification *model.Notification, d
 		Unread:    notification.NotRead(),
 	}
 
+	// RULE: the body is drawn under the notification's sender, so a fetched document that names a
+	// different author is not trusted.  The saved summary is drawn instead.
+	if author := document.AttributedTo().ID(); (author != "") && (author != notification.Actor.ProfileURL) {
+		document = streams.NilDocument()
+	}
+
 	if document.IsNil() {
 		message.HTML = template.HTML("<p>" + html.EscapeString(notification.ObjectSummary) + "</p>") // #nosec G203 -- the summary is plain text and is escaped here
 		return message

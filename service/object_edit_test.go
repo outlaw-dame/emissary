@@ -278,3 +278,31 @@ func TestNotify_DirectMessageUpdateIsQuiet(t *testing.T) {
 	notificationService := NewNotification()
 	require.NoError(t, notificationService.notifyFromCreateOrUpdate(nil, &user, activity))
 }
+
+// TestIsFollowersAddress pins which addresses are audiences: a followers collection is, but a person
+// who happens to be named "followers" is not
+func TestIsFollowersAddress(t *testing.T) {
+
+	for address, expected := range map[string]bool{
+		"https://example.com/@me/pub/followers":              true,
+		"https://mastodon.example/users/alice/followers":     true,
+		"https://mastodon.example/users/alice/followers/":    true,
+		"https://mastodon.example/users/followers/followers": true,
+		"https://mastodon.example/users/followers":           false,
+		"https://mastodon.example/@followers":                false,
+		"https://example.com/actors/followers":               false,
+		"https://example.com/users/alice":                    false,
+		"%zz":                                                false,
+	} {
+		require.Equal(t, expected, isFollowersAddress(address), address)
+	}
+}
+
+// TestSentConversationKey_PersonNamedFollowers confirms a person whose profile ends in "/followers"
+// still counts as someone in the conversation
+func TestSentConversationKey_PersonNamedFollowers(t *testing.T) {
+
+	person := "https://mastodon.example/users/followers"
+	require.Equal(t, ConversationKey([]string{person}), SentConversationKey([]string{person, "https://example.com/@me"}, "https://example.com/@me"))
+	require.Empty(t, SentConversationKey([]string{"https://mastodon.example/users/alice/followers"}, "https://example.com/@me"))
+}
