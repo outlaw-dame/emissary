@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"html/template"
 	"net/http"
+	"strconv"
 
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/service"
@@ -249,9 +250,11 @@ func (w Conversations) Thread(threadID string) (service.ConversationView, error)
 }
 
 // ThreadChange tells a thread's live refresh whether anything newer than the page's cursor (the Cursor of the
-// ConversationView it drew) has arrived.  It reads only the newest message of the signed-in User's own thread,
-// answers an empty result for anything that is not theirs, and is never cached.
-func (w Conversations) ThreadChange(threadID string, cursor int64) (service.ConversationChange, error) {
+// ConversationView it drew) has arrived.  The cursor comes straight from the query string, so it is text here;
+// one that is not a whole, non-negative number is treated as zero, which only makes the answer "changed".  It
+// reads only the newest message of the signed-in User's own thread, answers an empty result for anything that
+// is not theirs, and is never cached.
+func (w Conversations) ThreadChange(threadID string, cursor string) (service.ConversationChange, error) {
 
 	w._response.Header().Set("Cache-Control", cacheheader.DirectiveNoStore)
 
@@ -261,13 +264,25 @@ func (w Conversations) ThreadChange(threadID string, cursor int64) (service.Conv
 		return service.ConversationChange{}, nil
 	}
 
-	result, err := w._factory.Conversation().Changed(w._session, user, threadID, cursor)
+	result, err := w._factory.Conversation().Changed(w._session, user, threadID, parseCursor(cursor))
 
 	if err != nil {
 		return service.ConversationChange{}, derp.Wrap(err, "build.Conversations.ThreadChange", "Checking conversation")
 	}
 
 	return result, nil
+}
+
+// parseCursor reads a page's cursor from the query string.  Anything that is not a whole, non-negative number is zero.
+func parseCursor(cursor string) int64 {
+
+	result, err := strconv.ParseInt(cursor, 10, 64)
+
+	if err != nil || result < 0 {
+		return 0
+	}
+
+	return result
 }
 
 // debug writes this Builder's state to the console. Implements the Builder interface.

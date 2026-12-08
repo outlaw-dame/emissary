@@ -88,7 +88,7 @@ func TestConversations_ThreadChangeOnlyForTheirOwner(t *testing.T) {
 		factory := &conversationsFactory{}
 		builder := newTestConversations(factory, owner, viewer, httptest.NewRequest(http.MethodGet, "/@me/conversations", nil))
 
-		change, err := builder.ThreadChange("c_aHR0cHM6Ly9iLmV4YW1wbGUvQGJvYg", 5)
+		change, err := builder.ThreadChange("c_aHR0cHM6Ly9iLmV4YW1wbGUvQGJvYg", "5")
 		require.NoError(t, err, name)
 		require.Equal(t, service.ConversationChange{}, change, name)
 		require.Zero(t, factory.reached, name+": the service is never asked")
@@ -97,8 +97,24 @@ func TestConversations_ThreadChangeOnlyForTheirOwner(t *testing.T) {
 
 	factory := &conversationsFactory{}
 	builder := newTestConversations(factory, owner, owner.UserID, httptest.NewRequest(http.MethodGet, "/@me/conversations", nil))
-	require.Panics(t, func() { _, _ = builder.ThreadChange("c_aHR0cHM6Ly9iLmV4YW1wbGUvQGJvYg", 5) })
+	require.Panics(t, func() { _, _ = builder.ThreadChange("c_aHR0cHM6Ly9iLmV4YW1wbGUvQGJvYg", "5") })
 	require.Equal(t, 1, factory.reached)
+}
+
+// TestParseCursor confirms a cursor from the query string is a whole, non-negative number or zero
+func TestParseCursor(t *testing.T) {
+
+	for text, want := range map[string]int64{
+		"1780000000123":        1780000000123,
+		"0":                    0,
+		"":                     0,
+		"-5":                   0,
+		"12.5":                 0,
+		"abc":                  0,
+		"99999999999999999999": 0,
+	} {
+		require.Equal(t, want, parseCursor(text), text)
+	}
 }
 
 // TestConversations_ThreadsReachTheServiceForTheOwner confirms the owner's own request is the one that goes
