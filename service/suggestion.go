@@ -3,6 +3,7 @@ package service
 import (
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/EmissarySocial/emissary/model"
@@ -12,6 +13,7 @@ import (
 	"github.com/benpate/derp"
 	"github.com/benpate/exp"
 	"github.com/benpate/uri"
+	"github.com/rs/zerolog/log"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
@@ -27,8 +29,9 @@ const (
 	suggestionMaxInterestTags      = 20    // The User's followed hashtags read for interest, newest first
 	suggestionMaxInterestProfiles  = 200   // Remote accounts read that feature one of those hashtags
 	suggestionMaxInterestUsers     = 100   // Local Users read that feature one of those hashtags
-	suggestionMaxCollectionOwners  = 500   // Public, discoverable publications whose Recommends lists are read server-wide for collection counts
-	suggestionMaxCollectionRows    = 2000  // Recommends rows read from those publications
+	suggestionMaxCollectionOwners  = 500   // Newest public, discoverable publications whose Recommends lists are read server-wide for collection counts
+	suggestionMaxCollectionRows    = 2000  // Newest Recommends rows read from those publications
+	suggestionCollectionTTL        = 2 * time.Minute // How long the raw collection counts are reused (see suggestionCollectionCounts)
 	suggestionMaxQueuedRefreshes   = 10    // Unread remote accounts queued for a profile read per request (see RemoteProfile.QueueUnread)
 	suggestionMaxDismissals        = 2000  // Dismissals kept per User; past it, a dismissal is not recorded
 	suggestionRefreshSourceName    = "suggestions"
@@ -46,7 +49,48 @@ type Suggestion struct {
 	remoteProfileService  *RemoteProfile
 	ruleService           *Rule
 	tagFollowService      *TagFollow
+	collectionCounts      suggestionCollectionCounts
 	host                  string
+}
+
+// suggestionCollectionCounts holds the raw per-account collection counts for suggestionCollectionTTL.  The counts
+// are the same for every viewer, and they are at most suggestionMaxCollectionRows entries, so this holds nothing
+// about any User and cannot grow past that.  It only saves the queries on this one server: another server holds
+// its own copy, so nothing may depend on two copies agreeing, and consent is never read from it.  The lock is held
+// while the counts load, so a burst of requests waits for one load instead of each running its own.
+type suggestionCollectionCounts struct {
+	mutex   sync.Mutex
+	counts  map[string]int
+	expires time.Time
+}
+
+// get returns the cached counts while they are fresh, and otherwise loads them.  A failed load is not kept, so
+// the next request tries again.  The returned map is shared and must not be changed.
+func (cache *suggestionCollectionCounts) get(now time.Time, load func() (map[string]int, error)) (map[string]int, error) {
+
+	cache.mutex.Lock()
+	defer cache.mutex.Unlock()
+
+	if (cache.counts != nil) && now.Before(cache.expires) {
+		return cache.counts, nil
+	}
+
+	counts, err := load()
+
+	if err != nil {
+		return nil, err
+	}
+
+	cache.counts = counts
+	cache.expires = now.Add(suggestionCollectionTTL)
+	return counts, nil
+}
+
+// clear forgets the counts, so the next request reads them again
+func (cache *suggestionCollectionCounts) clear() {
+	cache.mutex.Lock()
+	defer cache.mutex.Unlock()
+	cache.counts = nil
 }
 
 // NewSuggestion returns a fully initialized Suggestion service
@@ -63,6 +107,7 @@ func (service *Suggestion) Refresh(factory *Factory) {
 	service.remoteProfileService = factory.RemoteProfile()
 	service.ruleService = factory.Rule()
 	service.tagFollowService = factory.TagFollow()
+	service.collectionCounts.clear()
 	service.host = factory.Host()
 }
 
@@ -257,7 +302,7 @@ func (service *Suggestion) Query(session data.Session, user *model.User, maxResu
 
 	// 6. Collections: how many publications on this server list each account (Emissary's extension only, and only on request)
 	if includeInterests {
-		if err := service.addCollections(session, merger); err != nil {
+		if err := service.addCollections(session, now, merger); err != nil {
 			return result, derp.Wrap(err, location, "Reading collections", user.UserID)
 		}
 	}
@@ -431,7 +476,10 @@ func (service *Suggestion) addRecommendedBy(session data.Session, publications [
 		ownerIDs = append(ownerIDs, publication.UserID)
 	}
 
-	rows, err := service.recommendationService.Query(session, exp.In("userId", ownerIDs).AndEqual("removedDate", 0))
+	rows, err := service.recommendationService.Query(session,
+		exp.In("userId", ownerIDs).AndEqual("removedDate", 0),
+		option.Fields("_id", "userId", "actorId", "rank", "removedDate"),
+	)
 
 	if err != nil {
 		return derp.Wrap(err, location, "Querying Recommendations")
@@ -465,47 +513,38 @@ func (service *Suggestion) addRecommendedBy(session data.Session, publications [
 	return nil
 }
 
-// addCollections counts, for each account, the public, discoverable publications on this server whose visible
-// Recommends list includes it, wherever the User stands with those publications.  A count is a signal and a
-// reason once it reaches model.SuggestionMinCollections; below that it only ranks an account that is already a
-// candidate, so a User who follows nothing is not handed everything a single publication recommended.  The
-// rows pass through the same visibility rules as every list (a refusing or unread account is never counted),
-// and removeExcluded still applies to what this adds.  It is two bounded queries and one consent check.
-func (service *Suggestion) addCollections(session data.Session, merger *suggestionMerger) error {
+// addCollections counts, for each account, the people with a public, discoverable publication on this server
+// whose visible Recommends list includes it, wherever the User stands with those publications.  A count is a
+// signal and a reason once it reaches model.SuggestionMinCollections; below that it only ranks an account that
+// is already a candidate, so a User who follows nothing is not handed everything a single publication
+// recommended.  removeExcluded still applies to what this adds.
+//
+// The raw counts do not depend on who is asking, so they are read once per suggestionCollectionTTL and shared
+// (see collectionCounts).  Consent is not cached: the accounts this request would use are checked against the
+// database every time, by the same visibility rules as every list, so a refusal takes effect at once.
+func (service *Suggestion) addCollections(session data.Session, now time.Time, merger *suggestionMerger) error {
 
 	const location = "service.Suggestion.addCollections"
 
-	owners, err := service.userService.Query(session,
-		exp.In("accountType", model.PublicationAccountTypes()).
-			AndEqual("isPublic", true).
-			AndEqual("isDiscoverable", true),
-		option.Fields("_id"),
-		option.SortAsc("_id"),
-		option.MaxRows(suggestionMaxCollectionOwners),
-	)
+	counts, err := service.collectionCounts.get(now, func() (map[string]int, error) {
+		return service.loadCollectionCounts(session, suggestionMaxCollectionOwners, suggestionMaxCollectionRows)
+	})
 
 	if err != nil {
-		return derp.Wrap(err, location, "Querying publications")
+		return derp.Wrap(err, location, "Counting collections")
 	}
 
-	if len(owners) == 0 {
+	// Only the accounts this request could use: already a candidate, or listed often enough to be one
+	rows := make([]model.Recommendation, 0, len(counts))
+
+	for actorID, count := range counts {
+		if _, exists := merger.byActor[actorID]; exists || (count >= model.SuggestionMinCollections) {
+			rows = append(rows, model.Recommendation{ActorID: actorID})
+		}
+	}
+
+	if len(rows) == 0 {
 		return nil
-	}
-
-	ownerIDs := make([]primitive.ObjectID, 0, len(owners))
-
-	for _, owner := range owners {
-		ownerIDs = append(ownerIDs, owner.UserID)
-	}
-
-	rows, err := service.recommendationService.Query(session,
-		exp.In("userId", ownerIDs).AndEqual("removedDate", 0),
-		option.SortAsc("_id"),
-		option.MaxRows(suggestionMaxCollectionRows),
-	)
-
-	if err != nil {
-		return derp.Wrap(err, location, "Querying Recommendations")
 	}
 
 	actors, err := service.recommendationService.recommendedActors(session, rows)
@@ -514,15 +553,11 @@ func (service *Suggestion) addCollections(session data.Session, merger *suggesti
 		return derp.Wrap(err, location, "Checking recommended accounts")
 	}
 
-	counts := countCollections(visibleRecommendations(rows, actors, false))
-
 	// Most-listed first, then by actor id, so the order found never depends on a map's order
-	actorIDs := make([]string, 0, len(counts))
+	actorIDs := make([]string, 0, len(rows))
 
-	for actorID, count := range counts {
-		if _, exists := merger.byActor[actorID]; exists || (count >= model.SuggestionMinCollections) {
-			actorIDs = append(actorIDs, actorID)
-		}
+	for _, item := range visibleRecommendations(rows, actors, false) {
+		actorIDs = append(actorIDs, item.ActorID)
 	}
 
 	slices.SortFunc(actorIDs, func(a string, b string) int {
@@ -539,28 +574,102 @@ func (service *Suggestion) addCollections(session data.Session, merger *suggesti
 	return nil
 }
 
-// countCollections counts, for each account, how many different publications' lists include it
-func countCollections(items []model.RecommendationItem) map[string]int {
+// loadCollectionCounts reads the raw collection counts: for each account, how many different people own a
+// public, discoverable publication whose list holds it.  Both reads take the newest first, so a list started
+// today is counted even on a server with more lists than the caps allow, and each logs when it stops at its
+// cap.  Nothing here depends on the viewer, and nothing here checks the listed accounts' consent.
+func (service *Suggestion) loadCollectionCounts(session data.Session, maxOwners int, maxRows int) (map[string]int, error) {
 
-	seen := make(map[string]map[primitive.ObjectID]bool)
+	const location = "service.Suggestion.loadCollectionCounts"
 
-	for _, item := range items {
+	owners, err := service.userService.Query(session,
+		exp.In("accountType", model.PublicationAccountTypes()).
+			AndEqual("isPublic", true).
+			AndEqual("isDiscoverable", true),
+		option.Fields("_id", "emailAddress"),
+		option.SortDesc("_id"),
+		option.MaxRows(int64(maxOwners)),
+	)
 
-		if (item.ActorID == "") || item.UserID.IsZero() {
+	if err != nil {
+		return nil, derp.Wrap(err, location, "Querying publications")
+	}
+
+	if len(owners) == 0 {
+		return make(map[string]int), nil
+	}
+
+	if len(owners) >= maxOwners {
+		log.Warn().Int("limit", maxOwners).Msg("Follow suggestions read only the newest publications when counting collections")
+	}
+
+	ownerIDs := make([]primitive.ObjectID, 0, len(owners))
+	people := make(map[primitive.ObjectID]string, len(owners))
+
+	for _, owner := range owners {
+		ownerIDs = append(ownerIDs, owner.UserID)
+		people[owner.UserID] = suggestionPersonKey(&owner)
+	}
+
+	rows, err := service.recommendationService.Query(session,
+		exp.In("userId", ownerIDs).AndEqual("removedDate", 0),
+		option.Fields("_id", "userId", "actorId"),
+		option.SortDesc("_id"),
+		option.MaxRows(int64(maxRows)),
+	)
+
+	if err != nil {
+		return nil, derp.Wrap(err, location, "Querying Recommendations")
+	}
+
+	if len(rows) >= maxRows {
+		log.Warn().Int("limit", maxRows).Msg("Follow suggestions read only the newest recommendations when counting collections")
+	}
+
+	return countCollections(rows, people), nil
+}
+
+// suggestionPersonKey names the person behind a publication, so that one person who runs several publications
+// is counted once.  The account's email address is the only link between accounts that the database holds; an
+// account without one stands for itself.  The key is compared in memory and never stored or logged.
+func suggestionPersonKey(owner *model.User) string {
+
+	if email := strings.ToLower(strings.TrimSpace(owner.EmailAddress)); email != "" {
+		return "email:" + email
+	}
+
+	return "id:" + owner.UserID.Hex()
+}
+
+// countCollections counts, for each account, how many different people's lists include it.  `people` names the
+// person behind each list's owner (see suggestionPersonKey); an owner it does not name counts as themself.
+func countCollections(rows []model.Recommendation, people map[primitive.ObjectID]string) map[string]int {
+
+	seen := make(map[string]map[string]bool)
+
+	for _, row := range rows {
+
+		if (row.ActorID == "") || row.UserID.IsZero() {
 			continue
 		}
 
-		if seen[item.ActorID] == nil {
-			seen[item.ActorID] = make(map[primitive.ObjectID]bool)
+		person, exists := people[row.UserID]
+
+		if !exists {
+			person = "id:" + row.UserID.Hex()
 		}
 
-		seen[item.ActorID][item.UserID] = true
+		if seen[row.ActorID] == nil {
+			seen[row.ActorID] = make(map[string]bool)
+		}
+
+		seen[row.ActorID][person] = true
 	}
 
 	result := make(map[string]int, len(seen))
 
-	for actorID, owners := range seen {
-		result[actorID] = len(owners)
+	for actorID, persons := range seen {
+		result[actorID] = len(persons)
 	}
 
 	return result

@@ -242,7 +242,7 @@ func (service *Recommendation) recommendedActors(session data.Session, rows []mo
 
 	if len(remoteIDs) > 0 {
 
-		profiles, err := service.remoteProfileService.QueryByActorIDs(session, remoteIDs)
+		profiles, err := service.remoteProfileService.QueryByActorIDs(session, remoteIDs, option.Fields(recommendedProfileFields()...))
 
 		if err != nil {
 			return nil, derp.Wrap(err, location, "Querying RemoteProfiles")
@@ -254,6 +254,12 @@ func (service *Recommendation) recommendedActors(session data.Session, rows []mo
 	}
 
 	return result, nil
+}
+
+// recommendedProfileFields returns the RemoteProfile fields recommendedActors reads: what remoteRecommendedActor
+// and RefusesRecommendation look at, and the name and avatar a list draws
+func recommendedProfileFields() []string {
+	return []string{"_id", "actorId", "name", "iconUrl", "fetchedDate", "discoverable", "indexable", "canFeature", "isBot", "isOptedOut", "optOutMarkers"}
 }
 
 // localRecommendedActor describes a local User on a Recommends list
