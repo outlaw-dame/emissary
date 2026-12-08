@@ -281,9 +281,11 @@ func TestNotifyRecommend_SurfacesOnce(t *testing.T) {
 	require.NoError(t, service.RetractRecommend(session, owner.UserID, recipient.UserID))
 	require.True(t, derp.IsNotFound(service.LoadByActivityID(session, recipient.UserID, activityID, &notification)))
 	require.NoError(t, service.LoadByActivityID(session, other.UserID, recommendActivityID(service.host, owner.UserID, other.UserID), &notification))
+	require.Equal(t, []notificationLogTask{{userID: recipient.UserID.Hex()}}, notificationLogTasks(tasks), "the unread row that went is announced to its owner alone")
 
 	// Retracting twice changes nothing
 	require.NoError(t, service.RetractRecommend(session, owner.UserID, recipient.UserID))
+	require.Empty(t, tasks.Drain())
 
 	// Adding the same account again saves a notification born read, and surfaces nothing
 	require.NoError(t, service.NotifyRecommend(session, &recipient, &owner))

@@ -12,11 +12,12 @@ type NotificationLog struct {
 	Entries  []NotificationLogEntry `bson:"entries"` // The newest entries, oldest first, numbered without gaps
 }
 
-// NotificationLogEntry is one entry in a NotificationLog. It points at a Notification and carries
-// nothing a reader could not already see in the User's notification list.
+// NotificationLogEntry is one entry in a NotificationLog. It says the User's unread notifications may have
+// changed, and carries nothing a reader could not already see in the User's notification list. A notification
+// that surfaced names itself; a bulk change (read, deleted) names none, and leaves NotificationID zero.
 type NotificationLogEntry struct {
 	Sequence       int64              `bson:"seq"`            // This entry's number in the log, from 1
-	NotificationID primitive.ObjectID `bson:"notificationId"` // The Notification that was saved
+	NotificationID primitive.ObjectID `bson:"notificationId"` // The Notification that was saved, or zero for a bulk change
 	Type           string             `bson:"type"`           // The Notification's Type (REPLY, LIKE, FOLLOW ...)
 	CreateDate     int64              `bson:"createDate"`     // Unix milliseconds when the entry was appended
 }

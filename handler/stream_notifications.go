@@ -45,7 +45,7 @@ type notificationLogReader struct {
 // notificationLogMessage is the JSON a browser receives for each entry
 type notificationLogMessage struct {
 	Sequence       int64  `json:"seq"`
-	NotificationID string `json:"notificationId"`
+	NotificationID string `json:"notificationId,omitempty"`
 	Type           string `json:"type,omitempty"`
 	CreateDate     int64  `json:"createDate"`
 }
@@ -89,12 +89,18 @@ func notificationLogBatch(page model.NotificationLogPage, after uint64, limit in
 			continue
 		}
 
-		encoded, err := json.Marshal(notificationLogMessage{
-			Sequence:       entry.Sequence,
-			NotificationID: entry.NotificationID.Hex(),
-			Type:           entry.Type,
-			CreateDate:     entry.CreateDate,
-		})
+		message := notificationLogMessage{
+			Sequence:   entry.Sequence,
+			Type:       entry.Type,
+			CreateDate: entry.CreateDate,
+		}
+
+		// A bulk change (mark all read, a delete) names no single notification
+		if !entry.NotificationID.IsZero() {
+			message.NotificationID = entry.NotificationID.Hex()
+		}
+
+		encoded, err := json.Marshal(message)
 
 		if err != nil {
 			continue // a struct of strings and ints always marshals; this is only defensive

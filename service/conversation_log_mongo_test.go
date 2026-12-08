@@ -188,20 +188,27 @@ func TestNotification_MarkReadAppendsConversationLog(t *testing.T) {
 		require.NoError(t, service.MarkRead(session, user.UserID, nil, 5))
 		require.NoError(t, service.MarkRead(session, primitive.NilObjectID, ids, 5))
 		require.Empty(t, conversationLogTasks(tasks))
+
+		// A message that is already read changes nothing, so it tells nobody
+		require.NoError(t, service.MarkRead(session, user.UserID, ids, 6))
+		require.Empty(t, conversationLogTasks(tasks))
 	})
 
 	t.Run("MarkAllReadForEveryType", func(t *testing.T) {
+		saveConversationLogRows(t, service, session, user, model.NotificationTypeDirect)
 		require.NoError(t, service.MarkAllRead(session, user.UserID, 5))
 		require.Equal(t, []string{user.UserID.Hex()}, conversationLogTasks(tasks))
 	})
 
 	t.Run("MarkAllReadForTheMentionTab", func(t *testing.T) {
 		// The mention tab lists direct messages too (see notificationTabTypes)
+		saveConversationLogRows(t, service, session, user, model.NotificationTypeDirect)
 		require.NoError(t, service.MarkAllRead(session, user.UserID, 5, model.NotificationTypeMention, model.NotificationTypeReply, model.NotificationTypeDirect))
 		require.Equal(t, []string{user.UserID.Hex()}, conversationLogTasks(tasks))
 	})
 
 	t.Run("MarkAllReadForOtherTabsDoesNot", func(t *testing.T) {
+		saveConversationLogRows(t, service, session, user, model.NotificationTypeLike)
 		require.NoError(t, service.MarkAllRead(session, user.UserID, 5, model.NotificationTypeLike, model.NotificationTypeDislike))
 		require.Empty(t, conversationLogTasks(tasks))
 	})
