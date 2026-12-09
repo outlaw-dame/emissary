@@ -139,7 +139,7 @@ func (service *Registration) Validate(session data.Session, userService *User, r
 
 	// Validate basic transaction values (name, email, username, userID, secret)
 	if secret := readOnlyDomain.RegistrationData.GetString("secret"); txn.IsInvalid(secret) {
-		return derp.BadRequest(location, "Invalid Registration. Please try again", txn)
+		return derp.BadRequest(location, "Invalid Registration. Please try again")
 	}
 
 	user := model.NewUser()

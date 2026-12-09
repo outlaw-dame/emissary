@@ -2,6 +2,7 @@ package service
 
 import (
 	"maps"
+	"time"
 
 	"github.com/EmissarySocial/emissary/config"
 	"github.com/EmissarySocial/emissary/model"
@@ -21,6 +22,8 @@ type DomainEmail struct {
 	label         string
 	hostname      string
 	newSteranko   func(session data.Session) *steranko.Steranko
+	masterKey     string
+	domainID      string
 }
 
 // NewDomainEmail returns an empty DomainEmail service, which Refresh populates
@@ -41,6 +44,8 @@ func (service *DomainEmail) Refresh(factory *Factory) {
 	service.label = factory.config.Label
 	service.hostname = factory.config.Hostname
 	service.newSteranko = factory.Steranko
+	service.masterKey = factory.config.MasterKey
+	service.domainID = factory.config.DomainID
 }
 
 /******************************************
@@ -109,12 +114,11 @@ func (service *DomainEmail) SendWelcome(session data.Session, txn model.Registra
 
 	const location = "service.DomainEmail.SendWelcome"
 
-	// Create a JWT with the registration information, and populate it into the Token
-	sterankoService := service.newSteranko(session)
-	token, err := sterankoService.CreateJWT(txn.Claims())
+	// The confirmation link carries authenticated ciphertext, not readable credentials.
+	token, err := txn.SealConfirmation(service.masterKey, service.domainID, time.Now())
 
 	if err != nil {
-		return derp.Wrap(err, location, "Creating JWT")
+		return derp.Wrap(err, location, "Creating registration confirmation")
 	}
 
 	// Send the welcome email
