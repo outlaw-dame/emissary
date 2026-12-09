@@ -2,11 +2,15 @@ package consumer
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/EmissarySocial/emissary/service"
 	"github.com/benpate/data"
 	"github.com/benpate/derp"
+	"github.com/benpate/rosetta/mapof"
 	"github.com/benpate/turbine/queue"
 	"github.com/stretchr/testify/require"
 )
@@ -140,4 +144,52 @@ func TestWithTransactionResult_LastAttemptWins(t *testing.T) {
 	require.Equal(t, 2, attempt)
 	require.Equal(t, queue.ResultStatusSuccess, result.Status)
 	require.Nil(t, result.Error)
+}
+
+// TestWithFactory_MissingHostnameDoesNotLeakArguments confirms the error for a task without a hostname
+// names the argument keys only, since the values can include the Follow delivery token
+func TestWithFactory_MissingHostnameDoesNotLeakArguments(t *testing.T) {
+
+	const secret = "s3cret-delivery-token-value"
+
+	args := mapof.Any{
+		service.FollowDeliveryTokenArgument: secret,
+		"userId":                            "62f8f1d4d7f1c8e6b4a1c2d3",
+	}
+
+	result := WithFactory(unresolvableFactory{}, args, func(*service.Factory, mapof.Any) queue.Result {
+		t.Fatal("the handler must not run without a hostname")
+		return queue.Success()
+	})
+
+	require.Equal(t, queue.ResultStatusFailure, result.Status)
+
+	text := errorText(t, result.Error)
+	require.NotContains(t, text, secret)
+	require.Contains(t, text, service.FollowDeliveryTokenArgument, "the key is still named so the task can be recognized")
+	require.Contains(t, text, "userId")
+}
+
+// TestWithFactory_InvalidHostnameDoesNotLeakArguments covers the second error in WithFactory
+func TestWithFactory_InvalidHostnameDoesNotLeakArguments(t *testing.T) {
+
+	const secret = "s3cret-delivery-token-value"
+
+	args := mapof.Any{"hostname": "unknown.example", service.FollowDeliveryTokenArgument: secret}
+
+	result := WithFactory(unresolvableFactory{}, args, func(*service.Factory, mapof.Any) queue.Result {
+		t.Fatal("the handler must not run for an unknown hostname")
+		return queue.Success()
+	})
+
+	require.Equal(t, queue.ResultStatusError, result.Status)
+	require.NotContains(t, errorText(t, result.Error), secret)
+}
+
+// errorText renders everything an error carries (message, details and wrapped values) the way a log line would
+func errorText(t *testing.T, err error) string {
+	t.Helper()
+	encoded, marshalErr := json.Marshal(err)
+	require.NoError(t, marshalErr)
+	return err.Error() + " " + fmt.Sprintf("%+v", err) + " " + string(encoded)
 }

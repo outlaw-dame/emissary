@@ -2,6 +2,9 @@ package consumer
 
 import (
 	"context"
+	"maps"
+	"slices"
+	"strings"
 
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/service"
@@ -24,7 +27,8 @@ func WithFactory(serverFactory ServerFactory, args mapof.Any, handler func(facto
 
 	if hostname == "" {
 		// If we don't have a hostname, we'll never be able to run this task, so hard fail
-		return queue.Failure(derp.Internal(location, "Missing 'hostname' argument", args))
+		// RULE: Never log the whole argument map. It can carry secrets such as the Follow delivery token.
+		return queue.Failure(derp.Internal(location, "Missing 'hostname' argument", describeArgs(args)))
 	}
 
 	// Load the factory
@@ -32,10 +36,17 @@ func WithFactory(serverFactory ServerFactory, args mapof.Any, handler func(facto
 
 	if err != nil {
 		// If we can't load the factory, maybe we can in the future, so try again.
-		return queue.Error(derp.Wrap(err, location, "Invalid 'hostname' argument.", args))
+		return queue.Error(derp.Wrap(err, location, "Invalid 'hostname' argument.", hostname))
 	}
 
 	return handler(factory, args)
+}
+
+// describeArgs returns the keys of a task's arguments, sorted, without any of the values.
+// Argument maps can carry secrets (for example the Follow delivery token), so errors that
+// need to say which task was malformed use this instead of the map itself.
+func describeArgs(args mapof.Any) string {
+	return "argument keys: " + strings.Join(slices.Sorted(maps.Keys(args)), ", ")
 }
 
 // WithFollowing wraps a consumer function, using the "userId" and "followingId" arguments to load a Following object from the database.

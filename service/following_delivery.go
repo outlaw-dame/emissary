@@ -18,11 +18,11 @@ import (
 // TaskUndoFollow is the queue task that holds an Undo of a Follow until the Follow itself has been delivered
 const TaskUndoFollow = "UndoFollow"
 
-// FollowDeliveryTokenProperty is the name of the extra property a Follow carries so that the report of its delivery
-// can be matched to the send it belongs to.  The sender forwards the activity as it is, so remote servers see this
-// property too.  They ignore a property they do not know, and the value is a random id that says nothing about us.
-// It is never stored on the Following.
-const FollowDeliveryTokenProperty = "emissaryDeliveryToken"
+// FollowDeliveryTokenArgument is the name of the task argument that carries the token of a Follow's send, so the
+// report of its delivery can be matched to that send.  It rides on the Follow's fan-out task and on each delivery
+// task, and stays on this server: the fan-out (consumer.SendFollowToAllRecipients) takes it out of the activity
+// before the activity is serialized, so remote servers never see it.  It is never stored on the Following.
+const FollowDeliveryTokenArgument = "emissaryDeliveryToken"
 
 // followUndoSettle is how many seconds a delivered Follow gets to be processed by the remote server before an
 // Undo for it may go out.  The two are separate queue tasks, and a server that handles the Undo first has no
