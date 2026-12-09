@@ -13,7 +13,7 @@
 	<div class="width-480 margin-horizontal-auto margin-vertical-lg">
 
 		{{- if gt 1 $themes.Length -}}
-		<div class="checkbutton" hx-get="/startup/choose">
+		<div class="checkbutton" hx-get="/admin/domain/themes">
 			<div class="align-left">
 				<div>Selected Website Theme:</div>
 				<div class="text-lg bold">{{$theme.Label}}</div>
