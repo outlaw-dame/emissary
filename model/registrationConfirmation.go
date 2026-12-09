@@ -34,8 +34,8 @@ func registrationConfirmationCipher(masterKey, domainID string) (cipher.AEAD, er
 	if err != nil {
 		return nil, errRegistrationConfirmation
 	}
-	// The standard library generates and prepends a fresh random nonce.
-	return cipher.NewGCMWithRandomNonce(block)
+	// Use the existing vault nonce generator and the same standard GCM wire layout.
+	return cipher.NewGCM(block)
 }
 
 // SealConfirmation encrypts all registration claims, including optional
@@ -52,7 +52,12 @@ func (txn RegistrationTxn) SealConfirmation(masterKey, domainID string, now time
 	if err != nil {
 		return "", errRegistrationConfirmation
 	}
-	sealed := aead.Seal(nil, nil, plaintext, []byte(registrationConfirmationPrefix+domainID))
+	nonce, err := newNonce(aead)
+	if err != nil {
+		return "", errRegistrationConfirmation
+	}
+	sealed := aead.Seal(nil, nonce, plaintext, []byte(registrationConfirmationPrefix+domainID))
+	sealed = append(nonce, sealed...)
 	result := registrationConfirmationPrefix + base64.RawURLEncoding.EncodeToString(sealed)
 	if len(result) > maxRegistrationConfirmationSize {
 		return "", errRegistrationConfirmation
@@ -72,10 +77,11 @@ func OpenRegistrationConfirmation(token, masterKey, domainID string, now time.Ti
 		return RegistrationTxn{}, errRegistrationConfirmation
 	}
 	sealed, err := base64.RawURLEncoding.Strict().DecodeString(strings.TrimPrefix(token, registrationConfirmationPrefix))
-	if err != nil || len(sealed) < aead.Overhead() {
+	if err != nil || len(sealed) < aead.NonceSize()+aead.Overhead() {
 		return RegistrationTxn{}, errRegistrationConfirmation
 	}
-	plaintext, err := aead.Open(nil, nil, sealed, []byte(registrationConfirmationPrefix+domainID))
+	nonce, ciphertext := sealed[:aead.NonceSize()], sealed[aead.NonceSize():]
+	plaintext, err := aead.Open(nil, nonce, ciphertext, []byte(registrationConfirmationPrefix+domainID))
 	if err != nil {
 		return RegistrationTxn{}, errRegistrationConfirmation
 	}
