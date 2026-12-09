@@ -1,17 +1,19 @@
 package handler
 
 import (
-	"encoding/json"
+	"html/template"
 	"net/http"
 	"time"
 
 	"github.com/EmissarySocial/emissary/build"
 	"github.com/EmissarySocial/emissary/model"
+	"github.com/EmissarySocial/emissary/queries"
 	"github.com/EmissarySocial/emissary/service"
 	"github.com/EmissarySocial/emissary/tools/honeypot"
 	"github.com/benpate/data"
 	"github.com/benpate/derp"
 	"github.com/benpate/steranko"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
 // GetRegister generates an echo.HandlerFunc that handles GET /register requests
@@ -66,6 +68,9 @@ func PostRegister(ctx *steranko.Context, factory *service.Factory, session data.
 		return inlineError(ctx, derp.RootMessage(err))
 	}
 
+	// Never transport a password through an emailed link. Set it only after explicit confirmation.
+	txn.Password = ""
+
 	// Send Welcome Email that includes the user's registration token
 	if err := factory.Email().SendWelcome(session, txn); err != nil {
 		return derp.Wrap(err, location, "Sending welcome email")
@@ -86,43 +91,78 @@ func PostRegister(ctx *steranko.Context, factory *service.Factory, session data.
 	return nil
 }
 
-// GetCompleteRegistration finalizes a registration request using a sealed confirmation from email.
+// The confirmation page contains no scripts, external resources or automatic
+// submission. Mail scanners and link previews may read it without creating an account.
+var registrationConfirmationPage = template.Must(template.New("registration-confirmation").Parse(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Confirm your account</title></head>
+<body><main><h1>Confirm your account</h1><p>Choose a password to finish creating your account.</p>
+<form method="post" action="/register/complete">
+<input type="hidden" name="token" value="{{.}}">
+<p><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required></p>
+<p><label for="password2">Confirm password</label><input id="password2" name="password2" type="password" autocomplete="new-password" minlength="8" required></p>
+<button type="submit">Create account</button>
+</form></main></body></html>`))
+
+func registrationConfirmationHeaders(ctx *steranko.Context) {
+	ctx.Response().Header().Set("Cache-Control", "no-store")
+	ctx.Response().Header().Set("Referrer-Policy", "no-referrer")
+	ctx.Response().Header().Set("Content-Security-Policy", "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+}
+
+// GetCompleteRegistration validates the link and renders a read-only confirmation.
+// HEAD and GET never redeem the token, create an account, or establish a session.
 func GetCompleteRegistration(ctx *steranko.Context, factory *service.Factory, session data.Session, readOnlyDomain *model.Domain, registration *model.Registration) error {
+	registrationConfirmationHeaders(ctx)
+	token := ctx.QueryParam("token")
+	if _, err := model.OpenRegistrationConfirmation(token, factory.MasterKey(), factory.Config().DomainID, time.Now()); err != nil {
+		return derp.BadRequest("handler.GetCompleteRegistration", "Invalid or expired registration confirmation. Please register again.")
+	}
+	if ctx.Request().Method == http.MethodHead {
+		return ctx.NoContent(http.StatusOK)
+	}
+	ctx.Response().Header().Set("Content-Type", "text/html; charset=utf-8")
+	return registrationConfirmationPage.Execute(ctx.Response(), token)
+}
 
-	const location = "handler.GetCompleteRegistration"
-
-	// Registration confirmations are domain-bound authenticated ciphertext.
-	// Legacy signed-only tokens must be reissued, not accepted as a downgrade.
-	txn, err := model.OpenRegistrationConfirmation(ctx.QueryParam("token"), factory.MasterKey(), factory.Config().DomainID, time.Now())
+// PostCompleteRegistration runs inside the existing WithRegistration write
+// transaction. The durable redemption receipt and account creation commit together.
+func PostCompleteRegistration(ctx *steranko.Context, factory *service.Factory, session data.Session, readOnlyDomain *model.Domain, registration *model.Registration) error {
+	const location = "handler.PostCompleteRegistration"
+	registrationConfirmationHeaders(ctx)
+	if getAuthorization(ctx).IsAuthenticated() {
+		return derp.Forbidden(location, "Sign out before confirming a new account.")
+	}
+	token := ctx.FormValue("token")
+	txn, err := model.OpenRegistrationConfirmation(token, factory.MasterKey(), factory.Config().DomainID, time.Now())
 	if err != nil {
 		return derp.BadRequest(location, "Invalid or expired registration confirmation. Please register again.")
 	}
-	ctx.Response().Header().Set("Cache-Control", "no-store")
-	ctx.Response().Header().Set("Referrer-Policy", "no-referrer")
+	password := ctx.FormValue("password")
+	if password != ctx.FormValue("password2") {
+		return derp.BadRequest(location, "Passwords do not match.")
+	}
+	if err := factory.Steranko(session).ValidatePassword(password); err != nil {
+		return derp.BadRequest(location, "Password does not meet requirements.")
+	}
+	txn.Password = password
 	txn.AcceptLanguage = ctx.Request().Header.Get("Accept-Language")
-
-	// Validate the registration transaction
 	if err := factory.Registration().Validate(session, factory.User(), readOnlyDomain, txn); err != nil {
 		return derp.Wrap(err, location, "Validating registration")
 	}
-
-	// Register the new User
-	registrationService := factory.Registration()
-	user, err := registrationService.Register(session, factory.Group(), factory.User(), factory.Steranko(session), readOnlyDomain, txn)
-
-	if err != nil {
-		event := map[string]any{"eventValidatorError": "Could not register this account. Please try again."}
-		eventBytes, _ := json.Marshal(event)
-		ctx.Response().Header().Add("HX-Trigger", string(eventBytes))
-		return ctx.NoContent(http.StatusOK)
+	id, err := primitive.ObjectIDFromHex(txn.UserID)
+	if err != nil || id.IsZero() {
+		return derp.BadRequest(location, "Invalid registration confirmation.")
 	}
-
-	// Try to sign-in with the new user's account
-	if err := factory.Steranko(session).SigninUser(ctx, &user); err != nil {
-		return derp.Wrap(err, location, "Signing in user")
+	if err := queries.ClaimRegistrationConfirmation(session, id, time.Now()); err != nil {
+		return err
 	}
-
-	return ctx.Redirect(http.StatusFound, "/@me")
+	if _, err := factory.Registration().Register(session, factory.Group(), factory.User(), factory.Steranko(session), readOnlyDomain, txn); err != nil {
+		// Return the failure to abort the transaction, including the receipt.
+		return derp.Wrap(err, location, "Creating account")
+	}
+	// Do not issue an authenticated cookie before the transaction commits.
+	// The next request must authenticate through the ordinary sign-in path.
+	return ctx.Redirect(http.StatusSeeOther, "/signin")
 }
 
 // PostUpdateRegistration generates an echo.HandlerFunc that handles POST /register requests
