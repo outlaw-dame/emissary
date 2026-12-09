@@ -13,6 +13,7 @@ import (
 	"github.com/benpate/data"
 	"github.com/benpate/derp"
 	"github.com/benpate/steranko"
+	"github.com/labstack/echo/v4"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
@@ -61,6 +62,10 @@ func PostRegister(ctx *steranko.Context, factory *service.Factory, session data.
 	if err := ctx.Bind(&txn); err != nil {
 		return derp.Wrap(err, location, "Binding user input")
 	}
+
+	// JSON binding can populate fields that are not present in a browser form.
+	// Always replace the transaction identity with a server-generated value.
+	txn.UserID = primitive.NewObjectID().Hex()
 
 	// Validate the transaction
 	if err := factory.Registration().Validate(session, factory.User(), readOnlyDomain, txn); err != nil {
@@ -162,7 +167,21 @@ func PostCompleteRegistration(ctx *steranko.Context, factory *service.Factory, s
 	}
 	// Do not issue an authenticated cookie before the transaction commits.
 	// The next request must authenticate through the ordinary sign-in path.
-	return ctx.Redirect(http.StatusSeeOther, "/signin")
+	return nil
+}
+
+// AfterRegistrationCommit writes success only after the transaction wrapper
+// returned successfully. A closed registration form may already have sent 404.
+func AfterRegistrationCommit(next echo.HandlerFunc) echo.HandlerFunc {
+	return func(ctx echo.Context) error {
+		if err := next(ctx); err != nil {
+			return err
+		}
+		if ctx.Response().Committed {
+			return nil
+		}
+		return ctx.Redirect(http.StatusSeeOther, "/signin")
+	}
 }
 
 // PostUpdateRegistration generates an echo.HandlerFunc that handles POST /register requests

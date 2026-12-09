@@ -230,7 +230,7 @@ func (service *Registration) UpdateRegistration(session data.Session, groupServi
 	if secret := readOnlyDomain.RegistrationData.GetString("secret"); secret == "" {
 		return derp.NotFound(location, "This registration form requires a secret key")
 	} else if txn.IsInvalid(secret) {
-		return derp.BadRequest(location, "Invalid Registration Transaction", txn)
+		return derp.BadRequest(location, "Invalid Registration Transaction")
 	}
 
 	// Try to locate the user from their remote ID

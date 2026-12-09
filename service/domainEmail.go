@@ -114,6 +114,8 @@ func (service *DomainEmail) SendWelcome(session data.Session, txn model.Registra
 
 	const location = "service.DomainEmail.SendWelcome"
 
+	// Never retain a password in any welcome link, including non-HTTP callers.
+	txn.Password = ""
 	// The confirmation link carries authenticated ciphertext, not readable credentials.
 	token, err := txn.SealConfirmation(service.masterKey, service.domainID, time.Now())
 

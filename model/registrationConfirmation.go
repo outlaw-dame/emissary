@@ -90,11 +90,11 @@ func OpenRegistrationConfirmation(token, masterKey, domainID string, now time.Ti
 		return RegistrationTxn{}, errRegistrationConfirmation
 	}
 	issued, err := claims.GetIssuedAt()
-	if err != nil || issued == nil || issued.Time.After(now) {
+	if err != nil || issued == nil || issued.After(now) {
 		return RegistrationTxn{}, errRegistrationConfirmation
 	}
 	expires, err := claims.GetExpirationTime()
-	if err != nil || expires == nil || !now.Before(expires.Time) || !expires.Time.Equal(issued.Time.Add(registrationConfirmationLifetime)) {
+	if err != nil || expires == nil || !now.Before(expires.Time) || !expires.Equal(issued.Add(registrationConfirmationLifetime)) {
 		return RegistrationTxn{}, errRegistrationConfirmation
 	}
 	txn := ParseRegistrationFromClaims(claims)
