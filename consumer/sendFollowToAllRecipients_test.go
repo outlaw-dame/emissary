@@ -93,10 +93,11 @@ func TestFanOutFollow_TokenStaysLocal(t *testing.T) {
 // The caller's activity is not changed, and blind addressing is dropped like hannibal does
 func TestFanOutFollow_LeavesArgumentsAndDropsBlindAddressing(t *testing.T) {
 
-	locator := testLocator{inboxes: map[string][]string{"a": {"https://a.example/inbox"}, "b": {"https://b.example/inbox"}}}
+	locator := testLocator{inboxes: map[string][]string{"a": {"https://a.example/inbox"}, "b": {"https://b.example/inbox"}, "c": {"https://c.example/inbox"}}}
 	args := trackedFollow()
 	args[vocab.PropertyTo] = []string{"a"}
 	args[vocab.PropertyBCC] = []string{"b"}
+	args[vocab.PropertyBTo] = []string{"c"}
 
 	var published []queue.Task
 	result := fanOutFollow(locator, func(task queue.Task) error {
@@ -105,12 +106,35 @@ func TestFanOutFollow_LeavesArgumentsAndDropsBlindAddressing(t *testing.T) {
 	}, args)
 
 	require.Equal(t, queue.ResultStatusSuccess, result.Status)
-	require.Len(t, published, 2, "blind recipients are still delivered to")
+	require.Len(t, published, 3, "blind recipients are still delivered to")
 	require.Equal(t, "tok", args.GetString(service.FollowDeliveryTokenArgument), "the task's own arguments keep the token")
 
 	for _, task := range published {
-		require.False(t, strings.Contains(task.Arguments.GetString("body"), "bcc"))
+		body := task.Arguments.GetString("body")
+		require.False(t, strings.Contains(body, "bcc"))
+		require.False(t, strings.Contains(body, "bto"))
+
+		var wire mapof.Any
+		require.NoError(t, json.Unmarshal([]byte(body), &wire))
+		require.NotContains(t, wire, vocab.PropertyBCC)
+		require.NotContains(t, wire, vocab.PropertyBTo)
 	}
+}
+
+// An addressee that resolves to an empty inbox gets no task
+func TestFanOutFollow_SkipsEmptyInbox(t *testing.T) {
+
+	locator := testLocator{inboxes: map[string][]string{"https://remote.example/@you": {"", "https://remote.example/inbox", ""}}}
+	var published []queue.Task
+
+	result := fanOutFollow(locator, func(task queue.Task) error {
+		published = append(published, task)
+		return nil
+	}, trackedFollow())
+
+	require.Equal(t, queue.ResultStatusSuccess, result.Status)
+	require.Len(t, published, 1)
+	require.Equal(t, "https://remote.example/inbox", published[0].Arguments.GetString("inbox"))
 }
 
 func TestFanOutFollow_Errors(t *testing.T) {

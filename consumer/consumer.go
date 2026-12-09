@@ -3,6 +3,7 @@ package consumer
 import (
 	"github.com/EmissarySocial/emissary/service"
 	"github.com/benpate/hannibal/sender"
+	"github.com/benpate/rosetta/mapof"
 	"github.com/benpate/turbine/queue"
 )
 
@@ -10,7 +11,14 @@ import (
 type Consumer struct {
 	serverFactory ServerFactory
 	finishFollow  followFinisher
+
+	// Fan-out handlers.  Fields so that a test can see which one a task is routed to.
+	fanOut          fanOutHandler
+	fanOutWithToken fanOutHandler
 }
+
+// fanOutHandler runs a fan-out task (sender.OutboxSendToAllRecipients)
+type fanOutHandler func(serverFactory ServerFactory, args mapof.Any) queue.Result
 
 // RULE: Every method of queue.Consumer is required, so a hook whose name or signature drifted
 // would fail to compile here rather than quietly never being called.
@@ -21,6 +29,12 @@ func New(serverFactory ServerFactory) Consumer {
 	return Consumer{
 		serverFactory: serverFactory,
 		finishFollow:  followDeliveryFinished(serverFactory),
+		fanOut: func(serverFactory ServerFactory, args mapof.Any) queue.Result {
+			return WithSender(serverFactory, args, SendToAllRecipients)
+		},
+		fanOutWithToken: func(serverFactory ServerFactory, args mapof.Any) queue.Result {
+			return WithSession(serverFactory, args, SendFollowToAllRecipients)
+		},
 	}
 }
 
@@ -78,10 +92,10 @@ func (consumer Consumer) Run(task queue.Task) queue.Result {
 
 		// A Follow that is tracked carries a token that must not be sent to the remote server
 		if args.GetString(service.FollowDeliveryTokenArgument) != "" {
-			return WithSession(consumer.serverFactory, args, SendFollowToAllRecipients)
+			return consumer.fanOutWithToken(consumer.serverFactory, args)
 		}
 
-		return WithSender(consumer.serverFactory, args, SendToAllRecipients)
+		return consumer.fanOut(consumer.serverFactory, args)
 
 	case sender.OutboxSendToSingleRecipient:
 		return consumer.afterSingleRecipient(task, WithSender(consumer.serverFactory, args, SendToSingleRecipient))
