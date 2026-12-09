@@ -161,7 +161,7 @@ func main() {
 		openLocalhostBrowser(setupFactory, configOptions...)
 
 		// Prepare HTTP (only) server using the new configuration
-		go startHTTP(setupFactory, e, configOptions...)
+		go startHTTPAt(setupFactory, e, "127.0.0.1", configOptions...)
 
 	} else {
 
@@ -979,6 +979,12 @@ func startHTTPS(factory server.ConfigProvider, e *echo.Echo, options ...config.O
 // startHTTP starts the HTTP server.
 // If the configured port is not available, it will wait one second and retry until it is
 func startHTTP(factory server.ConfigProvider, e *echo.Echo, options ...config.Option) {
+	startHTTPAt(factory, e, "", options...)
+}
+
+// startHTTPAt binds setup mode to loopback, independently of HTTP Host headers.
+// Live domains still use the configured port on all interfaces.
+func startHTTPAt(factory server.ConfigProvider, e *echo.Echo, address string, options ...config.Option) {
 
 	// Get and modify the configuration
 	config := factory.Config()
@@ -986,10 +992,11 @@ func startHTTP(factory server.ConfigProvider, e *echo.Echo, options ...config.Op
 
 	if portString, ok := config.HTTPPortString(); ok {
 
-		fmt.Println("Starting HTTP server on port " + portString + ".")
+		listen := address + portString
+		fmt.Println("Starting HTTP server on " + listen + ".")
 
 		for {
-			if err := e.Start(portString); err != nil {
+			if err := e.Start(listen); err != nil {
 				// Bind failures print unconditionally: a silently-retrying server reads as a hang
 				fmt.Println("ERROR: Unable to start HTTP server: " + err.Error())
 				time.Sleep(1 * time.Second)
