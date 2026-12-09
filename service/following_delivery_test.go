@@ -285,7 +285,7 @@ func TestFollowing_SendFollow_TokenOverlap(t *testing.T) {
 		service.sendFollow(session, &following, service.ActivityPubActorID(&following), following.ProfileURL)
 		task := onlyTask(t, tasks)
 		require.Equal(t, followID, task.Arguments.GetString(vocab.PropertyID))
-		token := task.Arguments.GetString(FollowDeliveryTokenProperty)
+		token := task.Arguments.GetString(FollowDeliveryTokenArgument)
 		require.NotEmpty(t, token, "every Follow carries the token of its send")
 		return token
 	}

@@ -3,6 +3,7 @@ package consumer
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"testing"
 	"time"
 
@@ -26,7 +27,9 @@ func TestFollowOfTask(t *testing.T) {
 
 	const followID = "https://emissary.example/@64b7f0a1b2c3d4e5f6a7b8c9/pub/following/64b7f0a1b2c3d4e5f6a7b8ca"
 
-	follow := mapof.Any{vocab.PropertyID: followID, vocab.PropertyType: vocab.ActivityTypeFollow, vocab.PropertyActor: "https://emissary.example/@x", service.FollowDeliveryTokenProperty: "tok"}
+	follow := mapof.Any{vocab.PropertyID: followID, vocab.PropertyType: vocab.ActivityTypeFollow, vocab.PropertyActor: "https://emissary.example/@x"}
+	legacy := maps.Clone(follow)
+	legacy[service.FollowDeliveryTokenArgument] = "tok"
 	undo := mapof.Any{vocab.PropertyType: vocab.ActivityTypeUndo, vocab.PropertyObject: follow}
 	like := mapof.Any{vocab.PropertyID: "https://emissary.example/like/1", vocab.PropertyType: vocab.ActivityTypeLike}
 
@@ -36,8 +39,10 @@ func TestFollowOfTask(t *testing.T) {
 		expected string
 		token    string
 	}{
-		{name: "fan-out of a Follow", task: queue.Task{Name: sender.OutboxSendToAllRecipients, Arguments: follow}, expected: followID, token: "tok"},
-		{name: "delivery of a Follow", task: queue.Task{Name: sender.OutboxSendToSingleRecipient, Arguments: mapof.Any{"body": body(t, follow)}}, expected: followID, token: "tok"},
+		{name: "fan-out of a Follow", task: queue.Task{Name: sender.OutboxSendToAllRecipients, Arguments: legacy}, expected: followID, token: "tok"},
+		{name: "delivery of a Follow", task: queue.Task{Name: sender.OutboxSendToSingleRecipient, Arguments: mapof.Any{"body": body(t, follow), service.FollowDeliveryTokenArgument: "tok"}}, expected: followID, token: "tok"},
+		{name: "delivery of a Follow queued with the token in its body", task: queue.Task{Name: sender.OutboxSendToSingleRecipient, Arguments: mapof.Any{"body": body(t, legacy)}}, expected: followID, token: "tok"},
+		{name: "delivery of a Follow with no token", task: queue.Task{Name: sender.OutboxSendToSingleRecipient, Arguments: mapof.Any{"body": body(t, follow)}}, expected: followID},
 		{name: "delivery of an Undo holds a Follow but is not one", task: queue.Task{Name: sender.OutboxSendToSingleRecipient, Arguments: mapof.Any{"body": body(t, undo)}}, expected: ""},
 		{name: "fan-out of an Undo", task: queue.Task{Name: sender.OutboxSendToAllRecipients, Arguments: undo}, expected: ""},
 		{name: "delivery of something else", task: queue.Task{Name: sender.OutboxSendToSingleRecipient, Arguments: mapof.Any{"body": body(t, like)}}, expected: ""},
@@ -83,15 +88,18 @@ func followTasks(t *testing.T) (follow queue.Task, fanOut queue.Task, undo queue
 	t.Helper()
 
 	activity := mapof.Any{
-		vocab.PropertyID:                    "https://emissary.example/@64b7f0a1b2c3d4e5f6a7b8c9/pub/following/64b7f0a1b2c3d4e5f6a7b8ca",
-		vocab.PropertyType:                  vocab.ActivityTypeFollow,
-		service.FollowDeliveryTokenProperty: "tok",
+		vocab.PropertyID:   "https://emissary.example/@64b7f0a1b2c3d4e5f6a7b8c9/pub/following/64b7f0a1b2c3d4e5f6a7b8ca",
+		vocab.PropertyType: vocab.ActivityTypeFollow,
 	}
 	undoActivity := mapof.Any{vocab.PropertyType: vocab.ActivityTypeUndo, vocab.PropertyObject: activity}
 	likeActivity := mapof.Any{vocab.PropertyID: "https://emissary.example/like/1", vocab.PropertyType: vocab.ActivityTypeLike}
 
-	return queue.Task{Name: sender.OutboxSendToSingleRecipient, Arguments: mapof.Any{"body": body(t, activity)}},
-		queue.Task{Name: sender.OutboxSendToAllRecipients, Arguments: activity},
+	return queue.Task{Name: sender.OutboxSendToSingleRecipient, Arguments: mapof.Any{"body": body(t, activity), service.FollowDeliveryTokenArgument: "tok"}},
+		queue.Task{Name: sender.OutboxSendToAllRecipients, Arguments: mapof.Any{
+			vocab.PropertyID:                    activity[vocab.PropertyID],
+			vocab.PropertyType:                  vocab.ActivityTypeFollow,
+			service.FollowDeliveryTokenArgument: "tok",
+		}},
 		queue.Task{Name: sender.OutboxSendToSingleRecipient, Arguments: mapof.Any{"body": body(t, undoActivity)}},
 		queue.Task{Name: sender.OutboxSendToSingleRecipient, Arguments: mapof.Any{"body": body(t, likeActivity)}}
 }

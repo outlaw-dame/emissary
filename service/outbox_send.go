@@ -67,8 +67,8 @@ func (service *Outbox) SendRejectFollow(session data.Session, actorURL string, r
 
 // SendFollow queues a "Follow" activity addressed to remoteActorID (the actor being followed).
 // actorURL is the following local actor's canonical URL (actor.ActorID()).
-// token, when it is not empty, rides on the Follow as FollowDeliveryTokenProperty so the report of its delivery can
-// be matched to this send.
+// token, when it is not empty, rides on the Follow's task as FollowDeliveryTokenArgument so the report of its delivery can
+// be matched to this send.  It is not part of the activity that is delivered: the consumer removes it first.
 func (service *Outbox) SendFollow(session data.Session, actorURL string, followID string, remoteActorID string, token string) {
 
 	follow := mapof.Any{
@@ -85,7 +85,7 @@ func (service *Outbox) SendFollow(session data.Session, actorURL string, followI
 	}
 
 	if token != "" {
-		follow[FollowDeliveryTokenProperty] = token
+		follow[FollowDeliveryTokenArgument] = token
 	}
 
 	postcommit.Publish(session, service.queue, sender.OutboxSendToAllRecipients, follow)

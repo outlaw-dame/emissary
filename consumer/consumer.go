@@ -75,6 +75,12 @@ func (consumer Consumer) Run(task queue.Task) queue.Result {
 		return WithUser(consumer.serverFactory, args, MoveUser)
 
 	case sender.OutboxSendToAllRecipients:
+
+		// A Follow that is tracked carries a token that must not be sent to the remote server
+		if args.GetString(service.FollowDeliveryTokenArgument) != "" {
+			return WithSession(consumer.serverFactory, args, SendFollowToAllRecipients)
+		}
+
 		return WithSender(consumer.serverFactory, args, SendToAllRecipients)
 
 	case sender.OutboxSendToSingleRecipient:
