@@ -22,16 +22,6 @@
 			]
 		}
 				
-		choose-theme: {
-			roles:["owner"]
-			steps:[
-				{do:"as-modal", steps:[
-					{do:"view-html"}
-					{do:"set-data", from-url:["themeId"]}
-					{do:"save"}
-				]}
-			]
-		}
 
 		content: {
 			roles:["owner"]
