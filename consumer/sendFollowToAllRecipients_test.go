@@ -157,3 +157,68 @@ func TestFanOutFollow_Errors(t *testing.T) {
 		require.Equal(t, queue.ResultStatusError, result.Status)
 	})
 }
+
+// recordingConsumer is a queue.Consumer that remembers every task published to the queue it is attached to
+type recordingConsumer struct {
+	tasks []queue.Task
+}
+
+func (consumer *recordingConsumer) OnPublish(task *queue.Task) error {
+	consumer.tasks = append(consumer.tasks, *task)
+	return nil
+}
+func (consumer *recordingConsumer) Run(queue.Task) queue.Result { return queue.Ignored() }
+func (consumer *recordingConsumer) OnSuccess(queue.Task) error  { return nil }
+func (consumer *recordingConsumer) OnError(queue.Task, error) error {
+	return nil
+}
+func (consumer *recordingConsumer) OnFailure(queue.Task, error) error { return nil }
+
+// DRIFT GUARD: fanOutFollow is a copy of github.com/benpate/hannibal v0.47.0, sender/sender.go,
+// (*Sender).SendToAllRecipients, plus getRecipients in sender/utils.go. This test runs hannibal's own
+// fan-out and ours on the same Follow (without a token) and the same fake locator, and requires the same
+// delivery tasks. After a hannibal upgrade that changes how recipients are resolved, de-duplicated or
+// serialized, this fails and fanOutFollow needs the same change.
+func TestFanOutFollow_MatchesHannibal(t *testing.T) {
+
+	locator := testLocator{inboxes: map[string][]string{
+		"to":  {"https://a.example/inbox", "https://shared.example/inbox"},
+		"cc":  {"https://shared.example/inbox", "", "https://b.example/inbox"},
+		"bto": {"https://c.example/inbox"},
+		"bcc": {"https://a.example/inbox", "https://d.example/inbox"},
+	}}
+
+	follow := func() mapof.Any {
+		activity := trackedFollow()
+		delete(activity, service.FollowDeliveryTokenArgument)
+		activity[vocab.PropertyTo] = []string{"to"}
+		activity[vocab.PropertyCC] = []string{"cc"}
+		activity[vocab.PropertyBTo] = []string{"bto"}
+		activity[vocab.PropertyBCC] = []string{"bcc"}
+		return activity
+	}
+
+	// Hannibal's fan-out, publishing to a real queue that records instead of running anything
+	recorder := &recordingConsumer{}
+	hannibal := sender.New(locator, queue.New(queue.WithConsumers(recorder)))
+	hannibalResult := hannibal.SendToAllRecipients(follow())
+	require.Equal(t, queue.ResultStatusSuccess, hannibalResult.Status)
+
+	// Ours
+	var ours []queue.Task
+	result := fanOutFollow(locator, func(task queue.Task) error {
+		ours = append(ours, task)
+		return nil
+	}, follow())
+	require.Equal(t, queue.ResultStatusSuccess, result.Status)
+
+	require.NotEmpty(t, recorder.tasks)
+	require.Len(t, ours, len(recorder.tasks))
+
+	for index, expected := range recorder.tasks {
+		require.Equal(t, expected.Name, ours[index].Name)
+		require.Equal(t, expected.Arguments["actor"], ours[index].Arguments["actor"])
+		require.Equal(t, expected.Arguments["inbox"], ours[index].Arguments["inbox"])
+		require.Equal(t, expected.Arguments["body"], ours[index].Arguments["body"])
+	}
+}
