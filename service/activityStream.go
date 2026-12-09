@@ -106,9 +106,11 @@ func (service *ActivityStream) StreamClient(streamID primitive.ObjectID) streams
 
 // AllowPrivateIPs reports whether this instance may connect to non-public
 // (private/loopback) addresses. It is TRUE when the instance is served from a
-// local/private hostname, so that a dev instance can federate with itself. Both
-// the document-loading client stack and outbound delivery consult this single
-// predicate, so loading and delivery always agree.
+// local/private hostname, so that a dev instance can federate with itself. The
+// document-loading client stack uses this. Outbound delivery does not: it uses
+// the allowPrivateIPs config flag (consumer.WithSender). So a localhost instance
+// without that flag can load documents from its own users but cannot deliver
+// follows between them.
 func (service *ActivityStream) AllowPrivateIPs() bool {
 	return uri.IsLocalHostname(service.hostname)
 }

@@ -33,9 +33,12 @@ func QuoteAuthorization(ctx context.Context, database *mongo.Database) error {
 		},
 
 		// Revoked stamps whose revocation is not finished yet, which are picked up and finished again.  Nearly
-		// always empty, so a scan for them is a few index entries.
+		// always empty, so a scan for them is a few index entries.  The keys lead with "finished" because
+		// MongoDB refuses a partial filter on an index that is only on _id.  The scan asks for finished ==
+		// false, newest _id first, which this index serves.
 		"idx_QuoteAuthorization_Unfinished": mongo.IndexModel{
 			Keys: bson.D{
+				{Key: "finished", Value: 1},
 				{Key: "_id", Value: -1},
 			},
 			Options: options.Index().

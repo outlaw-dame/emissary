@@ -14,7 +14,7 @@ This is about **credential leakage and content-injection, not private-IP SSRF** 
 
 ## `AllowPrivateIPs` comes from the ActivityStream service
 
-`activityService.AllowPrivateIPs()` is the one predicate for "may this instance talk to private addresses" (true only on a local/private hostname). Thread it into any guarded-client construction here rather than re-deriving it.
+`activityService.AllowPrivateIPs()` is the predicate for "may this instance load from private addresses" (true only on a local/private hostname). Thread it into any guarded-client construction here rather than re-deriving it. Outbound delivery is separate: `consumer.WithSender` uses the `allowPrivateIPs` config flag, so a localhost instance without the flag loads documents from its own users but cannot deliver to them.
 
 ## A `UserConnection` is a User's own credential for a third-party service — six rules a second provider will need
 
