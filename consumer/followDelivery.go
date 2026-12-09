@@ -92,7 +92,9 @@ func followDeliveryFinished(serverFactory ServerFactory) followFinisher {
 
 // followOfTask returns the id of the Follow that a send task delivers, and the token of the send that carried it,
 // or "" when the task delivers anything else.  A fan-out task carries the activity itself; a single-recipient task
-// carries it as a serialized body.  An Undo is not a Follow, even though it holds one.
+// carries it as a serialized body.  The token is a task argument in both, never part of the activity that goes out.
+// A delivery task queued before that (by the first release of tracking) still has it inside its body, so that is
+// read as a fallback.  An Undo is not a Follow, even though it holds one.
 func followOfTask(task queue.Task) (followID string, token string) {
 
 	var activity mapof.Any
@@ -122,5 +124,11 @@ func followOfTask(task queue.Task) (followID string, token string) {
 		return "", ""
 	}
 
-	return activity.GetString(vocab.PropertyID), activity.GetString(service.FollowDeliveryTokenProperty)
+	token = task.Arguments.GetString(service.FollowDeliveryTokenArgument)
+
+	if token == "" {
+		token = activity.GetString(service.FollowDeliveryTokenArgument)
+	}
+
+	return activity.GetString(vocab.PropertyID), token
 }

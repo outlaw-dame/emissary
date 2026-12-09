@@ -4,6 +4,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/EmissarySocial/emissary/service"
+	"github.com/benpate/hannibal/sender"
 	"github.com/benpate/rosetta/mapof"
 	"github.com/benpate/turbine/queue"
 	"github.com/stretchr/testify/require"
@@ -35,4 +37,30 @@ func TestConsumer_LifecycleHooksAreSilent(t *testing.T) {
 	require.NoError(t, consumer.OnSuccess(task))
 	require.NoError(t, consumer.OnError(task, failure))
 	require.NoError(t, consumer.OnFailure(task, failure))
+}
+
+// A fan-out task that carries the delivery token must go to the token-stripping handler.  The plain
+// handler would serialize the whole argument map, token included, as the body sent to remote servers.
+func TestConsumer_RoutesTokenFanOut(t *testing.T) {
+
+	var ran []string
+	spy := func(name string) fanOutHandler {
+		return func(ServerFactory, mapof.Any) queue.Result {
+			ran = append(ran, name)
+			return queue.Success()
+		}
+	}
+
+	consumer := Consumer{fanOut: spy("plain"), fanOutWithToken: spy("token")}
+
+	run := func(args mapof.Any) []string {
+		ran = nil
+		result := consumer.Run(queue.Task{Name: sender.OutboxSendToAllRecipients, Arguments: args})
+		require.Equal(t, queue.ResultStatusSuccess, result.Status)
+		return ran
+	}
+
+	require.Equal(t, []string{"token"}, run(mapof.Any{service.FollowDeliveryTokenArgument: "tok"}))
+	require.Equal(t, []string{"plain"}, run(mapof.Any{"type": "Follow"}))
+	require.Equal(t, []string{"plain"}, run(mapof.Any{service.FollowDeliveryTokenArgument: ""}))
 }
