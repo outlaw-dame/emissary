@@ -2,6 +2,7 @@ package handler
 
 import (
 	"html/template"
+	"mime"
 	"net/http"
 	"time"
 
@@ -129,6 +130,35 @@ func GetCompleteRegistration(ctx *steranko.Context, factory *service.Factory, se
 	return registrationConfirmationPage.Execute(ctx.Response(), token)
 }
 
+// Confirmation credentials must come from a bounded, unambiguous POST body.
+const maxRegistrationConfirmationFormBytes = 64 * 1024
+
+func parseRegistrationConfirmationForm(w http.ResponseWriter, r *http.Request) (token, password, confirmation string, err error) {
+	const location = "handler.parseRegistrationConfirmationForm"
+	mediaType, _, mediaErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if r.Method != http.MethodPost || r.URL.RawQuery != "" || mediaErr != nil || mediaType != "application/x-www-form-urlencoded" {
+		return "", "", "", derp.BadRequest(location, "Invalid registration confirmation form.")
+	}
+	if r.ContentLength > maxRegistrationConfirmationFormBytes {
+		return "", "", "", derp.BadRequest(location, "Invalid registration confirmation form.")
+	}
+	// ParseForm caches a successful parse, so a transaction retry can reuse it.
+	r.Body = http.MaxBytesReader(w, r.Body, maxRegistrationConfirmationFormBytes)
+	if err := r.ParseForm(); err != nil {
+		return "", "", "", derp.BadRequest(location, "Invalid registration confirmation form.")
+	}
+	// Do not use FormValue: it ignores parse failures and accepts query values.
+	form := r.PostForm
+	if len(form) != 3 || len(form["token"]) != 1 || len(form["password"]) != 1 || len(form["password2"]) != 1 {
+		return "", "", "", derp.BadRequest(location, "Invalid registration confirmation form.")
+	}
+	token, password, confirmation = form.Get("token"), form.Get("password"), form.Get("password2")
+	if token == "" || password == "" || confirmation == "" || len(token)+len(password)+len(confirmation) > maxRegistrationConfirmationFormBytes {
+		return "", "", "", derp.BadRequest(location, "Invalid registration confirmation form.")
+	}
+	return token, password, confirmation, nil
+}
+
 // PostCompleteRegistration runs inside the existing WithRegistration write
 // transaction. The durable redemption receipt and account creation commit together.
 func PostCompleteRegistration(ctx *steranko.Context, factory *service.Factory, session data.Session, readOnlyDomain *model.Domain, registration *model.Registration) error {
@@ -137,13 +167,15 @@ func PostCompleteRegistration(ctx *steranko.Context, factory *service.Factory, s
 	if getAuthorization(ctx).IsAuthenticated() {
 		return derp.Forbidden(location, "Sign out before confirming a new account.")
 	}
-	token := ctx.FormValue("token")
+	token, password, confirmation, err := parseRegistrationConfirmationForm(ctx.Response(), ctx.Request())
+	if err != nil {
+		return err
+	}
 	txn, err := model.OpenRegistrationConfirmation(token, factory.MasterKey(), factory.Config().DomainID, time.Now())
 	if err != nil {
 		return derp.BadRequest(location, "Invalid or expired registration confirmation. Please register again.")
 	}
-	password := ctx.FormValue("password")
-	if password != ctx.FormValue("password2") {
+	if password != confirmation {
 		return derp.BadRequest(location, "Passwords do not match.")
 	}
 	if err := factory.Steranko(session).ValidatePassword(password); err != nil {
