@@ -281,6 +281,21 @@ func MastodonStarterPacks(serverFactory *server.Factory) echo.HandlerFunc {
 	return mastodon.GetStarterPacks(serverFactory)
 }
 
+// MastodonSaveCollection returns the handler that saves a Collection for the token's User (not in Mastodon)
+func MastodonSaveCollection(serverFactory *server.Factory) echo.HandlerFunc {
+	return mastodon.PostSaveCollection(serverFactory)
+}
+
+// MastodonUnsaveCollection returns the handler that removes the token's User's save of a Collection (not in Mastodon)
+func MastodonUnsaveCollection(serverFactory *server.Factory) echo.HandlerFunc {
+	return mastodon.PostUnsaveCollection(serverFactory)
+}
+
+// MastodonSavedCollections returns the handler that lists the Collections the token's User saved (not in Mastodon)
+func MastodonSavedCollections(serverFactory *server.Factory) echo.HandlerFunc {
+	return mastodon.GetSavedCollections(serverFactory)
+}
+
 // MastodonEmissaryPreferences returns the handler that reads the User's reading languages and regions
 // (not in Mastodon, whose chosen_languages has no API)
 func MastodonEmissaryPreferences(serverFactory *server.Factory) echo.HandlerFunc {

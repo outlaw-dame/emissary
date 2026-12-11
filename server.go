@@ -870,6 +870,13 @@ func makeApplicationRoutes(factory *server.Factory, e *echo.Echo) {
 	e.GET("/api/v1/emissary/starter_packs", handler.MastodonStarterPacks(factory))
 	e.HEAD("/api/v1/emissary/starter_packs", handler.MastodonStarterPacks(factory))
 
+	// Not in Mastodon: saving a Collection to come back to.  The path is Emissary's own, and a save records the
+	// User's interest only (handler/mastodon/saved_collections.go)
+	e.POST("/api/v1/emissary/collections/:id/save", handler.MastodonSaveCollection(factory))
+	e.POST("/api/v1/emissary/collections/:id/unsave", handler.MastodonUnsaveCollection(factory))
+	e.GET("/api/v1/emissary/saved_collections", handler.MastodonSavedCollections(factory))
+	e.HEAD("/api/v1/emissary/saved_collections", handler.MastodonSavedCollections(factory))
+
 	// Not in Mastodon: the languages a User reads and the regions they chose, which Mastodon's API cannot set
 	// (its chosen_languages is web-only).  The path is Emissary's own (handler/mastodon/emissary_preferences.go)
 	e.GET("/api/v1/emissary/preferences", handler.MastodonEmissaryPreferences(factory))

@@ -128,3 +128,34 @@ func TestRoutes_CollectionsAndStarterPacksAnswerHere(t *testing.T) {
 	e.ServeHTTP(recorder, request)
 	require.Equal(t, http.StatusUnauthorized, recorder.Code)
 }
+
+// TestRoutes_SavedCollections confirms the routes for saving a Collection exist, and that each refuses a request
+// with no Bearer token before the (nil) Factory is touched
+func TestRoutes_SavedCollections(t *testing.T) {
+
+	e := makeTestRoutes()
+
+	names := make(map[string]string)
+
+	for _, registered := range e.Routes() {
+		names[registered.Method+" "+registered.Path] = registered.Name
+	}
+
+	require.Contains(t, names["POST /api/v1/emissary/collections/:id/save"], "handler/mastodon.PostSaveCollection.")
+	require.Contains(t, names["POST /api/v1/emissary/collections/:id/unsave"], "handler/mastodon.PostUnsaveCollection.")
+	require.Contains(t, names["GET /api/v1/emissary/saved_collections"], "handler/mastodon.GetSavedCollections.")
+	require.Contains(t, names["HEAD /api/v1/emissary/saved_collections"], "handler/mastodon.GetSavedCollections.")
+
+	e.HTTPErrorHandler = errorHandler
+
+	for _, request := range []*http.Request{
+		httptest.NewRequest(http.MethodPost, "https://social.example/api/v1/emissary/collections/abc/save", nil),
+		httptest.NewRequest(http.MethodPost, "https://social.example/api/v1/emissary/collections/abc/unsave", nil),
+		httptest.NewRequest(http.MethodGet, "https://social.example/api/v1/emissary/saved_collections", nil),
+	} {
+		recorder := httptest.NewRecorder()
+		e.ServeHTTP(recorder, request)
+		require.Equal(t, http.StatusUnauthorized, recorder.Code, request.URL.Path)
+		require.JSONEq(t, `{"error":"The access token is invalid"}`, recorder.Body.String(), request.URL.Path)
+	}
+}
