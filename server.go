@@ -488,6 +488,7 @@ func makeApplicationRoutes(factory *server.Factory, e *echo.Echo) {
 	e.POST("/register", handler.WithRegistration(factory, handler.PostRegister))
 	e.GET("/register/complete", handler.WithRegistration(factory, handler.GetCompleteRegistration))
 	e.HEAD("/register/complete", handler.WithRegistration(factory, handler.GetCompleteRegistration))
+	e.POST("/register/complete", handler.AfterRegistrationCommit(handler.WithRegistration(factory, handler.PostCompleteRegistration)))
 	e.POST("/register/update", handler.WithRegistration(factory, handler.PostRegister))
 
 	// Domain Pages
