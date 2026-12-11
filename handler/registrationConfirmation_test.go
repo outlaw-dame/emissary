@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/labstack/echo/v4"
@@ -49,6 +50,62 @@ func TestAfterRegistrationCommit(t *testing.T) {
 			require.Equal(t, tc.status, recorder.Code)
 			require.Equal(t, tc.redirect, recorder.Header().Get("Location"))
 			require.Empty(t, recorder.Header().Values("Set-Cookie"))
+		})
+	}
+}
+
+func TestParseRegistrationConfirmationForm(t *testing.T) {
+	const valid = "token=rc1.synthetic&password=one%2Btwo&password2=one%2Btwo"
+	for _, tc := range []struct {
+		name        string
+		method      string
+		query       string
+		contentType string
+		body        string
+		chunked     bool
+		valid       bool
+	}{
+		{"valid", http.MethodPost, "", "application/x-www-form-urlencoded", valid, false, true},
+		{"valid unknown length", http.MethodPost, "", "application/x-www-form-urlencoded", valid, true, true},
+		{"query credentials", http.MethodPost, "?token=rc1.synthetic", "application/x-www-form-urlencoded", "password=a&password2=a", false, false},
+		{"query collision", http.MethodPost, "?password=other", "application/x-www-form-urlencoded", valid, false, false},
+		{"wrong method", http.MethodGet, "", "application/x-www-form-urlencoded", valid, false, false},
+		{"wrong type", http.MethodPost, "", "application/json", valid, false, false},
+		{"duplicate token", http.MethodPost, "", "application/x-www-form-urlencoded", valid + "&token=other", false, false},
+		{"duplicate password", http.MethodPost, "", "application/x-www-form-urlencoded", valid + "&password=other", false, false},
+		{"malformed escape", http.MethodPost, "", "application/x-www-form-urlencoded", valid + "%ZZ", false, false},
+		{"missing password", http.MethodPost, "", "application/x-www-form-urlencoded", "token=rc1.synthetic&password2=a", false, false},
+		{"empty password", http.MethodPost, "", "application/x-www-form-urlencoded", "token=rc1.synthetic&password=&password2=a", false, false},
+		{"unexpected field", http.MethodPost, "", "application/x-www-form-urlencoded", valid + "&extra=1", false, false},
+		{"oversize", http.MethodPost, "", "application/x-www-form-urlencoded", valid + strings.Repeat("a", maxRegistrationConfirmationFormBytes), false, false},
+		{"oversize unknown length", http.MethodPost, "", "application/x-www-form-urlencoded", valid + strings.Repeat("a", maxRegistrationConfirmationFormBytes), true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, "/register/complete"+tc.query, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", tc.contentType)
+			if tc.chunked {
+				req.ContentLength = -1
+			}
+			recorder := httptest.NewRecorder()
+			token, password, confirmation, err := parseRegistrationConfirmationForm(recorder, req)
+			if !tc.valid {
+				require.Error(t, err)
+				require.Empty(t, token)
+				require.Empty(t, password)
+				require.Empty(t, confirmation)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "rc1.synthetic", token)
+			require.Equal(t, "one+two", password)
+			require.Equal(t, password, confirmation)
+
+			// A transaction retry must reuse the successful parse, not an exhausted body.
+			againToken, againPassword, againConfirmation, err := parseRegistrationConfirmationForm(recorder, req)
+			require.NoError(t, err)
+			require.Equal(t, token, againToken)
+			require.Equal(t, password, againPassword)
+			require.Equal(t, confirmation, againConfirmation)
 		})
 	}
 }
