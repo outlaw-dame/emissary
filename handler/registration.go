@@ -3,6 +3,7 @@ package handler
 import (
 	"encoding/json"
 	"net/http"
+	"time"
 
 	"github.com/EmissarySocial/emissary/build"
 	"github.com/EmissarySocial/emissary/model"
@@ -11,7 +12,6 @@ import (
 	"github.com/benpate/data"
 	"github.com/benpate/derp"
 	"github.com/benpate/steranko"
-	"github.com/golang-jwt/jwt/v5"
 )
 
 // GetRegister generates an echo.HandlerFunc that handles GET /register requests
@@ -86,27 +86,19 @@ func PostRegister(ctx *steranko.Context, factory *service.Factory, session data.
 	return nil
 }
 
-// GetCompleteRegistration finalizes a registration request by processing a JWT token passed from the confirmation email to the query string.
+// GetCompleteRegistration finalizes a registration request using a sealed confirmation from email.
 func GetCompleteRegistration(ctx *steranko.Context, factory *service.Factory, session data.Session, readOnlyDomain *model.Domain, registration *model.Registration) error {
 
 	const location = "handler.GetCompleteRegistration"
 
-	// Parse the JWT token from the query string
-	tokenString := ctx.QueryParam("token")
-	keyFunc := factory.JWT().FindKey
-	claims := jwt.MapClaims{}
-	token, err := jwt.ParseWithClaims(tokenString, &claims, keyFunc, steranko.JWTValidMethods())
-
+	// Registration confirmations are domain-bound authenticated ciphertext.
+	// Legacy signed-only tokens must be reissued, not accepted as a downgrade.
+	txn, err := model.OpenRegistrationConfirmation(ctx.QueryParam("token"), factory.MasterKey(), factory.Config().DomainID, time.Now())
 	if err != nil {
-		return derp.Wrap(err, location, "Parsing JWT token")
+		return derp.BadRequest(location, "Invalid or expired registration confirmation. Please register again.")
 	}
-
-	if !token.Valid {
-		return derp.BadRequest(location, "Invalid JWT token")
-	}
-
-	// Parse the Registration Transaction from the JWT token
-	txn := model.ParseRegistrationFromClaims(claims)
+	ctx.Response().Header().Set("Cache-Control", "no-store")
+	ctx.Response().Header().Set("Referrer-Policy", "no-referrer")
 	txn.AcceptLanguage = ctx.Request().Header.Get("Accept-Language")
 
 	// Validate the registration transaction
@@ -163,7 +155,7 @@ func PostUpdateRegistration(ctx *steranko.Context, factory *service.Factory, ses
 	}
 
 	if !txn.IsValid(secret) {
-		return derp.BadRequest(location, "Invalid Registration Transaction", txn)
+		return derp.BadRequest(location, "Invalid Registration Transaction")
 	}
 
 	// Update the User' registration
