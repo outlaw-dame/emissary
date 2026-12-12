@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/EmissarySocial/emissary/model"
@@ -101,7 +102,7 @@ func PostSaveCollection(serverFactory *server.Factory) echo.HandlerFunc {
 
 		// RULE: Saves the User can no longer see still count toward the limit, and the list cannot show them, so
 		// the User could not free the space.  At the limit, those saves are removed and the save tried once more.
-		if derp.ErrorCode(err) == http.StatusUnprocessableEntity {
+		if (derp.ErrorCode(err) == http.StatusUnprocessableEntity) && !savedPrunes.recent(auth.UserID) {
 
 			removed, pruneErr := pruneHiddenSaves(factory, session, auth, &viewer)
 
@@ -110,7 +111,10 @@ func PostSaveCollection(serverFactory *server.Factory) echo.HandlerFunc {
 			}
 
 			if removed > 0 {
+				savedPrunes.forget(auth.UserID)
 				saved, _, err = factory.SavedCollection().Save(session, auth.UserID, collectionID)
+			} else {
+				savedPrunes.remember(auth.UserID)
 			}
 		}
 
@@ -401,6 +405,79 @@ scan:
 	}
 
 	return result, last, hasMore, nil
+}
+
+// savedPrunes remembers Users whose last prune found nothing to remove, so a User at the limit who keeps
+// asking does not make the server read every one of their saves each time.
+var savedPrunes = newPruneMemo(time.Minute, 10000)
+
+// pruneMemo is a bounded, expiring set of User ids.  It is kept per process, which is enough: the worst a
+// missed entry costs is one more prune.
+type pruneMemo struct {
+	mutex   sync.Mutex
+	entries map[primitive.ObjectID]time.Time
+	ttl     time.Duration
+	size    int
+	now     func() time.Time
+}
+
+func newPruneMemo(ttl time.Duration, size int) *pruneMemo {
+	return &pruneMemo{entries: make(map[primitive.ObjectID]time.Time), ttl: ttl, size: size, now: time.Now}
+}
+
+// recent returns true when a prune for this User found nothing within the last ttl
+func (memo *pruneMemo) recent(userID primitive.ObjectID) bool {
+
+	memo.mutex.Lock()
+	defer memo.mutex.Unlock()
+
+	at, found := memo.entries[userID]
+
+	if !found {
+		return false
+	}
+
+	if memo.now().Sub(at) >= memo.ttl {
+		delete(memo.entries, userID)
+		return false
+	}
+
+	return true
+}
+
+// remember notes that a prune for this User just found nothing.  At the size limit, expired entries are
+// dropped first, and then an arbitrary one, so the memo cannot grow without bound.
+func (memo *pruneMemo) remember(userID primitive.ObjectID) {
+
+	memo.mutex.Lock()
+	defer memo.mutex.Unlock()
+
+	now := memo.now()
+
+	if _, found := memo.entries[userID]; !found && len(memo.entries) >= memo.size {
+
+		for key, at := range memo.entries {
+			if now.Sub(at) >= memo.ttl {
+				delete(memo.entries, key)
+			}
+		}
+
+		for key := range memo.entries {
+			if len(memo.entries) < memo.size {
+				break
+			}
+			delete(memo.entries, key)
+		}
+	}
+
+	memo.entries[userID] = now
+}
+
+// forget clears the note for this User, because a prune freed space
+func (memo *pruneMemo) forget(userID primitive.ObjectID) {
+	memo.mutex.Lock()
+	defer memo.mutex.Unlock()
+	delete(memo.entries, userID)
 }
 
 // pruneHiddenSaves removes the User's saves of Collections they can no longer see (gone, emptied, made private,

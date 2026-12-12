@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -450,4 +451,123 @@ func TestSavedCollectionsHandlers_HiddenSavesFreeTheLimit(t *testing.T) {
 	// Only the live list and the new one are left
 	require.Equal(t, int64(2), test.savedCollectionRows(t, alice.UserID))
 	require.Equal(t, []string{fresh.UserID.Hex(), live.UserID.Hex()}, savedIDs(t, test.list(token, "")))
+}
+
+func TestPruneMemo(t *testing.T) {
+
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	memo := newPruneMemo(time.Minute, 3)
+	memo.now = func() time.Time { return now }
+
+	first, second, third, fourth := primitive.NewObjectID(), primitive.NewObjectID(), primitive.NewObjectID(), primitive.NewObjectID()
+
+	require.False(t, memo.recent(first))
+
+	memo.remember(first)
+	require.True(t, memo.recent(first))
+	require.False(t, memo.recent(second), "a note belongs to one User")
+
+	now = now.Add(59 * time.Second)
+	require.True(t, memo.recent(first))
+
+	now = now.Add(time.Second)
+	require.False(t, memo.recent(first), "a note ends at its ttl")
+	require.Empty(t, memo.entries, "an expired note is dropped when it is read")
+
+	memo.remember(first)
+	memo.forget(first)
+	require.False(t, memo.recent(first))
+
+	// The memo never holds more than its size, and drops the expired first
+	memo.remember(first)
+	now = now.Add(2 * time.Minute)
+	memo.remember(second)
+	memo.remember(third)
+	memo.remember(fourth)
+	require.LessOrEqual(t, len(memo.entries), 3)
+	require.True(t, memo.recent(fourth))
+	require.True(t, memo.recent(third))
+	require.True(t, memo.recent(second))
+
+	memo.remember(first)
+	require.LessOrEqual(t, len(memo.entries), 3)
+	require.True(t, memo.recent(first), "the newest note is kept when the memo is full")
+}
+
+// TestSavedCollectionsHandlers_PruneIsBounded proves a User at the limit with nothing hidden is refused at
+// once on repeat, that a prune which freed rows still lets the save through, and that the note expires
+func TestSavedCollectionsHandlers_PruneIsBounded(t *testing.T) {
+
+	test := newFollowTestServer(t)
+	alice := test.newUser(t, "alice")
+	token := test.tokenFor(t, alice, "read write")
+
+	now := time.Now()
+	memo := newPruneMemo(time.Minute, 100)
+	memo.now = func() time.Time { return now }
+	original := savedPrunes
+	savedPrunes = memo
+	defer func() { savedPrunes = original }()
+
+	session, cancel, err := test.domain.Session(5 * time.Minute)
+	require.NoError(t, err)
+	defer cancel()
+
+	// A full limit of lists that all still show
+	for i := 0; i < 1000; i++ {
+		owner := test.listedPublication(t, "pub"+strconv.Itoa(i))
+		_, _, err := test.domain.SavedCollection().Save(session, alice.UserID, owner.UserID.Hex())
+		require.NoError(t, err)
+	}
+
+	fresh := test.listedPublication(t, "fresh")
+
+	// The first refusal prunes and finds nothing, so it is remembered
+	recorder := test.save(token, fresh.UserID.Hex())
+	require.Equal(t, http.StatusUnprocessableEntity, recorder.Code, recorder.Body.String())
+	require.True(t, memo.recent(alice.UserID))
+
+	// Swap one saved list for one that then goes private.  Inside the window the scan is skipped, so the refusal stands and the row is still there.
+	hidden := test.listedPublication(t, "hidden")
+	require.NoError(t, test.domain.SavedCollection().Unsave(session, alice.UserID, savedIDs(t, test.list(token, "limit=1"))[0]))
+	_, _, err = test.domain.SavedCollection().Save(session, alice.UserID, hidden.UserID.Hex())
+	require.NoError(t, err)
+	test.setDiscoverable(t, hidden, false)
+
+	recorder = test.save(token, fresh.UserID.Hex())
+	require.Equal(t, http.StatusUnprocessableEntity, recorder.Code, "no scan inside the window")
+	require.Equal(t, int64(1000), test.savedCollectionRows(t, alice.UserID))
+
+	// After the window, the scan runs, frees the hidden row, and the save goes through
+	now = now.Add(time.Minute)
+	recorder = test.save(token, fresh.UserID.Hex())
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	require.Equal(t, int64(1000), test.savedCollectionRows(t, alice.UserID))
+	require.False(t, memo.recent(alice.UserID), "a prune that freed rows clears the note")
+}
+
+// TestSavedCollectionsHandlers_CursorIsPerUser proves a Collection id that only Alice saved is no cursor for
+// Bob, who has older saves of his own that it would reveal if it resolved against Alice's rows
+func TestSavedCollectionsHandlers_CursorIsPerUser(t *testing.T) {
+
+	test := newFollowTestServer(t)
+	alice := test.newUser(t, "alice")
+	bob := test.newUser(t, "bob")
+
+	bobsList := test.listedPublication(t, "bobs")
+	alicesList := test.listedPublication(t, "alices")
+
+	bobToken := test.tokenFor(t, bob, "read write")
+	aliceToken := test.tokenFor(t, alice, "read write")
+
+	// Bob saves first, so his row is older than Alice's
+	require.Equal(t, http.StatusOK, test.save(bobToken, bobsList.UserID.Hex()).Code)
+	require.Equal(t, http.StatusOK, test.save(aliceToken, alicesList.UserID.Hex()).Code)
+
+	require.Equal(t, []string{bobsList.UserID.Hex()}, savedIDs(t, test.list(bobToken, "")))
+
+	page := test.list(bobToken, "max_id="+alicesList.UserID.Hex())
+	require.Equal(t, http.StatusOK, page.Code)
+	require.Empty(t, savedIDs(t, page), "Alice's id is no place in Bob's list")
+	require.Empty(t, nextMaxID(t, page))
 }
