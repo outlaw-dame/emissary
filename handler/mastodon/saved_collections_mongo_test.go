@@ -66,7 +66,9 @@ func TestViewCollection_Rules(t *testing.T) {
 	member := test.newPublication(t, "firstmember", true)
 
 	view := func(auth model.Authorization, id string) collectionAccess {
-		_, access, err := viewCollection(test.domain, session, auth, id, false)
+		viewer, err := loadViewer(test.domain, session, auth)
+		require.NoError(t, err)
+		_, access, err := viewCollection(test.domain, session, auth, &viewer, id, false)
 		require.NoError(t, err)
 		return access
 	}
@@ -82,7 +84,9 @@ func TestViewCollection_Rules(t *testing.T) {
 	second := test.newPublication(t, "secondmember", true)
 	test.recommend(t, owner, second, true)
 
-	entity, access, err := viewCollection(test.domain, session, viewer, owner.UserID.Hex(), false)
+	viewerUser, err := loadViewer(test.domain, session, viewer)
+	require.NoError(t, err)
+	entity, access, err := viewCollection(test.domain, session, viewer, &viewerUser, owner.UserID.Hex(), false)
 	require.NoError(t, err)
 	require.Equal(t, collectionViewable, access)
 	require.Equal(t, owner.UserID.Hex(), entity.ID)
@@ -103,8 +107,6 @@ func TestViewCollection_Rules(t *testing.T) {
 	rule.Action = model.RuleActionBlock
 	rule.Type = model.RuleTypeActor
 
-	viewerUser := model.NewUser()
-	require.NoError(t, test.domain.User().LoadByID(session, viewer.UserID, &viewerUser))
 	rule.Trigger = viewerUser.ActivityPubURL()
 	rule.MatchKey = model.ActorMatchKeys(rule.Trigger)[0]
 

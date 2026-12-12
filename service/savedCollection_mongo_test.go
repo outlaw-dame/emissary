@@ -157,6 +157,62 @@ func TestSavedCollection_Cap(t *testing.T) {
 	require.True(t, created)
 }
 
+// TestSavedCollection_CapHoldsUnderConcurrency races new saves from near the limit.  Every writer passes the
+// early count, so only the count after the write keeps the User at the limit.  Any number of writers may back
+// out, but the rows left never pass the limit, and each writer that was told "saved" has a row.
+func TestSavedCollection_CapHoldsUnderConcurrency(t *testing.T) {
+
+	database := newSavedCollectionTestDatabase(t)
+	ctx := context.Background()
+
+	userID := primitive.NewObjectID()
+	const room = 3
+	const writers = 24
+
+	rows := make([]any, 0, SavedCollectionMaxPerUser)
+
+	for range SavedCollectionMaxPerUser - room {
+		rows = append(rows, bson.M{"_id": primitive.NewObjectID(), "userId": userID, "collectionId": primitive.NewObjectID().Hex(), "createDate": 1})
+	}
+
+	_, err := database.Collection("SavedCollection").InsertMany(ctx, rows)
+	require.NoError(t, err)
+
+	var wait sync.WaitGroup
+	var lock sync.Mutex
+	accepted := map[string]bool{}
+	start := make(chan struct{})
+
+	for range writers {
+		wait.Go(func() {
+			session := newStreamTokenSession(t, database)
+			collectionID := primitive.NewObjectID().Hex()
+
+			<-start
+			_, created, err := (&SavedCollection{}).Save(session, userID, collectionID)
+
+			if err != nil {
+				require.Equal(t, http.StatusUnprocessableEntity, derp.ErrorCode(err))
+				return
+			}
+
+			require.True(t, created)
+			lock.Lock()
+			accepted[collectionID] = true
+			lock.Unlock()
+		})
+	}
+
+	close(start)
+	wait.Wait()
+
+	require.LessOrEqual(t, countSavedRows(t, database, bson.M{"userId": userID}), int64(SavedCollectionMaxPerUser), "the limit is never passed")
+
+	for collectionID := range accepted {
+		require.Equal(t, int64(1), countSavedRows(t, database, bson.M{"userId": userID, "collectionId": collectionID}), "a save the caller was told succeeded is stored")
+	}
+}
+
 // TestSavedCollection_UnsaveOnlyTouchesTheCaller proves another User's save of the same Collection stays
 func TestSavedCollection_UnsaveOnlyTouchesTheCaller(t *testing.T) {
 

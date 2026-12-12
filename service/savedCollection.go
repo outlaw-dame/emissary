@@ -66,7 +66,7 @@ func NormalizeCollectionID(collectionID string) (string, bool) {
 
 // Save records that a User saved a Collection, and reports whether this call created the row.  Saving a
 // Collection the User already saved returns the existing row and does not count against the limit.  It is one
-// atomic upsert, so saving from two servers at once leaves one row.
+// atomic upsert, so saving from two servers at once leaves one row, and the limit holds under concurrency.
 func (service *SavedCollection) Save(session data.Session, userID primitive.ObjectID, collectionID string) (model.SavedCollection, bool, error) {
 
 	const location = "service.SavedCollection.Save"
@@ -88,8 +88,9 @@ func (service *SavedCollection) Save(session data.Session, userID primitive.Obje
 		return existing, false, nil
 	}
 
-	// RULE: Each User keeps at most SavedCollectionMaxPerUser.  The count and the write are two steps, so
-	// servers racing at the limit can pass it by one write each; the unique index still keeps every row distinct.
+	// RULE: Each User keeps at most SavedCollectionMaxPerUser.  The count before the write is a cheap early
+	// refusal.  It cannot be the guard, because servers racing at the limit would all pass it, so the guard
+	// is the count after the write: a row that took the User past the limit is removed again.
 	count, err := service.collection(session).Count(exp.Equal("userId", userID))
 
 	if err != nil {
@@ -97,7 +98,7 @@ func (service *SavedCollection) Save(session data.Session, userID primitive.Obje
 	}
 
 	if count >= SavedCollectionMaxPerUser {
-		return model.SavedCollection{}, false, derp.Forbidden(location, "You have saved the most Collections allowed", derp.WithCode(http.StatusUnprocessableEntity), userID)
+		return model.SavedCollection{}, false, errSavedCollectionLimit(location, userID)
 	}
 
 	saved, created, err := queries.UpsertSavedCollection(session.Context(), service.collection(session), userID, collectionID, time.Now().UnixMilli())
@@ -106,7 +107,33 @@ func (service *SavedCollection) Save(session data.Session, userID primitive.Obje
 		return model.SavedCollection{}, false, derp.Wrap(err, location, "Saving Collection", userID, collectionID)
 	}
 
-	return saved, created, nil
+	if !created {
+		return saved, false, nil
+	}
+
+	// Writers that raced past the early check each see the others' rows here, so when they overshoot together
+	// they all back out.  A refused save can be repeated, and a limit that is never exceeded is the better
+	// failure than one that is exceeded by the number of requests in flight.
+	count, err = service.collection(session).Count(exp.Equal("userId", userID))
+
+	if err == nil && count <= SavedCollectionMaxPerUser {
+		return saved, true, nil
+	}
+
+	if rollbackErr := service.collection(session).HardDelete(exp.Equal("_id", saved.SavedCollectionID).AndEqual("userId", userID)); rollbackErr != nil {
+		return model.SavedCollection{}, false, derp.Wrap(rollbackErr, location, "Removing a save that passed the limit", userID, collectionID)
+	}
+
+	if err != nil {
+		return model.SavedCollection{}, false, derp.Wrap(err, location, "Counting saved Collections", userID)
+	}
+
+	return model.SavedCollection{}, false, errSavedCollectionLimit(location, userID)
+}
+
+// errSavedCollectionLimit is the refusal a client can show: 422, as Mastodon answers a limit
+func errSavedCollectionLimit(location string, userID primitive.ObjectID) error {
+	return derp.Forbidden(location, "You have saved the most Collections allowed", derp.WithCode(http.StatusUnprocessableEntity), userID)
 }
 
 // Unsave removes a User's saved Collection.  It succeeds when there is nothing to remove, and only ever

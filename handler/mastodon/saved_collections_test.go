@@ -3,7 +3,6 @@ package mastodon
 import (
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -86,31 +85,17 @@ func TestSavedCollectionsLimit(t *testing.T) {
 	require.Equal(t, service.SavedCollectionPageDefault, savedCollectionsLimit("99999999999999999999"))
 }
 
-// TestSavedCollectionsMaxID accepts only a 24-character ObjectID in hex, and ignores everything else
-func TestSavedCollectionsMaxID(t *testing.T) {
-
-	id := primitive.NewObjectID()
-
-	require.Equal(t, id, savedCollectionsMaxID(id.Hex()))
-	require.Equal(t, id, savedCollectionsMaxID(strings.ToUpper(id.Hex())))
-
-	for _, value := range []string{"", "abc", id.Hex() + "0", "zzzzzzzzzzzzzzzzzzzzzzzz", "$gt", "{\"$gt\":\"\"}", " " + id.Hex()[1:]} {
-		require.True(t, savedCollectionsMaxID(value).IsZero(), value)
-	}
-}
-
-// TestSavedCollectionsNextLink names the last row read as the cursor, and says nothing on the last page
+// TestSavedCollectionsNextLink names the last Collection read as the cursor, and says nothing on the last page
 func TestSavedCollectionsNextLink(t *testing.T) {
 
-	first := model.SavedCollection{SavedCollectionID: primitive.NewObjectID()}
-	last := model.SavedCollection{SavedCollectionID: primitive.NewObjectID()}
-	rows := []model.SavedCollection{first, last}
+	collectionID := primitive.NewObjectID().Hex()
+	last := model.SavedCollection{SavedCollectionID: primitive.NewObjectID(), CollectionID: collectionID}
 
-	link := savedCollectionsNextLink("https://social.example/", 20, rows, true)
-	require.Equal(t, `<https://social.example/api/v1/emissary/saved_collections?limit=20&max_id=`+last.SavedCollectionID.Hex()+`>; rel="next"`, link)
+	link := savedCollectionsNextLink("https://social.example/", 20, last, true)
+	require.Equal(t, `<https://social.example/api/v1/emissary/saved_collections?limit=20&max_id=`+collectionID+`>; rel="next"`, link)
 
-	require.Empty(t, savedCollectionsNextLink("https://social.example", 20, rows, false))
-	require.Empty(t, savedCollectionsNextLink("https://social.example", 20, nil, true))
+	require.Empty(t, savedCollectionsNextLink("https://social.example", 20, last, false))
+	require.Empty(t, savedCollectionsNextLink("https://social.example", 20, model.SavedCollection{}, true))
 }
 
 // TestNewSavedCollectionEntity carries the save's own values, and the shape clients read

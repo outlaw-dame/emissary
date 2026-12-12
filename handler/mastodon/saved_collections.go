@@ -41,6 +41,9 @@ const (
 	collectionBlocked                          // The Collection's owner blocks the viewer
 )
 
+// savedCollectionsMaxScan is the most saves one list request reads while looking for visible ones to fill a page
+const savedCollectionsMaxScan = 200
+
 // PostSaveCollection saves a Collection for the token's User, so they can come back to it.  Only the Collection
 // is named by the path; the User is always the one the token belongs to.  A Collection can be saved only while
 // the viewer could read it: a public publication's list with at least one member who consented to be featured.
@@ -74,7 +77,13 @@ func PostSaveCollection(serverFactory *server.Factory) echo.HandlerFunc {
 
 		defer cancel()
 
-		collection, access, err := viewCollection(factory, session, auth, collectionID, true)
+		viewer, err := loadViewer(factory, session, auth)
+
+		if err != nil {
+			return derp.Wrap(err, location, "Loading viewer", auth.UserID)
+		}
+
+		collection, access, err := viewCollection(factory, session, auth, &viewer, collectionID, true)
 
 		if err != nil {
 			return derp.Wrap(err, location, "Loading Collection", auth.UserID, collectionID)
@@ -89,6 +98,21 @@ func PostSaveCollection(serverFactory *server.Factory) echo.HandlerFunc {
 		}
 
 		saved, _, err := factory.SavedCollection().Save(session, auth.UserID, collectionID)
+
+		// RULE: Saves the User can no longer see still count toward the limit, and the list cannot show them, so
+		// the User could not free the space.  At the limit, those saves are removed and the save tried once more.
+		if derp.ErrorCode(err) == http.StatusUnprocessableEntity {
+
+			removed, pruneErr := pruneHiddenSaves(factory, session, auth, &viewer)
+
+			if pruneErr != nil {
+				return derp.Wrap(pruneErr, location, "Removing saves of hidden Collections", auth.UserID)
+			}
+
+			if removed > 0 {
+				saved, _, err = factory.SavedCollection().Save(session, auth.UserID, collectionID)
+			}
+		}
 
 		if err != nil {
 
@@ -150,9 +174,13 @@ func PostUnsaveCollection(serverFactory *server.Factory) echo.HandlerFunc {
 }
 
 // GetSavedCollections lists the Collections the token's User saved, newest save first.  `limit` (default 20,
-// at most 40) and `max_id` page it, and a `Link` header with rel="next" names the next page.  A save whose
-// Collection the User can no longer see is left out of the page, but still counts toward the cursor, so paging
-// never stalls on it.
+// at most 40) and `max_id` page it, and a `Link` header with rel="next" names the next page.  `max_id` is the
+// `id` of the last Collection of the previous page, as Mastodon clients page.  A save whose Collection the
+// User can no longer see is left out, and the page reads on until it is full or the saves end, so an empty page
+// means there are no more.  That read is bounded (savedCollectionsMaxScan rows per request); past the bound the
+// page is short and the Link header still names the next one, so a client must follow the Link, not stop on a
+// short page.  A `max_id` that is not one of the User's saves (for instance one they just removed) gives an
+// empty page, and one that is not an id at all is ignored, as an invalid limit is.
 func GetSavedCollections(serverFactory *server.Factory) echo.HandlerFunc {
 
 	const location = "handler.mastodon.GetSavedCollections"
@@ -176,46 +204,30 @@ func GetSavedCollections(serverFactory *server.Factory) echo.HandlerFunc {
 		defer cancel()
 
 		limit := savedCollectionsLimit(ctx.QueryParam("limit"))
-		maxID := savedCollectionsMaxID(ctx.QueryParam("max_id"))
 
-		rows, hasMore, err := factory.SavedCollection().QueryPage(session, auth.UserID, maxID, limit)
+		cursor, found, err := savedCollectionsCursor(factory, session, auth.UserID, ctx.QueryParam("max_id"))
+
+		if err != nil {
+			return derp.Wrap(err, location, "Reading max_id", auth.UserID)
+		}
+
+		if !found {
+			return ctx.JSON(http.StatusOK, []savedCollectionEntity{})
+		}
+
+		viewer, err := loadViewer(factory, session, auth)
+
+		if err != nil {
+			return derp.Wrap(err, location, "Loading viewer", auth.UserID)
+		}
+
+		result, last, hasMore, err := readSavedCollectionsPage(factory, session, auth, &viewer, cursor, limit)
 
 		if err != nil {
 			return derp.Wrap(err, location, "Loading saved Collections", auth.UserID)
 		}
 
-		viewable := make(map[string]collectionEntity, len(rows))
-		viewableIDs := make([]string, 0, len(rows))
-
-		for _, row := range rows {
-
-			collection, access, err := viewCollection(factory, session, auth, row.CollectionID, false)
-
-			if err != nil {
-				return derp.Wrap(err, location, "Loading Collection", auth.UserID, row.CollectionID)
-			}
-
-			if access == collectionViewable {
-				viewable[row.CollectionID] = collection
-				viewableIDs = append(viewableIDs, row.CollectionID)
-			}
-		}
-
-		counts, err := factory.SavedCollection().Counts(session, viewableIDs)
-
-		if err != nil {
-			return derp.Wrap(err, location, "Counting saves")
-		}
-
-		result := make([]savedCollectionEntity, 0, len(rows))
-
-		for _, row := range rows {
-			if collection, exists := viewable[row.CollectionID]; exists {
-				result = append(result, newSavedCollectionEntity(row, counts[row.CollectionID], collection))
-			}
-		}
-
-		if link := savedCollectionsNextLink(factory.Host(), limit, rows, hasMore); link != "" {
+		if link := savedCollectionsNextLink(factory.Host(), limit, last, hasMore); link != "" {
 			ctx.Response().Header().Set("Link", link)
 		}
 
@@ -231,9 +243,10 @@ func GetSavedCollections(serverFactory *server.Factory) echo.HandlerFunc {
 // is the one rule for saving and for listing, so a list can never show what a save would refuse.  The ID must
 // already be normalized.  A Collection is missing when it does not exist, is not a public publication's list,
 // federates no consented item, or belongs to someone else who has not made it discoverable.  The owner's
-// block of the viewer is a separate answer, as GET /api/v1/collections/:id gives it.  With counts, local
+// block of the viewer is a separate answer, as GET /api/v1/collections/:id gives it.  The viewer is the User
+// the auth names, loaded once by the caller (loadViewer), so many Collections cost one read of it.  With counts, local
 // members also carry their post counts, which costs a query for each; list pages leave that off.
-func viewCollection(factory *service.Factory, session data.Session, auth model.Authorization, collectionID string, counts bool) (collectionEntity, collectionAccess, error) {
+func viewCollection(factory *service.Factory, session data.Session, auth model.Authorization, viewer *model.User, collectionID string, counts bool) (collectionEntity, collectionAccess, error) {
 
 	owner, items, found, err := loadRecommendsCollection(factory, session, collectionID)
 
@@ -248,7 +261,7 @@ func viewCollection(factory *service.Factory, session data.Session, auth model.A
 	}
 
 	users := loadLocalMembers(factory, session, items)
-	items, ownerBlocks, err := excludeForViewer(factory, session, auth, &owner, items, users)
+	items, ownerBlocks, err := excludeForLoadedViewer(factory, session, viewer, &owner, items, users)
 
 	if err != nil {
 		return collectionEntity{}, collectionMissing, derp.Wrap(err, "handler.mastodon.viewCollection", "Applying the viewer's blocks", collectionID)
@@ -286,34 +299,178 @@ func savedCollectionsLimit(value string) int {
 	return min(limit, service.SavedCollectionPageMax)
 }
 
-// savedCollectionsMaxID reads the "max_id" parameter, which must be an ObjectID in hex.  Anything else is
-// ignored, as an invalid limit is, so the client gets the first page.
-func savedCollectionsMaxID(value string) primitive.ObjectID {
+// savedCollectionsCursor turns the "max_id" parameter into the position of that save: the row to read past.
+// The parameter is a Collection id (an ObjectID in hex) of one of the User's own saves.  A value that is not
+// an id is ignored, giving the first page.  An id the User has not saved has no position, so found is FALSE.
+func savedCollectionsCursor(factory *service.Factory, session data.Session, userID primitive.ObjectID, value string) (primitive.ObjectID, bool, error) {
 
-	if len(value) != 24 {
-		return primitive.NilObjectID
+	if value == "" {
+		return primitive.NilObjectID, true, nil
 	}
 
-	maxID, err := primitive.ObjectIDFromHex(value)
+	collectionID, ok := service.NormalizeCollectionID(value)
+
+	if !ok {
+		return primitive.NilObjectID, true, nil
+	}
+
+	// RULE: The lookup is by the token's User, so a Collection id can never place a cursor in another User's saves
+	row, exists, err := factory.SavedCollection().Find(session, userID, collectionID)
 
 	if err != nil {
-		return primitive.NilObjectID
+		return primitive.NilObjectID, false, derp.Wrap(err, "handler.mastodon.savedCollectionsCursor", "Finding saved Collection", userID, collectionID)
 	}
 
-	return maxID
+	return row.SavedCollectionID, exists, nil
+}
+
+// readSavedCollectionsPage reads saves after the cursor until the page has limit entries the viewer can see,
+// the saves end, or savedCollectionsMaxScan rows were read.  It returns the entries, the last row it read
+// (shown or not, so the next page starts after it), and whether more saves follow.
+func readSavedCollectionsPage(factory *service.Factory, session data.Session, auth model.Authorization, viewer *model.User, cursor primitive.ObjectID, limit int) ([]savedCollectionEntity, model.SavedCollection, bool, error) {
+
+	const location = "handler.mastodon.readSavedCollectionsPage"
+
+	type visibleSave struct {
+		row        model.SavedCollection
+		collection collectionEntity
+	}
+
+	visible := make([]visibleSave, 0, limit)
+	scanned := 0
+	last := model.SavedCollection{}
+	hasMore := false
+
+scan:
+	for {
+		rows, more, err := factory.SavedCollection().QueryPage(session, auth.UserID, cursor, service.SavedCollectionPageMax)
+
+		if err != nil {
+			return nil, last, false, derp.Wrap(err, location, "Querying saved Collections", auth.UserID)
+		}
+
+		for index, row := range rows {
+
+			collection, access, err := viewCollection(factory, session, auth, viewer, row.CollectionID, false)
+
+			if err != nil {
+				return nil, last, false, derp.Wrap(err, location, "Loading Collection", auth.UserID, row.CollectionID)
+			}
+
+			scanned++
+			last = row
+
+			if access == collectionViewable {
+				visible = append(visible, visibleSave{row: row, collection: collection})
+			}
+
+			if (len(visible) >= limit) || (scanned >= savedCollectionsMaxScan) {
+				hasMore = more || (index < len(rows)-1)
+				break scan
+			}
+		}
+
+		if !more || (len(rows) == 0) {
+			break
+		}
+
+		cursor = rows[len(rows)-1].SavedCollectionID
+	}
+
+	counts := make(map[string]int)
+
+	if len(visible) > 0 {
+		ids := make([]string, 0, len(visible))
+
+		for _, save := range visible {
+			ids = append(ids, save.row.CollectionID)
+		}
+
+		var err error
+		counts, err = factory.SavedCollection().Counts(session, ids)
+
+		if err != nil {
+			return nil, last, false, derp.Wrap(err, location, "Counting saves")
+		}
+	}
+
+	result := make([]savedCollectionEntity, 0, len(visible))
+
+	for _, save := range visible {
+		result = append(result, newSavedCollectionEntity(save.row, counts[save.row.CollectionID], save.collection))
+	}
+
+	return result, last, hasMore, nil
+}
+
+// pruneHiddenSaves removes the User's saves of Collections they can no longer see (gone, emptied, made private,
+// or whose owner blocks them), and returns how many it removed.  It is run only when a new save hits the limit.
+// A Collection that comes back later can be saved again.
+func pruneHiddenSaves(factory *service.Factory, session data.Session, auth model.Authorization, viewer *model.User) (int, error) {
+
+	const location = "handler.mastodon.pruneHiddenSaves"
+
+	removed := 0
+	cursor := primitive.NilObjectID
+
+	for {
+		rows, more, err := factory.SavedCollection().QueryPage(session, auth.UserID, cursor, service.SavedCollectionPageMax)
+
+		if err != nil {
+			return removed, derp.Wrap(err, location, "Querying saved Collections", auth.UserID)
+		}
+
+		for _, row := range rows {
+
+			_, access, err := viewCollection(factory, session, auth, viewer, row.CollectionID, false)
+
+			if err != nil {
+				return removed, derp.Wrap(err, location, "Loading Collection", auth.UserID, row.CollectionID)
+			}
+
+			if access == collectionViewable {
+				continue
+			}
+
+			if err := factory.SavedCollection().Unsave(session, auth.UserID, row.CollectionID); err != nil {
+				return removed, derp.Wrap(err, location, "Removing saved Collection", auth.UserID, row.CollectionID)
+			}
+
+			removed++
+		}
+
+		if !more || (len(rows) == 0) {
+			return removed, nil
+		}
+
+		cursor = rows[len(rows)-1].SavedCollectionID
+	}
+}
+
+// loadViewer loads the User a token belongs to, once for a request
+func loadViewer(factory *service.Factory, session data.Session, auth model.Authorization) (model.User, error) {
+
+	viewer := model.NewUser()
+
+	if err := factory.User().LoadByID(session, auth.UserID, &viewer); err != nil {
+		return model.User{}, derp.Wrap(err, "handler.mastodon.loadViewer", "Loading viewer", auth.UserID)
+	}
+
+	return viewer, nil
 }
 
 // savedCollectionsNextLink returns the Link header value that names the next page, or "" when there is none.
-// The cursor is the last row the page read, shown or not, so rows that were left out cannot hold paging back.
-func savedCollectionsNextLink(origin string, limit int, rows []model.SavedCollection, hasMore bool) string {
+// The cursor is the Collection id of the last save the page read, shown or not, which is the `id` a client
+// reads off the last entry when that entry is the last one read.
+func savedCollectionsNextLink(origin string, limit int, last model.SavedCollection, hasMore bool) string {
 
-	if !hasMore || (len(rows) == 0) {
+	if !hasMore || (last.CollectionID == "") {
 		return ""
 	}
 
 	query := url.Values{}
 	query.Set("limit", strconv.Itoa(limit))
-	query.Set("max_id", rows[len(rows)-1].SavedCollectionID.Hex())
+	query.Set("max_id", last.CollectionID)
 
 	return "<" + strings.TrimSuffix(origin, "/") + "/api/v1/emissary/saved_collections?" + query.Encode() + `>; rel="next"`
 }
