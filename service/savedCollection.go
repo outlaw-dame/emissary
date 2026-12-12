@@ -3,6 +3,7 @@ package service
 import (
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/EmissarySocial/emissary/model"
@@ -24,11 +25,29 @@ const (
 )
 
 // SavedCollection manages the Collections (a publication's Recommends list) that Users saved
-type SavedCollection struct{}
+type SavedCollection struct {
+	maxPerUser atomic.Int64 // overrides SavedCollectionMaxPerUser when above zero; set only by tests
+}
 
 // NewSavedCollection returns a fully initialized SavedCollection service
 func NewSavedCollection() SavedCollection {
 	return SavedCollection{}
+}
+
+// SetMaxPerUser lowers the number of Collections one User may save, so tests can reach the limit without
+// creating a thousand rows.  A value below one restores SavedCollectionMaxPerUser.  Production code never calls it.
+func (service *SavedCollection) SetMaxPerUser(limit int) {
+	service.maxPerUser.Store(int64(max(limit, 0)))
+}
+
+// maxSaves returns the number of Collections one User may save
+func (service *SavedCollection) maxSaves() int64 {
+
+	if limit := service.maxPerUser.Load(); limit > 0 {
+		return min(limit, SavedCollectionMaxPerUser)
+	}
+
+	return SavedCollectionMaxPerUser
 }
 
 // Refresh updates any stateful data that is cached inside this service.
@@ -97,7 +116,7 @@ func (service *SavedCollection) Save(session data.Session, userID primitive.Obje
 		return model.SavedCollection{}, false, derp.Wrap(err, location, "Counting saved Collections", userID)
 	}
 
-	if count >= SavedCollectionMaxPerUser {
+	if count >= service.maxSaves() {
 		return model.SavedCollection{}, false, errSavedCollectionLimit(location, userID)
 	}
 
@@ -116,7 +135,7 @@ func (service *SavedCollection) Save(session data.Session, userID primitive.Obje
 	// failure than one that is exceeded by the number of requests in flight.
 	count, err = service.collection(session).Count(exp.Equal("userId", userID))
 
-	if err == nil && count <= SavedCollectionMaxPerUser {
+	if err == nil && count <= service.maxSaves() {
 		return saved, true, nil
 	}
 
@@ -192,11 +211,14 @@ func (service *SavedCollection) QueryPage(session data.Session, userID primitive
 		return []model.SavedCollection{}, false, nil
 	}
 
-	if limit <= 0 {
+	// The bounds are explicit comparisons right where the slice is sized, so the allocation below is provably small
+	if limit < 1 {
 		limit = SavedCollectionPageDefault
 	}
 
-	limit = min(limit, SavedCollectionPageMax)
+	if limit > SavedCollectionPageMax {
+		limit = SavedCollectionPageMax
+	}
 
 	var criteria exp.Expression = exp.Equal("userId", userID)
 

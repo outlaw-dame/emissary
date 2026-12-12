@@ -300,7 +300,11 @@ func savedCollectionsLimit(value string) int {
 		return service.SavedCollectionPageDefault
 	}
 
-	return min(limit, service.SavedCollectionPageMax)
+	if limit > service.SavedCollectionPageMax {
+		return service.SavedCollectionPageMax
+	}
+
+	return limit
 }
 
 // savedCollectionsCursor turns the "max_id" parameter into the position of that save: the row to read past.
@@ -338,6 +342,15 @@ func readSavedCollectionsPage(factory *service.Factory, session data.Session, au
 	type visibleSave struct {
 		row        model.SavedCollection
 		collection collectionEntity
+	}
+
+	// The page size is clamped here, where the slice is sized, whatever the caller passed
+	if limit < 1 {
+		limit = service.SavedCollectionPageDefault
+	}
+
+	if limit > service.SavedCollectionPageMax {
+		limit = service.SavedCollectionPageMax
 	}
 
 	visible := make([]visibleSave, 0, limit)

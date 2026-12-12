@@ -513,8 +513,13 @@ func TestSavedCollectionsHandlers_PruneIsBounded(t *testing.T) {
 	require.NoError(t, err)
 	defer cancel()
 
+	// A small limit stands in for the real 1000, so the test does not create a thousand publications
+	const limit = 12
+	test.domain.SavedCollection().SetMaxPerUser(limit)
+	defer test.domain.SavedCollection().SetMaxPerUser(0)
+
 	// A full limit of lists that all still show
-	for i := 0; i < 1000; i++ {
+	for i := 0; i < limit; i++ {
 		owner := test.listedPublication(t, "pub"+strconv.Itoa(i))
 		_, _, err := test.domain.SavedCollection().Save(session, alice.UserID, owner.UserID.Hex())
 		require.NoError(t, err)
@@ -536,13 +541,13 @@ func TestSavedCollectionsHandlers_PruneIsBounded(t *testing.T) {
 
 	recorder = test.save(token, fresh.UserID.Hex())
 	require.Equal(t, http.StatusUnprocessableEntity, recorder.Code, "no scan inside the window")
-	require.Equal(t, int64(1000), test.savedCollectionRows(t, alice.UserID))
+	require.Equal(t, int64(limit), test.savedCollectionRows(t, alice.UserID))
 
 	// After the window, the scan runs, frees the hidden row, and the save goes through
 	now = now.Add(time.Minute)
 	recorder = test.save(token, fresh.UserID.Hex())
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
-	require.Equal(t, int64(1000), test.savedCollectionRows(t, alice.UserID))
+	require.Equal(t, int64(limit), test.savedCollectionRows(t, alice.UserID))
 	require.False(t, memo.recent(alice.UserID), "a prune that freed rows clears the note")
 }
 
