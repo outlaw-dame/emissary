@@ -35,36 +35,37 @@ import (
 
 // User manages all interactions with the User collection
 type User struct {
-	activityService       *ActivityStream
-	annotationService     *Annotation
-	attachmentService     *Attachment
-	connectionService     *Connection
-	emailService          *DomainEmail
-	domainService         *Domain
-	folderService         *Folder
-	followerService       *Follower
-	followingService      *Following
-	keyService            *EncryptionKey
-	newsFeedService       *NewsFeed
-	outboxService         *Outbox
-	outbox2Service        *Outbox2
-	responseService       *Response
-	ruleService           *Rule
-	searchResultService   *SearchResult
-	searchTagService      *SearchTag
-	steranko              func(data.Session) *steranko.Steranko
-	streamService         *Stream
-	tagFollowService      *TagFollow
-	recommendationService *Recommendation
-	featureAuthService    *FeatureAuthorization
-	quoteAuthService      *QuoteAuthorization
-	suggestionService     *Suggestion
-	userConnectionService *UserConnection
-	templateService       *Template
-	webhookService        *Webhook
-	queue                 *queue.Queue
-	sseUpdateChannel      chan<- realtime.Message
-	host                  string
+	activityService        *ActivityStream
+	annotationService      *Annotation
+	attachmentService      *Attachment
+	connectionService      *Connection
+	emailService           *DomainEmail
+	domainService          *Domain
+	folderService          *Folder
+	followerService        *Follower
+	followingService       *Following
+	keyService             *EncryptionKey
+	newsFeedService        *NewsFeed
+	outboxService          *Outbox
+	outbox2Service         *Outbox2
+	responseService        *Response
+	ruleService            *Rule
+	searchResultService    *SearchResult
+	searchTagService       *SearchTag
+	steranko               func(data.Session) *steranko.Steranko
+	streamService          *Stream
+	tagFollowService       *TagFollow
+	recommendationService  *Recommendation
+	featureAuthService     *FeatureAuthorization
+	quoteAuthService       *QuoteAuthorization
+	savedCollectionService *SavedCollection
+	suggestionService      *Suggestion
+	userConnectionService  *UserConnection
+	templateService        *Template
+	webhookService         *Webhook
+	queue                  *queue.Queue
+	sseUpdateChannel       chan<- realtime.Message
+	host                   string
 }
 
 // NewUser returns a fully populated User service
@@ -102,6 +103,7 @@ func (service *User) Refresh(factory *Factory) {
 	service.recommendationService = factory.Recommendation()
 	service.featureAuthService = factory.FeatureAuthorization()
 	service.quoteAuthService = factory.QuoteAuthorization()
+	service.savedCollectionService = factory.SavedCollection()
 	service.suggestionService = factory.Suggestion()
 	service.templateService = factory.Template()
 	service.webhookService = factory.Webhook()
@@ -470,6 +472,15 @@ func (service *User) Delete(session data.Session, user *model.User, note string)
 	// Delete the follow suggestions the User dismissed
 	if err := service.suggestionService.DeleteByUserID(session, user.UserID); err != nil {
 		return derp.Wrap(err, location, "Deleting User's dismissed suggestions", user.UserID, note)
+	}
+
+	// Delete the Collections the User saved, and every save of the User's own Collection
+	if err := service.savedCollectionService.DeleteByUserID(session, user.UserID); err != nil {
+		return derp.Wrap(err, location, "Deleting User's saved Collections", user.UserID, note)
+	}
+
+	if err := service.savedCollectionService.DeleteByCollectionID(session, user.UserID.Hex()); err != nil {
+		return derp.Wrap(err, location, "Deleting saves of User's Collection", user.UserID, note)
 	}
 
 	// Delete related connections to external services.  This removes what Emissary installed

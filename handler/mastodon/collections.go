@@ -381,6 +381,15 @@ func excludeForViewer(factory *service.Factory, session data.Session, auth model
 		return nil, false, derp.Wrap(err, location, "Loading viewer", auth.UserID)
 	}
 
+	return excludeForLoadedViewer(factory, session, &viewer, owner, items, users)
+}
+
+// excludeForLoadedViewer is excludeForViewer for a viewer the caller already loaded, so a request that checks
+// many Collections for one viewer reads the viewer once.  The viewer must be a real User.
+func excludeForLoadedViewer(factory *service.Factory, session data.Session, viewer *model.User, owner *model.User, items []model.RecommendationItem, users map[string]model.User) ([]model.RecommendationItem, bool, error) {
+
+	const location = "handler.mastodon.excludeForLoadedViewer"
+
 	ownerActor := owner.ActivityPubURL()
 	candidates := make([]model.SuggestionCandidate, 0, len(items)+1)
 	candidates = append(candidates, model.SuggestionCandidate{ActorID: ownerActor, LocalUserID: owner.UserID})
@@ -395,10 +404,10 @@ func excludeForViewer(factory *service.Factory, session data.Session, auth model
 		candidates = append(candidates, candidate)
 	}
 
-	filtered, blocking, err := factory.Suggestion().ViewerExclusions(session, &viewer, candidates, time.Now())
+	filtered, blocking, err := factory.Suggestion().ViewerExclusions(session, viewer, candidates, time.Now())
 
 	if err != nil {
-		return nil, false, derp.Wrap(err, location, "Applying the viewer's rules", auth.UserID)
+		return nil, false, derp.Wrap(err, location, "Applying the viewer's rules", viewer.UserID)
 	}
 
 	// The owner viewing their own list is never refused it
