@@ -122,6 +122,10 @@ func (service *CollectionReader) ReadMember(session data.Session, actorID string
 		return result, derp.Wrap(err, location, "Working out who is reading", actorID)
 	}
 
+	if service.afterAudiences != nil {
+		service.afterAudiences()
+	}
+
 	// RULE: One read stores at most MaxSaved posts of an account for any one User, the newest.  The fan-out is
 	// Users times posts, so this is what keeps a spammy account (or a Collection saved by thousands) from
 	// flooding feeds.  The older posts are dropped for good: the stop point moves past them.
@@ -144,6 +148,15 @@ func (service *CollectionReader) ReadMember(session data.Session, actorID string
 		}
 	}
 
+	// RULE: A User who unsaved while this read ran must not keep what it just wrote.  The audience was worked out
+	// before the saves, and Unsave cleans the feed only once, so check again after writing and take back
+	// anything the User no longer has a Collection for.  Whichever of the two runs last sees the other's work.
+	if len(posts) > 0 {
+		if err := service.dropUnsaved(session, audiences); err != nil {
+			return result, derp.Wrap(err, location, "Checking who still saves", actorID)
+		}
+	}
+
 	changes := bson.M{
 		"failures":    0,
 		"lastFetched": now.Unix(),
@@ -161,6 +174,32 @@ func (service *CollectionReader) ReadMember(session data.Session, actorID string
 	}
 
 	return result, nil
+}
+
+// dropUnsaved takes a Collection's posts off the feed of any User in the audience who no longer saves it
+func (service *CollectionReader) dropUnsaved(session data.Session, audiences []collectionAudience) error {
+
+	for _, audience := range audiences {
+
+		stillSaved, err := service.savedCollectionService.SavedAmong(session, audience.userID, audience.collectionIDs)
+
+		if err != nil {
+			return derp.Wrap(err, "service.CollectionReader.dropUnsaved", "Checking saves")
+		}
+
+		for _, collectionID := range audience.collectionIDs {
+
+			if stillSaved[collectionID] {
+				continue
+			}
+
+			if _, err := service.savedCollectionService.removeFromFeeds(session, []primitive.ObjectID{audience.userID}, collectionID, nil); err != nil {
+				return derp.Wrap(err, "service.CollectionReader.dropUnsaved", "Removing posts", collectionID)
+			}
+		}
+	}
+
+	return nil
 }
 
 // finish writes the outcome of a read to the account's row and lets go of the lease.  When another server has

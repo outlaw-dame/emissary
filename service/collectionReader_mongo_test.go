@@ -1267,6 +1267,44 @@ func TestCollectionReader_ATaskThatWaitedPastItsLeaseStillRuns(t *testing.T) {
 	require.Equal(t, 1, fed.hitsFor("/users/alice"))
 }
 
+// TestCollectionReader_AnUnsaveDuringTheReadLeavesNothingBehind checks that a User who unsaves after the read has
+// worked out who it serves, but before it saves, does not keep the posts it then writes
+func TestCollectionReader_AnUnsaveDuringTheReadLeavesNothingBehind(t *testing.T) {
+
+	harness := newReaderHarness(t)
+	fed := newFedServer(t)
+	alice := fed.actorID("alice")
+
+	harness.owner("paper")
+	harness.owner("other")
+	harness.saver("leaver")
+	harness.saver("stayer")
+	harness.saver("partial")
+	harness.feature("paper", alice)
+	harness.feature("other", alice)
+	harness.save("leaver", "paper")
+	harness.save("stayer", "paper")
+	harness.save("partial", "paper")
+	harness.save("partial", "other")
+	harness.publish(fed, "alice", 10, onePost("a"))
+
+	harness.reader.afterAudiences = func() {
+		saved := harness.reader.savedCollectionService
+		require.NoError(t, saved.Unsave(harness.plainSession(), harness.savers["leaver"], harness.owners["paper"].Hex()))
+		require.NoError(t, saved.Unsave(harness.plainSession(), harness.savers["partial"], harness.owners["paper"].Hex()))
+	}
+
+	_, reads := harness.runAll()
+	require.Len(t, reads, 1)
+
+	require.Empty(t, harness.newsItems(harness.savers["leaver"]), "nothing is left for a User who no longer saves it")
+	require.Len(t, harness.newsItems(harness.savers["stayer"]), 1)
+
+	items := harness.newsItems(harness.savers["partial"])
+	require.Len(t, items, 1, "the Collection they still save keeps the post")
+	require.Equal(t, []string{harness.owners["other"].Hex()}, []string(items[0].CollectionIDs))
+}
+
 // TestCollectionReader_ABlockedSaverIsNotServed checks that a Collection's owner blocking a User keeps that User's
 // feed from being filled by the owner's publication, as the Collection API refuses them
 func TestCollectionReader_ABlockedSaverIsNotServed(t *testing.T) {

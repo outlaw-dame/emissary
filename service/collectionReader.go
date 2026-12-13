@@ -83,6 +83,10 @@ type CollectionReader struct {
 	loadDocument func(url string) (streams.Document, error)
 	now          func() time.Time
 	jitter       func(time.Duration) time.Duration
+
+	// afterAudiences runs between working out who reads an account's posts and saving them.  Only tests set it,
+	// to unsave in that gap.
+	afterAudiences func()
 }
 
 // NewCollectionReader returns a fully initialized CollectionReader service
