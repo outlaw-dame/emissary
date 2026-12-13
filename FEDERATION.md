@@ -74,6 +74,7 @@ WebFinger also discovers Stream, Domain, Search, and Application actors, and adv
 | Feature | Details |
 | ------- | ------- |
 | [ActivityPub](https://www.w3.org/TR/activitypub) actors | Users, Streams, Domains, saved Searches, and the Application actor publish profiles, inboxes, outboxes, and followable collections. |
+| Saved Collections | A User can save another User's Recommends list. By default this server then reads the public outbox of each featured account, as the Application actor and not as any User, and shows the account's recent public posts to the Users who saved the list. A cycle runs every two hours and reads at most 30 accounts (5 from any one server), 2 pages and 20 items from each, and reads an account at most every four hours. A server that returns errors is retried after 30 minutes, then after longer waits up to a day, and a `429` is honored. Only accounts that agreed to be recommended are read. An operator can turn this off by setting `savedCollectionReader` to `off` in the Domain's data. |
 | [MLS over ActivityPub](https://swicg.github.io/activitypub-e2ee/mls) | Users publish KeyPackages and receive MLS direct messages through dedicated collections and SSE topics. |
 
 ## ActivityPub Extensions

@@ -76,3 +76,30 @@ func TestSavedCollectionIndex_SwitchOffWithNothingStoredChangesNothing(t *testin
 	require.NoError(t, err)
 	require.Zero(t, members)
 }
+
+// TestSavedCollectionIndex_RunsByDefault leaves the switch alone, so the domain has no setting, and checks that a
+// saved Collection is picked up and that a server with no saves writes nothing
+func TestSavedCollectionIndex_RunsByDefault(t *testing.T) {
+
+	test := newFactoryTest(t)
+	members := func() int64 {
+		count, err := test.database.Collection("CollectionMember").CountDocuments(context.Background(), bson.M{})
+		require.NoError(t, err)
+		return count
+	}
+
+	// Nobody saved anything: nothing happens
+	result := consumer.SavedCollectionIndex(test.domain, nil)
+	require.NoError(t, result.Error)
+	require.Zero(t, members())
+
+	owner, _ := test.user("paper", model.AccountTypeWriter)
+	saver, _ := test.user("one", model.AccountTypeStandard)
+	test.save(saver, owner)
+	test.feature(owner, "https://remote.example/users/alice")
+
+	// With a save, the account gets its row
+	result = consumer.SavedCollectionIndex(test.domain, nil)
+	require.NoError(t, result.Error)
+	require.EqualValues(t, 1, members())
+}
