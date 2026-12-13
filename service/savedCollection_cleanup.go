@@ -48,6 +48,31 @@ func (service *SavedCollection) removeFromFeeds(session data.Session, userIDs []
 	return total, nil
 }
 
+// removeMemberPosts takes one account's posts off the feeds of everyone who saved a Collection that features it,
+// for an account that withdrew (its own document says so) while its stored profile still lists it.  Each
+// Collection keeps the posts of its other members.
+func (service *SavedCollection) removeMemberPosts(session data.Session, sources []SavedMemberSource, actorID string) error {
+
+	const location = "service.SavedCollection.removeMemberPosts"
+
+	for _, source := range sources {
+
+		members, err := service.currentMembers(session, source.OwnerID)
+
+		if err != nil {
+			return derp.Wrap(err, location, "Reading members", source.CollectionID)
+		}
+
+		others := slices.DeleteFunc(slices.Clone(members), func(member string) bool { return member == actorID })
+
+		if _, err := service.removeFromFeeds(session, source.SaverIDs, source.CollectionID, others); err != nil {
+			return derp.Wrap(err, location, "Removing posts", source.CollectionID)
+		}
+	}
+
+	return nil
+}
+
 // ReconcileCollection removes the posts of accounts that a saved Collection no longer carries from the feeds of
 // everyone who saved it.  An account is no longer carried when it left the list, withdrew or never gave its
 // consent, or when the owner went private, moved, or was deleted.  It works from what is true now, so it is safe

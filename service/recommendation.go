@@ -261,7 +261,7 @@ func (service *Recommendation) recommendedActors(session data.Session, rows []mo
 // recommendedProfileFields returns the RemoteProfile fields recommendedActors reads: what remoteRecommendedActor
 // and RefusesRecommendation look at, and the name and avatar a list draws
 func recommendedProfileFields() []string {
-	return []string{"_id", "actorId", "name", "iconUrl", "fetchedDate", "discoverable", "indexable", "canFeature", "isBot", "isOptedOut", "optOutMarkers", "isUnavailable", "movedTo"}
+	return []string{"_id", "actorId", "name", "iconUrl", "fetchedDate", "discoverable", "indexable", "canFeature", "isBot", "isOptedOut", "optOutMarkers", "isUnavailable", "unavailableCode", "unavailableCount", "movedTo"}
 }
 
 // localRecommendedActor describes a local User on a Recommends list
@@ -278,7 +278,7 @@ func localRecommendedActor(user *model.User) recommendedActor {
 func remoteRecommendedActor(profile *model.RemoteProfile) recommendedActor {
 	return recommendedActor{
 		IsOptedOut:   profile.RefusesRecommendation(),
-		IsIneligible: profile.IsUnavailable || (profile.MovedTo != ""), // RULE: An account that is gone or moved away is no longer who the list pointed at
+		IsIneligible: profile.IsGone() || (profile.MovedTo != ""), // RULE: An account that is gone or moved away is no longer who the list pointed at
 		IsUnverified: profile.FetchedDate == 0,
 		Name:         profile.Name,
 		IconURL:      profile.IconURL,

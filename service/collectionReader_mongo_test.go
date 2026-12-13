@@ -253,6 +253,7 @@ func newReaderHarness(t *testing.T) *readerHarness {
 		userService:            userService,
 		suggestionService:      newSuggestionTestService(nil),
 		followingService:       harness.following,
+		remoteProfileService:   &RemoteProfile{},
 		hostname:               "local.example.com",
 		settings:               func() model.SavedCollectionReaderSettings { return harness.settings },
 		loadDocument:           harness.load,
@@ -632,9 +633,9 @@ func TestCollectionReader_PerHostCapBoundsACycle(t *testing.T) {
 
 	cycle, tasks := harness.cycle()
 	require.Equal(t, 9, cycle.Members)
-	require.Equal(t, 9, cycle.Due)
+	require.Equal(t, 6, cycle.Due, "the accounts past a server's cap are not even offered")
 	require.Equal(t, 6, cycle.Queued)
-	require.Equal(t, 3, cycle.Skipped)
+	require.Zero(t, cycle.Skipped)
 	require.ElementsMatch(t, []string{actors[0], actors[1], actors[2], actors[3], actors[4], actors[5]}, queuedActors(tasks), "the two longest-waiting on each server")
 
 	// Nothing is queued twice: the next cycle takes the rest
@@ -669,7 +670,7 @@ func TestCollectionReader_DomainCapBoundsACycle(t *testing.T) {
 
 	cycle, tasks := harness.cycle()
 	require.Equal(t, 4, cycle.Queued)
-	require.Equal(t, 5, cycle.Skipped)
+	require.Equal(t, 4, cycle.Due, "the query stops at the domain's cap")
 	require.ElementsMatch(t, actors[:4], queuedActors(tasks), "the four that waited longest")
 
 	_, tasks = harness.cycle()
@@ -834,7 +835,7 @@ func TestCollectionReader_FailuresBackOffAndAreRecorded(t *testing.T) {
 	harness.saver("reader")
 	harness.save("reader", "paper")
 
-	statuses := map[string]int{"missing": 404, "forbidden": 403, "broken": 500, "unavailable": 503, "teapot": 418}
+	statuses := map[string]int{"forbidden": 403, "broken": 500, "unavailable": 503, "teapot": 418}
 	actors := make([]string, 0)
 
 	for name, code := range statuses {
@@ -869,11 +870,11 @@ func TestCollectionReader_FailuresBackOffAndAreRecorded(t *testing.T) {
 	}
 
 	// The same account answering again clears its count and returns to the normal cadence
-	harness.publish(fed, "missing", 10)
+	harness.publish(fed, "broken", 10)
 	_, reads := harness.runAll()
 	require.Len(t, reads, len(statuses), "the others are due too, and still failing")
 
-	row := harness.row(fed.actorID("missing"))
+	row := harness.row(fed.actorID("broken"))
 	require.Zero(t, row.Failures)
 	require.Equal(t, harness.clock.Add(collectionReaderCadence).Unix(), row.NextFetch)
 }
@@ -906,8 +907,9 @@ func TestCollectionReader_GoneIsNeverReadAgain(t *testing.T) {
 	hits := fed.total()
 	harness.clock = harness.clock.Add(30 * 24 * time.Hour)
 
+	// A 410 also takes the account off the lists that carried it, so nothing wants it any more
 	cycle, tasks := harness.cycle()
-	require.Equal(t, 2, cycle.Members)
+	require.Zero(t, cycle.Members)
 	require.Zero(t, cycle.Due)
 	require.Empty(t, tasks)
 	require.Equal(t, hits, fed.total(), "a gone account is not asked again")

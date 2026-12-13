@@ -2,11 +2,14 @@ package queries
 
 import (
 	"context"
+	"errors"
 
 	"github.com/benpate/data"
 	"github.com/benpate/derp"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
 // noMatchedTags matches a NewsItem that no followed hashtag brought.  The list is omitted when empty, and a
@@ -82,4 +85,116 @@ func NewsFeedRemoveCollection(ctx context.Context, collection data.Collection, u
 	}
 
 	return deleted.ModifiedCount, nil
+}
+
+// NewsFeedHasCollectionItems returns TRUE when any User's feed holds a post a saved Collection brought.  It is one
+// indexed read of at most one row (idx_NewsFeed_Collection_CreateDate).
+func NewsFeedHasCollectionItems(ctx context.Context, collection data.Collection) (bool, error) {
+
+	const location = "queries.NewsFeedHasCollectionItems"
+
+	m := mongoCollection(collection)
+
+	if m == nil {
+		return false, derp.Internal(location, "Invalid collection")
+	}
+
+	err := m.FindOne(ctx, bson.M{"deleteDate": 0, "origin.type": "COLLECTION"}, options.FindOne().SetProjection(bson.M{"_id": 1})).Err()
+
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, derp.Wrap(err, location, "Finding Collection items")
+	}
+
+	return true, nil
+}
+
+// NewsFeedNextCollectionCheck returns the address of the post a saved Collection brought that has gone longest
+// without a check (one never checked comes first), skipping any checked at or after `cutoff` (Unix seconds).  It
+// returns an empty string when every post has been checked since.  It reads the one row, in index order.
+func NewsFeedNextCollectionCheck(ctx context.Context, collection data.Collection, cutoff int64) (string, error) {
+
+	const location = "queries.NewsFeedNextCollectionCheck"
+
+	m := mongoCollection(collection)
+
+	if m == nil {
+		return "", derp.Internal(location, "Invalid collection")
+	}
+
+	filter := bson.M{
+		"deleteDate":          0,
+		"origin.type":         "COLLECTION",
+		"collectionCheckDate": bson.M{"$not": bson.M{"$gte": cutoff}},
+	}
+
+	opts := options.FindOne().SetSort(bson.D{{Key: "collectionCheckDate", Value: 1}}).SetProjection(bson.M{"url": 1})
+
+	var row struct {
+		URL string `bson:"url"`
+	}
+
+	err := m.FindOne(ctx, filter, opts).Decode(&row)
+
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return "", nil
+	}
+
+	if err != nil {
+		return "", derp.Wrap(err, location, "Finding the next post to check")
+	}
+
+	return row.URL, nil
+}
+
+// NewsFeedMarkCollectionChecked records, on every copy of one post that a saved Collection brought, that it was
+// checked at `now` (Unix seconds)
+func NewsFeedMarkCollectionChecked(ctx context.Context, collection data.Collection, url string, now int64) error {
+
+	const location = "queries.NewsFeedMarkCollectionChecked"
+
+	m := mongoCollection(collection)
+
+	if m == nil {
+		return derp.Internal(location, "Invalid collection")
+	}
+
+	if url == "" {
+		return nil
+	}
+
+	if _, err := m.UpdateMany(ctx, bson.M{"url": url, "deleteDate": 0, "origin.type": "COLLECTION"}, bson.M{"$set": bson.M{"collectionCheckDate": now}}); err != nil {
+		return derp.Wrap(err, location, "Marking post checked", url)
+	}
+
+	return nil
+}
+
+// NewsFeedDeleteCollectionPost soft-deletes every copy of one post that a saved Collection brought, for a post
+// its author deleted or made private since.  A copy a Following delivered is not touched: it has its own
+// Delete to wait for.  `now` is Unix milliseconds, like every deleteDate.  It returns how many copies went.
+func NewsFeedDeleteCollectionPost(ctx context.Context, collection data.Collection, url string, now int64) (int64, error) {
+
+	const location = "queries.NewsFeedDeleteCollectionPost"
+
+	m := mongoCollection(collection)
+
+	if m == nil {
+		return 0, derp.Internal(location, "Invalid collection")
+	}
+
+	if url == "" {
+		return 0, nil
+	}
+
+	result, err := m.UpdateMany(ctx, bson.M{"url": url, "deleteDate": 0, "origin.type": "COLLECTION"}, bson.M{"$set": bson.M{"deleteDate": now, "updateDate": now}})
+
+	if err != nil {
+		return 0, derp.Wrap(err, location, "Deleting post", url)
+	}
+
+	return result.ModifiedCount, nil
 }

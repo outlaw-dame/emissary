@@ -113,7 +113,7 @@ func remoteProfileFields(profile *model.RemoteProfile, nowMillis int64) (bson.M,
 	}
 
 	// A consent flag the actor does not publish is removed, never stored as FALSE
-	unset := bson.M{"unavailableCode": ""}
+	unset := bson.M{"unavailableCode": "", "unavailableCount": ""}
 
 	setOptionalBool(set, unset, vocab.PropertyTootDiscoverable, profile.Discoverable)
 	setOptionalBool(set, unset, vocab.PropertyTootIndexable, profile.Indexable)
@@ -153,7 +153,7 @@ func MarkRemoteProfileUnavailable(ctx context.Context, collection data.Collectio
 		"fetchedDate": bson.M{"$lte": fetchedDate},
 	}
 
-	update := bson.M{"$set": bson.M{
+	update := bson.M{"$inc": bson.M{"unavailableCount": 1}, "$set": bson.M{
 		"isUnavailable":   true,
 		"unavailableCode": statusCode,
 		"handle":          "",

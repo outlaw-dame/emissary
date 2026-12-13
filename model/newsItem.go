@@ -26,6 +26,7 @@ type NewsItem struct {
 	PrimaryFollowingIDs []primitive.ObjectID       `json:"primaryFollowingIds" bson:"primaryFollowingIds,omitempty"` // Followings that delivered this post as their own (PRIMARY), in any order: what the Newsfeed segments match
 	MatchedTags         sliceof.String             `json:"matchedTags" bson:"matchedTags,omitempty"`                 // Normalized hashtags the User follows that brought this NewsItem ("via #apple"); see TagFollow
 	CollectionIDs       sliceof.String             `json:"collectionIds" bson:"collectionIds,omitempty"`             // Ids (owner UserIDs, as hex) of the saved Collections that brought this NewsItem; see SavedCollection
+	CollectionCheckDate int64                      `json:"collectionCheckDate" bson:"collectionCheckDate,omitempty"` // Unix epoch SECONDS when the reader last made sure a COLLECTION post still exists and is public
 	URL                 string                     `json:"url"         bson:"url"`                                   // URL of this NewsItem
 	Context             string                     `json:"context"     bson:"context,omitempty"`                     // The context of this NewsItem (e.g. the conversation thread)
 	InReplyTo           string                     `json:"inReplyTo"   bson:"inReplyTo,omitempty"`                   // URL this message is in reply to
@@ -55,7 +56,7 @@ func NewNewsItem() NewsItem {
 
 // NewsItemFields returns the database fields required to populate a NewsItem
 func NewsItemFields() []string {
-	return []string{"_id", "userId", "socialRole", "origin", "url", "folderId", "matchedTags", "collectionIds", "publishDate", "rank", "response", "stateId", "readDate", "quote", "quoteState", "quoteAuthorization", "createDate", "updateDate"}
+	return []string{"_id", "userId", "socialRole", "origin", "url", "folderId", "matchedTags", "collectionIds", "collectionCheckDate", "publishDate", "rank", "response", "stateId", "readDate", "quote", "quoteState", "quoteAuthorization", "createDate", "updateDate"}
 }
 
 // Fields returns the database fields required to populate a NewsItem
@@ -384,9 +385,12 @@ func (newsItem *NewsItem) RemoveMatchedTag(value string) bool {
 	return changed
 }
 
-// NewsItemMaxCollectionIDs is the most saved Collection ids one NewsItem remembers.  It matches the bound the
-// schema puts on the list, so a post that many saved Collections feature can still be saved.
-const NewsItemMaxCollectionIDs = 64
+// NewsItemMaxCollectionIDs is the most saved Collection ids one NewsItem remembers.  A User may save up to
+// 1000 Collections (service.SavedCollectionMaxPerUser, which a test keeps at or below this), so the list can
+// never be full while a Collection that names the post is missing from it.  If it were, taking that Collection
+// off the feed would find nothing to remove.  The list only grows as far as the User's saves actually name the
+// same post, so the high bound costs nothing for an ordinary item.
+const NewsItemMaxCollectionIDs = 1000
 
 // AddCollectionIDs adds saved Collection ids to this NewsItem, each once, up to NewsItemMaxCollectionIDs, and
 // returns TRUE if any was new

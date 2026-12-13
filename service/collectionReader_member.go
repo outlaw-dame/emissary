@@ -1,6 +1,7 @@
 package service
 
 import (
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -8,7 +9,9 @@ import (
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/queries"
 	"github.com/benpate/data"
+	"github.com/benpate/data/option"
 	"github.com/benpate/derp"
+	"github.com/benpate/exp"
 	"github.com/benpate/hannibal/streams"
 	"github.com/benpate/hannibal/vocab"
 	"github.com/benpate/uri"
@@ -55,12 +58,14 @@ func (service *CollectionReader) ReadMember(session data.Session, actorID string
 		return result, nil
 	}
 
-	// RULE: The task takes its own lease, whatever the row holds.  Index only leases a row to queue the task,
-	// and the queue keeps one task per account, so when a task waits longer than that lease a newer Index
-	// cannot replace it, and a lease value carried in the task would never match again.  The take fails when
+	// RULE: The task takes its own lease, under a token only it holds.  Index only leases a row to queue the
+	// task, and the queue keeps one task per account, so a task that waited longer than that lease must still
+	// run, and it takes the row from Index's claim.  A row another task holds is not taken, so a second copy of
+	// the task does nothing, and only the holder of the token can write the outcome.  The take also fails when
 	// the account is not due, which is what makes a repeat of a finished task do nothing.
 	leaseUntil := service.now().Unix() + int64(collectionReaderLease/time.Second)
-	taken, err := queries.CollectionMemberTake(session.Context(), service.collection(session), actorID, service.now().Unix(), leaseUntil)
+	owner := primitive.NewObjectID().Hex()
+	taken, err := queries.CollectionMemberTake(session.Context(), service.collection(session), actorID, service.now().Unix(), leaseUntil, owner)
 
 	if err != nil {
 		return result, derp.Wrap(err, location, "Taking the account")
@@ -70,7 +75,7 @@ func (service *CollectionReader) ReadMember(session data.Session, actorID string
 		return result, nil
 	}
 
-	row.LeaseUntil = leaseUntil
+	row.LeaseOwner = owner
 
 	sources, err := service.savedCollectionService.SourcesFor(session, actorID)
 
@@ -95,19 +100,33 @@ func (service *CollectionReader) ReadMember(session data.Session, actorID string
 	actor, err := service.loadDocument(actorID)
 
 	if err != nil {
+		service.markMissing(session, actorID, derp.ErrorCode(err))
 		return service.recordFailure(session, row, result, err)
 	}
 
 	// The client stack turns a 410 into a Tombstone
 	if actor.Type() == vocab.ObjectTypeTombstone {
+		service.markMissing(session, actorID, http.StatusGone)
 		return service.recordGone(session, row, result)
 	}
 
-	if !actor.IsActor() || !uri.IsSameOrigin(actor.ID(), actorID) {
+	// RULE: The document must be the member itself.  Consent was given by this id, so a document that names
+	// another account (even on the same server) is not evidence about the member, and nothing it points at is
+	// read.  The member's id is also the author every post is checked against.
+	if !actor.IsActor() || (actor.ID() != actorID) {
 		return service.recordFailure(session, row, result, derp.BadRequest(location, "The document is not this actor", actorID))
 	}
 
-	read, err := service.readOutbox(actor, row, settings, now)
+	// RULE: The document just fetched is the freshest word on the member's consent.  An account that now refuses
+	// to be recommended or featured, has moved away, or was suspended has nothing stored, and what was stored
+	// goes, without waiting for the profile to be refreshed some other way.
+	if actorWithdrew(actor) {
+		return service.recordWithdrawn(session, row, result, actor, sources, now)
+	}
+
+	service.recoverProfile(session, actor)
+
+	read, err := service.readOutbox(actor, actorID, row, settings, now)
 
 	if err != nil {
 		return service.recordFailure(session, row, result, err)
@@ -155,6 +174,13 @@ func (service *CollectionReader) ReadMember(session data.Session, actorID string
 		if err := service.dropUnsaved(session, audiences); err != nil {
 			return result, derp.Wrap(err, location, "Checking who still saves", actorID)
 		}
+
+		// RULE: The same goes for consent.  A Collection that stopped carrying the account while the posts were
+		// being saved (the account left the list or withdrew, or the owner went private) has its copies taken
+		// back now, not when the rotating check gets to it.
+		if err := service.dropUncarried(session, actorID, audiences); err != nil {
+			return result, derp.Wrap(err, location, "Checking who still carries", actorID)
+		}
 	}
 
 	changes := bson.M{
@@ -169,7 +195,7 @@ func (service *CollectionReader) ReadMember(session data.Session, actorID string
 		changes["newestId"] = read.newestID
 	}
 
-	if err := service.finish(session, row, changes, bson.M{"resumeUrl": ""}); err != nil {
+	if err := service.finish(session, row, changes); err != nil {
 		return result, derp.Wrap(err, location, "Recording the read", actorID)
 	}
 
@@ -202,11 +228,128 @@ func (service *CollectionReader) dropUnsaved(session data.Session, audiences []c
 	return nil
 }
 
-// finish writes the outcome of a read to the account's row and lets go of the lease.  When another server has
-// taken the row since, nothing is written and that is fine: the other server's read is the one that counts.
-func (service *CollectionReader) finish(session data.Session, row model.CollectionMember, changes bson.M, clear bson.M) error {
+// dropUncarried takes the posts of an account off the Collections that no longer carry it.  The audience was
+// worked out before the posts were saved, so the Collections are asked again, and any in the audience that no
+// longer lists the account is reconciled: its copies of this and every other post by an account it dropped go.
+func (service *CollectionReader) dropUncarried(session data.Session, actorID string, audiences []collectionAudience) error {
 
-	if _, err := queries.CollectionMemberFinish(session.Context(), service.collection(session), row.ActorID, row.LeaseUntil, changes, clear); err != nil {
+	const location = "service.CollectionReader.dropUncarried"
+
+	sources, err := service.savedCollectionService.SourcesFor(session, actorID)
+
+	if err != nil {
+		return derp.Wrap(err, location, "Checking membership", actorID)
+	}
+
+	carrying := make(map[string]bool, len(sources))
+
+	for _, source := range sources {
+		carrying[source.CollectionID] = true
+	}
+
+	reconciled := make(map[string]bool)
+
+	for _, audience := range audiences {
+		for _, collectionID := range audience.collectionIDs {
+
+			if carrying[collectionID] || reconciled[collectionID] {
+				continue
+			}
+
+			reconciled[collectionID] = true
+
+			if _, err := service.savedCollectionService.ReconcileCollection(session, collectionID); err != nil {
+				return derp.Wrap(err, location, "Reconciling Collection", collectionID)
+			}
+		}
+	}
+
+	return nil
+}
+
+// actorWithdrew returns TRUE when an actor document says its account does not want its posts carried by a
+// Collection: it refuses to be recommended or featured (discoverable, indexable or canFeature FALSE, an opt-out
+// marker, an automated account), has moved away, or is suspended.  It reads only the document.
+func actorWithdrew(actor streams.Document) bool {
+
+	profile := model.NewRemoteProfile()
+	profile.ApplyActor(actor)
+
+	return profile.RefusesRecommendation() || (profile.MovedTo != "") || profile.IsSuspended
+}
+
+// recordWithdrawn ends the read of an account whose own document says it no longer wants to be carried.  It
+// keeps that fact on the stored profile, so the lists follow, takes the account's posts off every saver's feed,
+// and schedules the next read as for any read that finished: the document may say otherwise by then.
+func (service *CollectionReader) recordWithdrawn(session data.Session, row model.CollectionMember, result CollectionMemberRead, actor streams.Document, sources []SavedMemberSource, now time.Time) (CollectionMemberRead, error) {
+
+	const location = "service.CollectionReader.recordWithdrawn"
+
+	if _, err := service.remoteProfileService.RefreshFromActor(session, actor, nil); err != nil {
+		derp.Report(derp.Wrap(err, location, "Saving the profile", row.ActorID))
+	}
+
+	if err := service.savedCollectionService.removeMemberPosts(session, sources, row.ActorID); err != nil {
+		return result, derp.Wrap(err, location, "Removing posts", row.ActorID)
+	}
+
+	changes := bson.M{
+		"failures":    0,
+		"lastFetched": now.Unix(),
+		"nextFetch":   now.Add(service.jitter(collectionReaderCadence)).Unix(),
+	}
+
+	if err := service.finish(session, row, changes); err != nil {
+		return result, derp.Wrap(err, location, "Recording the read", row.ActorID)
+	}
+
+	return result, nil
+}
+
+// recoverProfile clears the mark an earlier refusal left on the member's stored profile, now that the member's own
+// document has been read, so a run of 404s counts only while it is a run.  The profile is refreshed from the
+// document just fetched, which also brings back the name and avatar the mark cleared.  A profile that is not
+// marked costs one indexed read.  It is best effort: a failure is reported and the read goes on.
+func (service *CollectionReader) recoverProfile(session data.Session, actor streams.Document) {
+
+	const location = "service.CollectionReader.recoverProfile"
+
+	profiles, err := service.remoteProfileService.QueryByActorIDs(session, []string{actor.ID()}, option.Fields("_id", "actorId", "isUnavailable"))
+
+	if err != nil {
+		derp.Report(derp.Wrap(err, location, "Reading the profile", actor.ID()))
+		return
+	}
+
+	if (len(profiles) == 0) || !profiles[0].IsUnavailable {
+		return
+	}
+
+	if _, err := service.remoteProfileService.RefreshFromActor(session, actor, nil); err != nil {
+		derp.Report(derp.Wrap(err, location, "Refreshing the profile", actor.ID()))
+	}
+}
+
+// markMissing tells the account's stored profile that its server could not find it (404) or said it is gone
+// (410), so that a run of 404s, or one 410, takes the account off the lists that carry it (see
+// model.RemoteProfile.IsGone).  Any other failure says nothing about the account and is left to the read's own
+// backoff.  It is best effort: a failure to record it is reported and changes nothing else.
+func (service *CollectionReader) markMissing(session data.Session, actorID string, code int) {
+
+	if (code != http.StatusNotFound) && (code != http.StatusGone) {
+		return
+	}
+
+	if err := service.remoteProfileService.MarkUnavailable(session, actorID, code); err != nil {
+		derp.Report(derp.Wrap(err, "service.CollectionReader.markMissing", "Recording a missing account", actorID))
+	}
+}
+
+// finish writes the outcome of a read to the account's row and lets go of the lease.  When another task has
+// taken the row since, nothing is written and that is fine: that task's read is the one that counts.
+func (service *CollectionReader) finish(session data.Session, row model.CollectionMember, changes bson.M) error {
+
+	if _, err := queries.CollectionMemberFinish(session.Context(), service.collection(session), row.ActorID, row.LeaseOwner, changes); err != nil {
 		return derp.Wrap(err, "service.CollectionReader.finish", "Writing row", row.ActorID)
 	}
 
@@ -236,7 +379,7 @@ func (service *CollectionReader) recordFailure(session data.Session, row model.C
 
 		log.Debug().Str("location", location).Dur("delay", delay).Msg("A member's server is throttling")
 
-		return result, service.finish(session, row, bson.M{"nextFetch": now.Add(delay).Unix()}, nil)
+		return result, service.finish(session, row, bson.M{"nextFetch": now.Add(delay).Unix()})
 	}
 
 	if derp.IsGone(err) {
@@ -248,7 +391,7 @@ func (service *CollectionReader) recordFailure(session data.Session, row model.C
 
 	log.Debug().Str("location", location).Int("code", derp.ErrorCode(err)).Int("failures", failures).Dur("delay", delay).Msg("Could not read a member's outbox")
 
-	return result, service.finish(session, row, bson.M{"failures": failures, "nextFetch": now.Add(delay).Unix()}, nil)
+	return result, service.finish(session, row, bson.M{"failures": failures, "nextFetch": now.Add(delay).Unix()})
 }
 
 // recordGone marks an account that its server says no longer exists, so it is never read again
@@ -258,7 +401,7 @@ func (service *CollectionReader) recordGone(session data.Session, row model.Coll
 
 	log.Debug().Str("location", "service.CollectionReader.recordGone").Msg("A member's account is gone")
 
-	return result, service.finish(session, row, bson.M{"status": model.CollectionMemberStatusGone}, bson.M{"resumeUrl": ""})
+	return result, service.finish(session, row, bson.M{"status": model.CollectionMemberStatusGone})
 }
 
 // collectionAudience is one User who should see an account's posts, and the saved Collections that bring them
@@ -267,9 +410,15 @@ type collectionAudience struct {
 	collectionIDs []string
 }
 
+// collectionAudienceChunk is how many savers are loaded and checked together, so a Collection that thousands of
+// Users saved costs a few queries and not a few queries each
+const collectionAudienceChunk = 500
+
 // audiences works out who gets an account's posts: every User who saved a Collection that features it, with the
 // ids of those Collections, minus any Collection whose owner blocks that User.  A blocked User must not have a
-// feed filled from the owner's publication, and the Collection API refuses them the same way.
+// feed filled from the owner's publication, and the Collection API refuses them the same way.  Savers are read
+// and checked in groups (two queries for the Users and the owners' rules per group), so the cost grows with the
+// number of groups and not of Users.
 func (service *CollectionReader) audiences(session data.Session, sources []SavedMemberSource, now time.Time) ([]collectionAudience, error) {
 
 	const location = "service.CollectionReader.audiences"
@@ -281,8 +430,14 @@ func (service *CollectionReader) audiences(session data.Session, sources []Saved
 
 	bySaver := make(map[primitive.ObjectID][]saved)
 	savers := make([]primitive.ObjectID, 0)
+	ownerIDs := make([]primitive.ObjectID, 0, len(sources))
 
 	for _, source := range sources {
+
+		if !slices.Contains(ownerIDs, source.OwnerID) {
+			ownerIDs = append(ownerIDs, source.OwnerID)
+		}
+
 		for _, saverID := range source.SaverIDs {
 
 			if _, exists := bySaver[saverID]; !exists {
@@ -295,90 +450,78 @@ func (service *CollectionReader) audiences(session data.Session, sources []Saved
 
 	slices.SortFunc(savers, func(a, b primitive.ObjectID) int { return strings.Compare(a.Hex(), b.Hex()) })
 
-	owners := make(map[primitive.ObjectID]model.User)
-	result := make([]collectionAudience, 0, len(savers))
+	// An owner who is gone has no Collection to carry, so those Collections reach no one
+	owners, err := service.existingUsers(session, ownerIDs)
 
-	for _, saverID := range savers {
+	if err != nil {
+		return nil, derp.Wrap(err, location, "Loading Collection owners")
+	}
 
-		viewer := model.NewUser()
+	result := make([]collectionAudience, 0)
 
-		if err := service.userService.LoadByID(session, saverID, &viewer); err != nil {
+	for start := 0; start < len(savers); start += collectionAudienceChunk {
 
-			// A User who is gone has no feed to fill
-			if derp.IsNotFound(err) {
-				continue
-			}
+		chunk := savers[start:min(start+collectionAudienceChunk, len(savers))]
+		viewers, err := service.userService.Query(session, exp.In("_id", chunk), option.Fields("_id", "profileUrl"), option.MaxRows(int64(len(chunk))))
 
-			return nil, derp.Wrap(err, location, "Loading User")
+		if err != nil {
+			return nil, derp.Wrap(err, location, "Loading Users")
 		}
 
-		candidates := make([]model.SuggestionCandidate, 0)
-		ownerActors := make(map[primitive.ObjectID]string)
+		blocking, err := service.suggestionService.OwnersBlocking(session, viewers, ownerIDs, now)
 
-		for _, entry := range bySaver[saverID] {
+		if err != nil {
+			return nil, derp.Wrap(err, location, "Checking blocks")
+		}
 
-			// Owners are the same few across every saver, so each is read once
-			owner, exists := owners[entry.ownerID]
+		// A User who is gone is not among the viewers, and has no feed to fill
+		for _, viewer := range viewers {
 
-			if !exists {
+			collectionIDs := make([]string, 0, len(bySaver[viewer.UserID]))
 
-				owner = model.NewUser()
+			for _, entry := range bySaver[viewer.UserID] {
 
-				if err := service.userService.LoadByID(session, entry.ownerID, &owner); err != nil {
-
-					if derp.IsNotFound(err) {
-						continue
-					}
-
-					return nil, derp.Wrap(err, location, "Loading Collection owner")
+				if !owners[entry.ownerID] {
+					continue
 				}
 
-				owners[entry.ownerID] = owner
+				// Someone's own Collection is never refused them
+				if (entry.ownerID != viewer.UserID) && blocking[viewer.UserID][entry.ownerID] {
+					continue
+				}
+
+				if !slices.Contains(collectionIDs, entry.collectionID) {
+					collectionIDs = append(collectionIDs, entry.collectionID)
+				}
 			}
 
-			// Someone's own Collection is never refused them
-			if entry.ownerID == saverID {
-				continue
-			}
-
-			if _, listed := ownerActors[entry.ownerID]; !listed {
-				ownerActors[entry.ownerID] = owner.ActivityPubURL()
-				candidates = append(candidates, model.SuggestionCandidate{ActorID: owner.ActivityPubURL(), LocalUserID: owner.UserID})
-			}
-		}
-
-		blocking := map[string]bool{}
-
-		if len(candidates) > 0 {
-
-			_, found, err := service.suggestionService.ViewerExclusions(session, &viewer, candidates, now)
-
-			if err != nil {
-				return nil, derp.Wrap(err, location, "Checking blocks")
-			}
-
-			blocking = found
-		}
-
-		collectionIDs := make([]string, 0, len(bySaver[saverID]))
-
-		for _, entry := range bySaver[saverID] {
-
-			if _, loaded := owners[entry.ownerID]; !loaded {
-				continue
-			}
-
-			if blocking[ownerActors[entry.ownerID]] {
-				continue
-			}
-
-			if !slices.Contains(collectionIDs, entry.collectionID) {
-				collectionIDs = append(collectionIDs, entry.collectionID)
+			if len(collectionIDs) > 0 {
+				result = append(result, collectionAudience{userID: viewer.UserID, collectionIDs: collectionIDs})
 			}
 		}
+	}
 
-		if len(collectionIDs) > 0 {
-			result = append(result, collectionAudience{userID: saverID, collectionIDs: collectionIDs})
+	slices.SortFunc(result, func(a, b collectionAudience) int { return strings.Compare(a.userID.Hex(), b.userID.Hex()) })
+
+	return result, nil
+}
+
+// existingUsers returns which of these Users exist, in groups so the filter stays short
+func (service *CollectionReader) existingUsers(session data.Session, userIDs []primitive.ObjectID) (map[primitive.ObjectID]bool, error) {
+
+	result := make(map[primitive.ObjectID]bool, len(userIDs))
+
+	for start := 0; start < len(userIDs); start += collectionAudienceChunk {
+
+		chunk := userIDs[start:min(start+collectionAudienceChunk, len(userIDs))]
+		users, err := service.userService.Query(session, exp.In("_id", chunk), option.Fields("_id"), option.MaxRows(int64(len(chunk))))
+
+		if err != nil {
+			return nil, derp.Wrap(err, "service.CollectionReader.existingUsers", "Querying Users")
+		}
+
+		for _, user := range users {
+			result[user.UserID] = true
 		}
 	}
 
@@ -389,7 +532,7 @@ func (service *CollectionReader) audiences(session data.Session, sources []Saved
 type outboxRead struct {
 	posts           []streams.Document // Posts that may be shown, newest first
 	seen            int                // Outbox items read
-	newestPublished int64              // Unix seconds of the newest item seen (never one dated ahead of the clock): the next stop point
+	newestPublished int64              // Unix seconds of the item the next read stops at (never one dated ahead of the clock); see readOutbox
 	newestID        string             // Id of that item
 }
 
@@ -399,12 +542,17 @@ type outboxRead struct {
 // first of: the stored stop point (an item already seen), a post older than the age limit, MaxItems items,
 // MaxPages pages, a page that was already read, or the end of the outbox.  A 429 or a failure to read the first
 // page fails the read; a later page that cannot be read just ends it.
-func (service *CollectionReader) readOutbox(actor streams.Document, row model.CollectionMember, settings model.SavedCollectionReaderSettings, now time.Time) (outboxRead, error) {
+//
+// The stop point is the newest item this read can vouch for, and it does not move past an item that failed to
+// load for a reason that may pass (a timeout, a 5xx, a refused connection).  The next read then starts above that
+// item and tries it again.  Items that are settled (a 4xx other than a timeout: deleted, private, not found) are
+// not worth another try, and the posts past MaxItems, or older than the age limit, are dropped for good, as the
+// design says.
+func (service *CollectionReader) readOutbox(actor streams.Document, origin string, row model.CollectionMember, settings model.SavedCollectionReaderSettings, now time.Time) (outboxRead, error) {
 
 	const location = "service.CollectionReader.readOutbox"
 
 	read := outboxRead{posts: make([]streams.Document, 0)}
-	origin := actor.ID()
 	visited := make(map[string]bool)
 
 	page, err := service.loadPage(actor.Outbox(), origin, visited)
@@ -445,6 +593,13 @@ func (service *CollectionReader) readOutbox(actor streams.Document, row model.Co
 				}
 
 				log.Debug().Str("location", location).Int("code", derp.ErrorCode(err)).Msg("Skipping an item that cannot be read")
+
+				// RULE: Nothing above an item that may load next time becomes the stop point, so it is tried again
+				if isTransientFailure(err) {
+					read.newestPublished = 0
+					read.newestID = ""
+				}
+
 				continue
 			}
 
@@ -496,11 +651,24 @@ func (service *CollectionReader) readOutbox(actor streams.Document, row model.Co
 			}
 
 			log.Debug().Str("location", location).Int("code", derp.ErrorCode(err)).Msg("Stopping at a page that cannot be read")
+
+			// RULE: What lies on that page is not known, so no stop point is set above it
+			if isTransientFailure(err) {
+				read.newestPublished = 0
+				read.newestID = ""
+			}
+
 			return read, nil
 		}
 	}
 
 	return read, nil
+}
+
+// isTransientFailure returns TRUE for a failure that may not repeat: anything but a refusal from the server (a 4xx),
+// and a timeout (408), which is one.
+func isTransientFailure(err error) bool {
+	return !derp.IsClientError(err) || (derp.ErrorCode(err) == http.StatusRequestTimeout)
 }
 
 // loadPage returns the page a link names.  A link must be on the actor's origin and must not have been read

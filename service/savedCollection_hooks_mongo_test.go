@@ -488,8 +488,25 @@ func TestRecommendedActors_MovedAndGoneAreIneligible(t *testing.T) {
 	profile.FetchedDate = 1
 	require.False(t, remoteRecommendedActor(&profile).IsIneligible)
 
+	// A refusal that may pass does not take a member off the list: 401, 403, or fewer than three 404s in a row
 	profile.IsUnavailable = true
-	require.True(t, remoteRecommendedActor(&profile).IsIneligible)
+
+	for _, code := range []int{0, 401, 403, 500} {
+		profile.UnavailableCode = code
+		profile.UnavailableCount = 99
+		require.False(t, remoteRecommendedActor(&profile).IsIneligible, "code %d", code)
+	}
+
+	profile.UnavailableCode = 404
+	profile.UnavailableCount = model.RemoteProfileGoneAfter - 1
+	require.False(t, remoteRecommendedActor(&profile).IsIneligible, "one 404 is not gone")
+
+	profile.UnavailableCount = model.RemoteProfileGoneAfter
+	require.True(t, remoteRecommendedActor(&profile).IsIneligible, "a run of 404s is")
+
+	profile.UnavailableCode = 410
+	profile.UnavailableCount = 1
+	require.True(t, remoteRecommendedActor(&profile).IsIneligible, "one 410 is")
 
 	profile.IsUnavailable = false
 	profile.MovedTo = "https://elsewhere.example/users/writer"
