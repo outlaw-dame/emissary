@@ -98,10 +98,20 @@ func CollectionMemberEnsure(ctx context.Context, collection data.Collection, act
 	return nil
 }
 
+// collectionMemberDuePage is how many due rows one query reads while CollectionMemberDue looks for accounts it may admit
+const collectionMemberDuePage = 200
+
+// collectionMemberDuePages bounds the queries one chunk of ids may cost, so a table with a great many due rows
+// is never walked end to end in one cycle
+const collectionMemberDuePages = 25
+
 // CollectionMemberDue returns the rows among the actor ids that may be read at `now`: not gone, past their
-// backoff, and not held by a server.  Oldest nextFetch first, at most `limit` per chunk of ids, so the caller
-// sorts the whole answer and takes what it needs.
-func CollectionMemberDue(ctx context.Context, collection data.Collection, actorIDs []string, now int64, limit int64) ([]model.CollectionMember, error) {
+// backoff, and not held by a server.  It walks them oldest nextFetch first and admits at most `limit` per
+// chunk of ids, and no more than `perHost` from any one server (`hostOf` names a row's server), so a server
+// with a great many due accounts cannot fill the answer and hide the rest.  The walk is paged by key and
+// bounded, so what it skips costs reads, not rows held in memory.  The caller sorts the whole answer and takes
+// what it needs.
+func CollectionMemberDue(ctx context.Context, collection data.Collection, actorIDs []string, now int64, limit int64, perHost int, hostOf func(actorID string) string) ([]model.CollectionMember, error) {
 
 	const location = "queries.CollectionMemberDue"
 
@@ -112,31 +122,63 @@ func CollectionMemberDue(ctx context.Context, collection data.Collection, actorI
 	}
 
 	result := make([]model.CollectionMember, 0)
+	counts := make(map[string]int)
 
 	for start := 0; start < len(actorIDs); start += collectionMemberChunk {
 
 		chunk := actorIDs[start:min(start+collectionMemberChunk, len(actorIDs))]
+		admitted := int64(0)
+		after := bson.M{}
 
-		filter := bson.M{
-			"actorId":   bson.M{"$in": chunk},
-			"status":    bson.M{"$ne": model.CollectionMemberStatusGone},
-			"nextFetch": bson.M{"$lte": now},
-			"$or":       leaseFree(now),
+		for page := 0; (page < collectionMemberDuePages) && (admitted < limit); page++ {
+
+			filter := bson.M{
+				"actorId":   bson.M{"$in": chunk},
+				"status":    bson.M{"$ne": model.CollectionMemberStatusGone},
+				"nextFetch": bson.M{"$lte": now},
+				"$and":      bson.A{bson.M{"$or": leaseFree(now)}},
+			}
+
+			// Continue after the last row of the previous page, in (nextFetch, _id) order
+			if len(after) > 0 {
+				filter["$and"] = append(filter["$and"].(bson.A), bson.M{"$or": bson.A{
+					bson.M{"nextFetch": bson.M{"$gt": after["nextFetch"]}},
+					bson.M{"nextFetch": after["nextFetch"], "_id": bson.M{"$gt": after["_id"]}},
+				}})
+			}
+
+			cursor, err := m.Find(ctx, filter, options.Find().SetSort(bson.D{{Key: "nextFetch", Value: 1}, {Key: "_id", Value: 1}}).SetLimit(collectionMemberDuePage))
+
+			if err != nil {
+				return nil, derp.Wrap(err, location, "Finding due rows")
+			}
+
+			var rows []model.CollectionMember
+
+			if err := cursor.All(ctx, &rows); err != nil {
+				return nil, derp.Wrap(err, location, "Reading due rows")
+			}
+
+			for _, row := range rows {
+
+				host := hostOf(row.ActorID)
+
+				if (admitted >= limit) || (counts[host] >= perHost) {
+					continue
+				}
+
+				counts[host]++
+				admitted++
+				result = append(result, row)
+			}
+
+			if len(rows) < collectionMemberDuePage {
+				break
+			}
+
+			last := rows[len(rows)-1]
+			after = bson.M{"nextFetch": last.NextFetch, "_id": last.CollectionMemberID}
 		}
-
-		cursor, err := m.Find(ctx, filter, options.Find().SetSort(bson.D{{Key: "nextFetch", Value: 1}}).SetLimit(limit))
-
-		if err != nil {
-			return nil, derp.Wrap(err, location, "Finding due rows")
-		}
-
-		var rows []model.CollectionMember
-
-		if err := cursor.All(ctx, &rows); err != nil {
-			return nil, derp.Wrap(err, location, "Reading due rows")
-		}
-
-		result = append(result, rows...)
 	}
 
 	return result, nil
@@ -162,7 +204,8 @@ func CollectionMemberClaim(ctx context.Context, collection data.Collection, acto
 		"$or":       leaseFree(now),
 	}
 
-	result, err := m.UpdateOne(ctx, filter, bson.M{"$set": bson.M{"leaseUntil": leaseUntil}})
+	// The claim is Index's, to queue a task: no task owns the row yet
+	result, err := m.UpdateOne(ctx, filter, bson.M{"$set": bson.M{"leaseUntil": leaseUntil}, "$unset": bson.M{"leaseOwner": ""}})
 
 	if err != nil {
 		return false, derp.Wrap(err, location, "Claiming row")
@@ -171,12 +214,13 @@ func CollectionMemberClaim(ctx context.Context, collection data.Collection, acto
 	return result.ModifiedCount == 1, nil
 }
 
-// CollectionMemberTake is how a Member task makes the row its own when it starts.  It sets a fresh lease and
-// returns FALSE when the account is gone or is not due (it was read since, or its backoff has not run out).  It
-// does not ask who holds the lease now: Index leased the row to queue this very task, and a task that waited out
-// that lease must still be able to run.  Two reads of one account cannot overlap because one task at a time
-// holds the account's queue signature, and a read ends long before a lease does.
-func CollectionMemberTake(ctx context.Context, collection data.Collection, actorID string, now int64, leaseUntil int64) (bool, error) {
+// CollectionMemberTake is how a Member task makes the row its own when it starts.  It sets a fresh lease under
+// the task's own `owner` token and returns FALSE when the account is gone, is not due (it was read since, or its
+// backoff has not run out), or is held by another task.  The row Index leased to queue this very task is free to
+// take, because no task owns it yet, and so is one whose lease has run out, so a task that waited past Index's
+// lease still runs.  A row some task has taken and not finished is not: a second copy of the task (after a lock
+// expiry, say) finds it held and does nothing, and only the token's owner can finish the row.
+func CollectionMemberTake(ctx context.Context, collection data.Collection, actorID string, now int64, leaseUntil int64, owner string) (bool, error) {
 
 	const location = "queries.CollectionMemberTake"
 
@@ -186,13 +230,22 @@ func CollectionMemberTake(ctx context.Context, collection data.Collection, actor
 		return false, derp.Internal(location, "Invalid collection")
 	}
 
+	if owner == "" {
+		return false, derp.Internal(location, "A lease needs an owner")
+	}
+
 	filter := bson.M{
 		"actorId":   actorID,
 		"status":    bson.M{"$ne": model.CollectionMemberStatusGone},
 		"nextFetch": bson.M{"$lte": now},
+		"$or": bson.A{
+			bson.M{"leaseUntil": bson.M{"$exists": false}},
+			bson.M{"leaseUntil": bson.M{"$lte": now}},
+			bson.M{"leaseOwner": bson.M{"$exists": false}},
+		},
 	}
 
-	result, err := m.UpdateOne(ctx, filter, bson.M{"$set": bson.M{"leaseUntil": leaseUntil}})
+	result, err := m.UpdateOne(ctx, filter, bson.M{"$set": bson.M{"leaseUntil": leaseUntil, "leaseOwner": owner}})
 
 	if err != nil {
 		return false, derp.Wrap(err, location, "Taking row")
@@ -202,9 +255,10 @@ func CollectionMemberTake(ctx context.Context, collection data.Collection, actor
 }
 
 // CollectionMemberFinish writes the outcome of a read and lets go of the lease, but only while the caller still
-// holds the lease it claimed with.  It returns FALSE when another server has taken the row since, in which case
-// nothing is written and the caller drops its result.  `clear` names fields to remove along with the lease.
-func CollectionMemberFinish(ctx context.Context, collection data.Collection, actorID string, leaseUntil int64, changes bson.M, clear bson.M) (bool, error) {
+// holds the lease it took under its `owner` token.  It returns FALSE when another task has taken the row since,
+// in which case nothing is written and the caller drops its result.  With no changes it only lets go of the
+// lease, so the row stays as it was and is due again.
+func CollectionMemberFinish(ctx context.Context, collection data.Collection, actorID string, owner string, changes bson.M) (bool, error) {
 
 	const location = "queries.CollectionMemberFinish"
 
@@ -214,14 +268,18 @@ func CollectionMemberFinish(ctx context.Context, collection data.Collection, act
 		return false, derp.Internal(location, "Invalid collection")
 	}
 
-	filter := bson.M{"actorId": actorID, "leaseUntil": leaseUntil}
-	unset := bson.M{"leaseUntil": ""}
-
-	for field := range clear {
-		unset[field] = ""
+	// A row nobody owns is never finished
+	if owner == "" {
+		return false, nil
 	}
 
-	update := bson.M{"$set": changes, "$unset": unset}
+	filter := bson.M{"actorId": actorID, "leaseOwner": owner}
+	update := bson.M{"$unset": bson.M{"leaseUntil": "", "leaseOwner": ""}}
+
+	// An empty change set lets go of the lease and writes nothing else, and some servers refuse an empty $set
+	if len(changes) > 0 {
+		update["$set"] = changes
+	}
 
 	result, err := m.UpdateOne(ctx, filter, update)
 

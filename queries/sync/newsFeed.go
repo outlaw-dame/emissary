@@ -98,6 +98,16 @@ func NewsFeed(ctx context.Context, database *mongo.Database) error {
 				SetPartialFilterExpression(bson.M{"deleteDate": 0, "origin.type": "COLLECTION"}),
 		},
 
+		// The same NewsItems, least recently checked first (never checked sort first), for the reader's check that a
+		// stored post still exists and is public
+		"idx_NewsFeed_Collection_Checked": mongo.IndexModel{
+			Keys: bson.D{
+				{Key: "collectionCheckDate", Value: 1},
+			},
+			Options: options.Index().
+				SetPartialFilterExpression(bson.M{"deleteDate": 0, "origin.type": "COLLECTION"}),
+		},
+
 		"idx_NewsFeed_User_Following": mongo.IndexModel{
 			Keys: bson.D{
 				{Key: "userId", Value: 1},

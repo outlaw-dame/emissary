@@ -168,8 +168,9 @@ func homeCollectionLabels(factory *service.Factory, session data.Session, userID
 	for index, newsItem := range newsItems {
 		for _, collectionID := range newsItem.CollectionIDs {
 
-			// An owner who is gone has no name, so the post goes without a label rather than a made-up one
-			if name, found := names[collectionID]; found && saved[collectionID] {
+			// The names were read only for Collections this User saved.  An owner who is gone has no name, so the
+			// post goes without a label rather than a made-up one.
+			if name, found := names[collectionID]; found {
 				labels[index] = &homeCollectionLabel{ID: collectionID, Name: name}
 				break
 			}

@@ -970,6 +970,45 @@ func (service *Suggestion) removeBlockingViewer(session data.Session, user *mode
 	}), nil
 }
 
+// OwnersBlocking answers, for a group of Users, which of the given local owners have an unexpired BLOCK rule that
+// names each one (or their domain): the same rule removeBlockingViewer applies to one viewer, read for all of them
+// with one query.  The result is keyed by viewer, then owner, and holds only the pairs that block.  Callers keep
+// `viewers` to a few hundred, because the query names every viewer's match keys.
+func (service *Suggestion) OwnersBlocking(session data.Session, viewers []model.User, ownerIDs []primitive.ObjectID, now time.Time) (map[primitive.ObjectID]map[primitive.ObjectID]bool, error) {
+
+	result := make(map[primitive.ObjectID]map[primitive.ObjectID]bool)
+	keysOf := make(map[primitive.ObjectID][]string, len(viewers))
+	allKeys := make([]string, 0, len(viewers))
+
+	for _, viewer := range viewers {
+		keys := model.ActorMatchKeys(viewer.ActivityPubURL())
+		keysOf[viewer.UserID] = keys
+		allKeys = append(allKeys, keys...)
+	}
+
+	allKeys = uniqueStrings(allKeys)
+
+	if (len(ownerIDs) == 0) || (len(allKeys) == 0) {
+		return result, nil
+	}
+
+	criteria := exp.In("userId", ownerIDs).AndIn("matchKey", allKeys).AndEqual("action", model.RuleActionBlock)
+	rules, err := service.ruleService.QuerySummary(session, criteria)
+
+	if err != nil {
+		return nil, derp.Wrap(err, "service.Suggestion.OwnersBlocking", "Querying owners' rules")
+	}
+
+	for _, viewer := range viewers {
+
+		if blocking := blockingOwners(rules, keysOf[viewer.UserID], now); len(blocking) > 0 {
+			result[viewer.UserID] = blocking
+		}
+	}
+
+	return result, nil
+}
+
 // ViewerExclusions returns, of the provided accounts, which this viewer must not be shown, by the same rules
 // that follow suggestions and starter packs apply: `filtered` holds every account an ACTOR or DOMAIN rule of the
 // viewer (or of the server) blocks or mutes (filteredActors), and `blocking` every local account that blocks

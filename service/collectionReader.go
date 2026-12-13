@@ -61,12 +61,17 @@ const (
 // CollectionReaderCycle counts what one run of the Index task did
 type CollectionReaderCycle struct {
 	Members int // Accounts that a saved Collection features right now
-	Due     int // Of those, accounts that were due and free
+	Due     int // Of those, accounts that were due and free, and within their server's cap (the rest wait for a later cycle)
 	Queued  int // Accounts claimed and queued for a read
-	Skipped int // Due accounts left for a later cycle by the domain cap or a host's cap
+	Skipped int // Due accounts left for a later cycle by the domain cap, or because another server claimed them first
 
 	Reconciled int // Posts taken off feeds because their account is no longer featured
 	Idle       int // Rows deleted because no saved Collection has wanted the account for a long while
+
+	Rechecked int // Stored posts looked at again to see they still exist and are public
+	Withdrawn int // Of those, posts taken off feeds because they were deleted or made private
+
+	Revived int // Accounts marked gone that answered again (and did not say they withdrew), and are back on the lists that name them
 }
 
 // CollectionReader reads the outboxes of the accounts that saved Collections feature, and puts their public
@@ -76,6 +81,7 @@ type CollectionReader struct {
 	userService            *User
 	suggestionService      *Suggestion
 	followingService       *Following
+	remoteProfileService   *RemoteProfile
 	queue                  *queue.Queue
 	hostname               string
 
@@ -83,6 +89,9 @@ type CollectionReader struct {
 	loadDocument func(url string) (streams.Document, error)
 	now          func() time.Time
 	jitter       func(time.Duration) time.Duration
+
+	// recheckBudget replaces collectionReaderRecheckBudget when set.  Only tests set it, to prove the cap stops a cycle.
+	recheckBudget time.Duration
 
 	// afterAudiences runs between working out who reads an account's posts and saving them.  Only tests set it,
 	// to unsave in that gap.
@@ -103,6 +112,7 @@ func (service *CollectionReader) Refresh(factory *Factory) {
 	service.userService = factory.User()
 	service.suggestionService = factory.Suggestion()
 	service.followingService = factory.Following()
+	service.remoteProfileService = factory.RemoteProfile()
 	service.queue = factory.Queue()
 	service.hostname = factory.Hostname()
 
@@ -149,6 +159,21 @@ func (service *CollectionReader) Index(session data.Session) (CollectionReaderCy
 
 	now := service.now().Unix()
 
+	// RULE: With the switch off, and no post a Collection brought left to take back, there is nothing for this
+	// task to do, and it must not scan every save and every list to find that out
+	if !settings.Enabled {
+
+		stored, err := queries.NewsFeedHasCollectionItems(session.Context(), session.Collection("NewsFeed"))
+
+		if err != nil {
+			return cycle, derp.Wrap(err, location, "Looking for stored posts")
+		}
+
+		if !stored {
+			return cycle, nil
+		}
+	}
+
 	states, err := service.savedCollectionService.savedStates(session)
 
 	if err != nil {
@@ -159,8 +184,8 @@ func (service *CollectionReader) Index(session data.Session) (CollectionReaderCy
 	// takes the posts of accounts that dropped out (left the list, withdrew consent, owner went private) off the
 	// feeds, in case the change that did it was missed or its task was lost.  Each cycle checks a share of them.
 	// RULE: This runs with the switch off too.  An operator who turns the reader off keeps the posts it stored, and
-	// a member who withdraws afterwards must still have theirs removed.  It only deletes, reads nothing from
-	// other servers, and with nothing saved it costs the one query that finds no saves.
+	// a member who withdraws afterwards must still have theirs removed.  It only deletes and reads nothing from
+	// other servers, and it is skipped above when no such post exists.
 	cycle.Reconciled = int(service.savedCollectionService.reconcileStates(session, states, now/int64(collectionReaderIndexEvery/time.Second)))
 
 	// With the switch off nothing is read, and no row or task is made
@@ -188,11 +213,9 @@ func (service *CollectionReader) Index(session data.Session) (CollectionReaderCy
 		return cycle, derp.Wrap(err, location, "Making rows for new members")
 	}
 
-	// A domain-wide cap needs only the oldest few, but a host at its cap leaves its rows at the head of the line,
-	// so a few more than the cap are read to leave room for accounts on other servers behind them
-	limit := int64(settings.MaxMembers) * 4
-
-	due, err := queries.CollectionMemberDue(session.Context(), service.collection(session), actorIDs, now, limit)
+	// The query applies each server's cap while it walks the due rows oldest first, so a server with a great many
+	// due accounts cannot fill the answer and leave the others waiting behind it
+	due, err := queries.CollectionMemberDue(session.Context(), service.collection(session), actorIDs, now, int64(settings.MaxMembers), settings.MaxPerHost, actorHost)
 
 	if err != nil {
 		return cycle, derp.Wrap(err, location, "Finding due members")
@@ -208,18 +231,11 @@ func (service *CollectionReader) Index(session data.Session) (CollectionReaderCy
 	})
 
 	cycle.Due = len(due)
-	perHost := make(map[string]int)
 
 	for _, row := range due {
 
 		if cycle.Queued >= settings.MaxMembers {
 			break
-		}
-
-		host := actorHost(row.ActorID)
-
-		if perHost[host] >= settings.MaxPerHost {
-			continue
 		}
 
 		leaseUntil := now + int64(collectionReaderLease/time.Second)
@@ -234,7 +250,6 @@ func (service *CollectionReader) Index(session data.Session) (CollectionReaderCy
 			continue
 		}
 
-		perHost[host]++
 		cycle.Queued++
 
 		postcommit.Publish(session, service.queue, TaskSavedCollectionMember, mapof.Any{
@@ -253,6 +268,9 @@ func (service *CollectionReader) Index(session data.Session) (CollectionReaderCy
 	}
 
 	cycle.Idle = idle
+
+	cycle.Rechecked, cycle.Withdrawn = service.recheckPosts(session, now)
+	cycle.Revived = service.reviveGone(session, now)
 
 	return cycle, nil
 }

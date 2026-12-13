@@ -2,6 +2,9 @@ package queries
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -10,7 +13,11 @@ import (
 	mongodb "github.com/benpate/data-mongo"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 )
+
+// oneServer puts every account on the same server, for tests that are not about the per-server cap
+func oneServer(string) string { return "server" }
 
 // These tests run against the local replica set, because the one-row-per-account and one-lease-holder rules
 // are the database's.  They skip when none is reachable.
@@ -96,25 +103,39 @@ func TestCollectionMember_ClaimIsExclusive(t *testing.T) {
 	require.Equal(t, 1, wins, "exactly one server holds the account")
 
 	// Held accounts are not due, and a held lease that has run out is free again
-	due, err := CollectionMemberDue(ctx, collection, []string{actor}, 500, 10)
+	due, err := CollectionMemberDue(ctx, collection, []string{actor}, 500, 10, 10, oneServer)
 	require.NoError(t, err)
 	require.Empty(t, due)
 
-	due, err = CollectionMemberDue(ctx, collection, []string{actor}, 1000, 10)
+	due, err = CollectionMemberDue(ctx, collection, []string{actor}, 1000, 10, 10, oneServer)
 	require.NoError(t, err)
 	require.Len(t, due, 1)
 
-	// The second holder takes it after the first one's lease ran out
+	// A claim made at another second still finds the lease live, and takes the row only once it has run out
+	claimed, err = CollectionMemberClaim(ctx, collection, actor, 999, 2000)
+	require.NoError(t, err)
+	require.False(t, claimed, "the first holder's lease runs until 1000")
+
+	// The first holder's task takes the row under its own token, and then its lease runs out
+	taken, err := CollectionMemberTake(ctx, collection, actor, 600, 1000, "first")
+	require.NoError(t, err)
+	require.True(t, taken)
+
+	// The second holder claims it after that, and its task takes it
 	claimed, err = CollectionMemberClaim(ctx, collection, actor, 1001, 2000)
 	require.NoError(t, err)
 	require.True(t, claimed)
 
+	taken, err = CollectionMemberTake(ctx, collection, actor, 1001, 2000, "second")
+	require.NoError(t, err)
+	require.True(t, taken)
+
 	// The first holder, slow, finishes late: its write is refused
-	written, err := CollectionMemberFinish(ctx, collection, actor, 1000, bson.M{"failures": 9}, nil)
+	written, err := CollectionMemberFinish(ctx, collection, actor, "first", bson.M{"failures": 9})
 	require.NoError(t, err)
 	require.False(t, written)
 
-	written, err = CollectionMemberFinish(ctx, collection, actor, 2000, bson.M{"failures": 2, "nextFetch": 5000}, bson.M{"resumeUrl": ""})
+	written, err = CollectionMemberFinish(ctx, collection, actor, "second", bson.M{"failures": 2, "nextFetch": 5000})
 	require.NoError(t, err)
 	require.True(t, written)
 
@@ -123,21 +144,27 @@ func TestCollectionMember_ClaimIsExclusive(t *testing.T) {
 	require.Equal(t, 2, row.Failures)
 	require.EqualValues(t, 5000, row.NextFetch)
 	require.Zero(t, row.LeaseUntil, "the lease is let go")
+	require.Empty(t, row.LeaseOwner)
 
 	var raw bson.M
 	require.NoError(t, database.Collection("CollectionMember").FindOne(ctx, bson.M{"actorId": actor}).Decode(&raw))
 	require.NotContains(t, raw, "leaseUntil")
+	require.NotContains(t, raw, "leaseOwner")
 
 	// Finished with GONE, it is never due or claimed again
 	written, err = CollectionMemberClaim(ctx, collection, actor, 5000, 6000)
 	require.NoError(t, err)
 	require.True(t, written)
 
-	written, err = CollectionMemberFinish(ctx, collection, actor, 6000, bson.M{"status": model.CollectionMemberStatusGone}, nil)
+	taken, err = CollectionMemberTake(ctx, collection, actor, 5000, 6000, "third")
+	require.NoError(t, err)
+	require.True(t, taken)
+
+	written, err = CollectionMemberFinish(ctx, collection, actor, "third", bson.M{"status": model.CollectionMemberStatusGone})
 	require.NoError(t, err)
 	require.True(t, written)
 
-	due, err = CollectionMemberDue(ctx, collection, []string{actor}, 1<<40, 10)
+	due, err = CollectionMemberDue(ctx, collection, []string{actor}, 1<<40, 10, 10, oneServer)
 	require.NoError(t, err)
 	require.Empty(t, due)
 
@@ -151,9 +178,10 @@ func TestCollectionMember_ClaimIsExclusive(t *testing.T) {
 	require.Empty(t, known)
 }
 
-// TestCollectionMember_TakeIgnoresALiveLeaseButNotDueness checks that a Member task can take a row Index leased
-// for it, and still cannot take one that is gone or not due
-func TestCollectionMember_TakeIgnoresALiveLeaseButNotDueness(t *testing.T) {
+// TestCollectionMember_TakeFollowsTheLease checks that a Member task can take the row Index leased for it, that a
+// second task cannot take a row the first holds, that only the holder's token finishes it, and that a row that
+// is gone or not due is never taken
+func TestCollectionMember_TakeFollowsTheLease(t *testing.T) {
 
 	database := newWatchTestDatabase(t)
 	require.NoError(t, indexsync.CollectionMember(context.Background(), database))
@@ -163,37 +191,111 @@ func TestCollectionMember_TakeIgnoresALiveLeaseButNotDueness(t *testing.T) {
 
 	require.NoError(t, CollectionMemberEnsure(ctx, collection, actor, 100))
 
-	taken, err := CollectionMemberTake(ctx, collection, actor, 99, 900)
+	taken, err := CollectionMemberTake(ctx, collection, actor, 99, 900, "early")
 	require.NoError(t, err)
 	require.False(t, taken, "not due yet")
 
-	// Index leased the row to 1000; a task running at 1500 (after that lease) or at 200 (before it) takes it
+	_, err = CollectionMemberTake(ctx, collection, actor, 100, 900, "")
+	require.Error(t, err, "a lease needs an owner")
+
+	// Index leased the row to 1000, for the task it queued: that task takes it
 	claimed, err := CollectionMemberClaim(ctx, collection, actor, 100, 1000)
 	require.NoError(t, err)
 	require.True(t, claimed)
 
-	taken, err = CollectionMemberTake(ctx, collection, actor, 200, 1100)
+	taken, err = CollectionMemberTake(ctx, collection, actor, 200, 1100, "first")
 	require.NoError(t, err)
-	require.True(t, taken, "a live lease does not stop the task Index queued")
+	require.True(t, taken, "Index's lease does not stop the task it queued")
 
-	written, err := CollectionMemberFinish(ctx, collection, actor, 1100, bson.M{"nextFetch": 5000}, nil)
+	// A second copy of the task finds the first one's lease live
+	taken, err = CollectionMemberTake(ctx, collection, actor, 300, 1200, "second")
+	require.NoError(t, err)
+	require.False(t, taken, "another task holds the row")
+
+	// Once that lease runs out the row is free again
+	taken, err = CollectionMemberTake(ctx, collection, actor, 1100, 2000, "second")
+	require.NoError(t, err)
+	require.True(t, taken, "a lease that ran out frees the row")
+
+	written, err := CollectionMemberFinish(ctx, collection, actor, "first", bson.M{"nextFetch": 4000})
+	require.NoError(t, err)
+	require.False(t, written, "the first task no longer holds the row")
+
+	written, err = CollectionMemberFinish(ctx, collection, actor, "", bson.M{"nextFetch": 4000})
+	require.NoError(t, err)
+	require.False(t, written, "no token finishes nothing")
+
+	written, err = CollectionMemberFinish(ctx, collection, actor, "second", bson.M{"nextFetch": 5000})
 	require.NoError(t, err)
 	require.True(t, written)
 
-	taken, err = CollectionMemberTake(ctx, collection, actor, 200, 1300)
+	taken, err = CollectionMemberTake(ctx, collection, actor, 200, 1300, "third")
 	require.NoError(t, err)
 	require.False(t, taken, "read since, so not due")
-
-	written, err = CollectionMemberFinish(ctx, collection, actor, 0, bson.M{"status": model.CollectionMemberStatusGone, "nextFetch": 0}, nil)
-	require.NoError(t, err)
-	require.False(t, written, "no lease is held, so nothing is written")
 
 	_, err = database.Collection("CollectionMember").UpdateOne(ctx, bson.M{"actorId": actor}, bson.M{"$set": bson.M{"status": model.CollectionMemberStatusGone, "nextFetch": 0}})
 	require.NoError(t, err)
 
-	taken, err = CollectionMemberTake(ctx, collection, actor, 9000, 9900)
+	taken, err = CollectionMemberTake(ctx, collection, actor, 9000, 9900, "fourth")
 	require.NoError(t, err)
 	require.False(t, taken, "a gone account is never taken")
+}
+
+// TestCollectionMember_DueKeepsOneServerFromFillingTheAnswer has one server with more due accounts than a page
+// holds, all of them waiting longer than three accounts on other servers, and checks that the others are still
+// returned and the big server is held to its cap
+func TestCollectionMember_DueKeepsOneServerFromFillingTheAnswer(t *testing.T) {
+
+	database := newWatchTestDatabase(t)
+	require.NoError(t, indexsync.CollectionMember(context.Background(), database))
+	collection := mongodb.NewSession(database).Collection("CollectionMember")
+	ctx := context.Background()
+
+	rows := make([]any, 0, 453)
+	ids := make([]string, 0, 453)
+	big := make([]string, 0, 450)
+
+	for index := range 450 {
+		id := fmt.Sprintf("https://big.example/users/%d", index)
+		ids = append(ids, id)
+		big = append(big, id)
+		rows = append(rows, bson.M{"actorId": id, "status": model.CollectionMemberStatusOK, "nextFetch": 1 + index})
+	}
+
+	for index, host := range []string{"https://b.example", "https://c.example", "https://d.example"} {
+		id := host + "/users/x"
+		ids = append(ids, id)
+		rows = append(rows, bson.M{"actorId": id, "status": model.CollectionMemberStatusOK, "nextFetch": 1000 + index})
+	}
+
+	_, err := database.Collection("CollectionMember").InsertMany(ctx, rows)
+	require.NoError(t, err)
+
+	hostOf := func(actorID string) string { return strings.Join(strings.SplitN(actorID, "/", 4)[:3], "/") }
+	due, err := CollectionMemberDue(ctx, collection, ids, 5000, 30, 5, hostOf)
+	require.NoError(t, err)
+
+	found := make([]string, 0, len(due))
+	fromBig := 0
+
+	for _, row := range due {
+		found = append(found, row.ActorID)
+
+		if slices.Contains(big, row.ActorID) {
+			fromBig++
+		}
+	}
+
+	require.Equal(t, 5, fromBig, "the big server is held to its cap, and by its oldest accounts")
+	require.Contains(t, found, "https://b.example/users/x")
+	require.Contains(t, found, "https://c.example/users/x")
+	require.Contains(t, found, "https://d.example/users/x")
+	require.Len(t, found, 8)
+
+	// The overall limit still holds
+	due, err = CollectionMemberDue(ctx, collection, ids, 5000, 6, 5, hostOf)
+	require.NoError(t, err)
+	require.Len(t, due, 6)
 }
 
 // TestCollectionMember_DueIsOldestFirstAndChunked asks for more actor ids than one query holds
@@ -217,11 +319,35 @@ func TestCollectionMember_DueIsOldestFirstAndChunked(t *testing.T) {
 	require.NoError(t, err)
 
 	// Every chunk of 1000 ids returns at most the limit, each oldest first
-	due, err := CollectionMemberDue(ctx, collection, ids, 10000, 3)
+	due, err := CollectionMemberDue(ctx, collection, ids, 10000, 3, 100, oneServer)
 	require.NoError(t, err)
 	require.Len(t, due, 9, "three chunks, three rows each")
 
 	known, err := CollectionMemberKnown(ctx, collection, ids)
 	require.NoError(t, err)
 	require.Len(t, known, 2500)
+}
+
+// TestCollectionMember_FinishNeverMatchesARowWithNoOwner checks that a finish with no token writes nothing, even
+// to a row that holds an empty token (which only a stray write could leave)
+func TestCollectionMember_FinishNeverMatchesARowWithNoOwner(t *testing.T) {
+
+	database := newWatchTestDatabase(t)
+	require.NoError(t, indexsync.CollectionMember(context.Background(), database))
+	collection := mongodb.NewSession(database).Collection("CollectionMember")
+	ctx := context.Background()
+
+	const actor = "https://remote.example/users/stray"
+
+	_, err := database.Collection("CollectionMember").InsertOne(ctx, bson.M{"_id": primitive.NewObjectID(), "actorId": actor, "leaseOwner": "", "leaseUntil": 9000, "failures": 1, "nextFetch": 1})
+	require.NoError(t, err)
+
+	written, err := CollectionMemberFinish(ctx, collection, actor, "", bson.M{"failures": 7})
+	require.NoError(t, err)
+	require.False(t, written)
+
+	var row bson.M
+	require.NoError(t, database.Collection("CollectionMember").FindOne(ctx, bson.M{"actorId": actor}).Decode(&row))
+	require.EqualValues(t, 1, row["failures"], "nothing was written")
+	require.EqualValues(t, 9000, row["leaseUntil"], "and the lease was not released")
 }

@@ -113,6 +113,11 @@ func (service *Following) saveViaNewsItem(session data.Session, userID primitive
 	newsItem.MatchedTags = append(newsItem.MatchedTags, via.tags...)
 	newsItem.AddCollectionIDs(via.collectionIDs...)
 
+	// A post the reader just loaded has just been checked, so its first recheck is a full interval away
+	if via.originType == model.OriginTypeCollection {
+		newsItem.CollectionCheckDate = time.Now().Unix()
+	}
+
 	save, _, err := service.saveUniqueNewsItem(session, newsItem)
 
 	if err != nil {
