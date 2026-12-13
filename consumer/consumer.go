@@ -196,6 +196,12 @@ func (consumer Consumer) Run(task queue.Task) queue.Result {
 	case service.TaskTagBackfill:
 		return WithFactory(consumer.serverFactory, args, TagFollowBackfill)
 
+	case service.TaskSavedCollectionIndex:
+		return WithFactory(consumer.serverFactory, args, SavedCollectionIndex)
+
+	case service.TaskSavedCollectionMember:
+		return WithFactory(consumer.serverFactory, args, SavedCollectionMember)
+
 	case "ReconcileStripeSubscriptions":
 		return WithFactory(consumer.serverFactory, args, ReconcileStripeSubscriptions)
 

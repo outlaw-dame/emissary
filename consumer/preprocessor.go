@@ -164,6 +164,11 @@ func PreProcessor(task *queue.Task) error {
 	case service.TaskRelaySubscriptionSweep:
 		task.Priority = 512
 
+	// Saved Collections' members: the sweep that picks who is due, and one outbox read for each.  Both
+	// are signed, so they wait in storage, and a read that runs minutes late costs nothing.
+	case service.TaskSavedCollectionIndex, service.TaskSavedCollectionMember:
+		task.Priority = 512
+
 	case "ReindexActivityStream":
 		task.Priority = 512
 
