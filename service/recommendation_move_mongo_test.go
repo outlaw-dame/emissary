@@ -372,7 +372,7 @@ func TestRecommendationFollowMoveRun_OnlyAVerifiedMoveActs(t *testing.T) {
 
 	run := func(world *moveWorld) error {
 		session, _ := world.session()
-		return world.recommendation.FollowMoveRun(session, world.actors.old, primitive.NilObjectID)
+		return world.recommendation.FollowMoveRun(session, world.actors.old, primitive.NilObjectID, recommendationMoveMaxRetries)
 	}
 
 	t.Run("RealMove", func(t *testing.T) {
@@ -440,7 +440,7 @@ func TestRecommendationFollowMoveRun_OnlyAVerifiedMoveActs(t *testing.T) {
 		world.listed("other", 1, "", nil)
 
 		session, spool := world.session()
-		require.NoError(t, world.recommendation.FollowMoveRun(session, world.actors.old, primitive.NilObjectID))
+		require.NoError(t, world.recommendation.FollowMoveRun(session, world.actors.old, primitive.NilObjectID, 0))
 
 		tasks := tasksNamed(spool.Drain(), TaskRecommendationFollowMove)
 		require.Len(t, tasks, 1, "one more run is queued")
@@ -465,7 +465,7 @@ func TestRecommendationFollowMoveRun_ALocalAccountsRecordIsItsAuthority(t *testi
 
 	session, _ := world.session()
 	world.actors.serveNew(oldActor)
-	require.NoError(t, world.recommendation.FollowMoveRun(session, oldActor, primitive.NilObjectID))
+	require.NoError(t, world.recommendation.FollowMoveRun(session, oldActor, primitive.NilObjectID, 0))
 	require.Empty(t, world.rows(world.owners["paper"], oldActor))
 	require.Len(t, world.rows(world.owners["paper"], world.actors.new), 1)
 
@@ -478,7 +478,7 @@ func TestRecommendationFollowMoveRun_ALocalAccountsRecordIsItsAuthority(t *testi
 	world.actors.serveNew(stayer)
 
 	session, _ = world.session()
-	err := world.recommendation.FollowMoveRun(session, stayer, primitive.NilObjectID)
+	err := world.recommendation.FollowMoveRun(session, stayer, primitive.NilObjectID, 0)
 	require.True(t, derp.IsForbidden(err), "%v", err)
 	require.Len(t, world.rows(world.owners["paper"], stayer), 1)
 }
@@ -519,7 +519,7 @@ func TestRecommendationFollowMoveRun_RefusesAnArgumentThatIsNotAnAddress(t *test
 	session, _ := world.session()
 
 	for _, value := range []string{"", "file:///etc/passwd", "javascript:alert(1)", "/relative/path", "ftp://example.com/x"} {
-		err := world.recommendation.FollowMoveRun(session, value, primitive.NilObjectID)
+		err := world.recommendation.FollowMoveRun(session, value, primitive.NilObjectID, 0)
 		require.True(t, derp.IsBadRequest(err), value)
 	}
 

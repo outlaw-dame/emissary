@@ -3,6 +3,7 @@ package service
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/benpate/derp"
 	"github.com/benpate/hannibal/streams"
@@ -142,6 +143,24 @@ func TestVerifyMove_BothHalvesMustAgree(t *testing.T) {
 		require.True(t, derp.IsForbidden(err), "%v", err)
 	})
 
+	t.Run("OldDocumentIsAnotherAccounts", func(t *testing.T) {
+		actors := newMoveActors(t)
+		// The address answers with a different actor's document, as a proxy or redirect could, and that one says it moved
+		actors.fed.serve("/users/old", mapof.Any{"id": actors.fed.actorID("someone-else"), "type": "Person", "movedTo": actors.new})
+		_, err := VerifyMove(moveClient{}, actors.old)
+		require.True(t, derp.IsForbidden(err), "%v", err)
+		require.False(t, IsMoveNotAgreedYet(err))
+		require.Zero(t, actors.fed.hitsFor("/users/new"), "the new account is not read for a document that is not the old account's")
+	})
+
+	t.Run("OldDocumentIsNotAnActor", func(t *testing.T) {
+		actors := newMoveActors(t)
+		actors.fed.serve("/users/old", mapof.Any{"id": actors.old, "type": "Note", "movedTo": actors.new})
+		_, err := VerifyMove(moveClient{}, actors.old)
+		require.True(t, derp.IsForbidden(err), "%v", err)
+		require.Zero(t, actors.fed.hitsFor("/users/new"))
+	})
+
 	t.Run("NewAccountIsNotAnActor", func(t *testing.T) {
 		actors := newMoveActors(t)
 		actors.fed.serve("/users/new", mapof.Any{"id": actors.new, "type": "Note", "alsoKnownAs": []string{actors.old}})
@@ -192,6 +211,93 @@ func TestVerifyMove_FailuresSayWhetherToRetry(t *testing.T) {
 			requireRetryClass(t, err, test.permanent, test.throttled)
 		})
 	}
+}
+
+// TestVerifyMove_OnlyAMissingBackLinkCanHeal pins which refusals are worth trying again later.  A new account
+// that has not listed the old one yet may do so shortly; every other refusal is final.
+func TestVerifyMove_OnlyAMissingBackLinkCanHeal(t *testing.T) {
+
+	t.Run("NewAccountDoesNotListTheOldOneYet", func(t *testing.T) {
+		actors := newMoveActors(t)
+		actors.serveNew("")
+		_, err := VerifyMove(moveClient{}, actors.old)
+		require.True(t, derp.IsForbidden(err), "still a refusal when it is not tried again: %v", err)
+		require.True(t, IsMoveNotAgreedYet(err), "%v", err)
+	})
+
+	t.Run("ALaterHopDoesNotListThePreviousOneYet", func(t *testing.T) {
+		actors := newMoveActors(t)
+		third := actors.fed.actorID("third")
+		actors.fed.serve("/users/new", mapof.Any{"id": actors.new, "type": "Person", "alsoKnownAs": []string{actors.old}, "movedTo": third})
+		actors.fed.serve("/users/third", mapof.Any{"id": third, "type": "Person"})
+		_, err := VerifyMove(moveClient{}, actors.old)
+		require.True(t, IsMoveNotAgreedYet(err), "%v", err)
+	})
+
+	t.Run("OldAccountNeverMoved", func(t *testing.T) {
+		actors := newMoveActors(t)
+		actors.serveOld("")
+		_, err := VerifyMove(moveClient{}, actors.old)
+		require.True(t, derp.IsForbidden(err))
+		require.False(t, IsMoveNotAgreedYet(err))
+	})
+
+	t.Run("NewAccountIsSomeoneElsesDocument", func(t *testing.T) {
+		actors := newMoveActors(t)
+		actors.fed.serve("/users/new", mapof.Any{"id": actors.fed.actorID("other"), "type": "Person"})
+		_, err := VerifyMove(moveClient{}, actors.old)
+		require.False(t, IsMoveNotAgreedYet(err))
+	})
+
+	t.Run("ALoopAndATrailThatIsTooLong", func(t *testing.T) {
+		actors := newMoveActors(t)
+		actors.serveOld(actors.old)
+		_, err := VerifyMove(moveClient{}, actors.old)
+		require.False(t, IsMoveNotAgreedYet(err))
+
+		long, _ := trail(t, recommendationMoveMaxHops+1)
+		_, err = VerifyMove(moveClient{}, long.old)
+		require.False(t, IsMoveNotAgreedYet(err))
+	})
+
+	t.Run("ATransportFailureIsNotARefusal", func(t *testing.T) {
+		actors := newMoveActors(t)
+		actors.fed.status("/users/new", http.StatusServiceUnavailable, nil)
+		_, err := VerifyMove(moveClient{}, actors.old)
+		require.False(t, IsMoveNotAgreedYet(err))
+	})
+}
+
+// TestMoveRetryDelay doubles from the base, stays within 20% of it, and cannot be pushed past the last step
+func TestMoveRetryDelay(t *testing.T) {
+
+	for attempt := 1; attempt <= recommendationMoveMaxRetries; attempt++ {
+
+		expected := recommendationMoveRetryBase << (attempt - 1)
+
+		for range 200 {
+			delay := moveRetryDelay(attempt)
+			require.GreaterOrEqual(t, delay, expected*8/10, "attempt %d", attempt)
+			require.LessOrEqual(t, delay, expected*12/10, "attempt %d", attempt)
+		}
+	}
+
+	// Jitter: accounts that moved together do not all come back on the same second
+	distinct := map[time.Duration]bool{}
+	for range 50 {
+		distinct[moveRetryDelay(2)] = true
+	}
+	require.Greater(t, len(distinct), 10)
+
+	require.LessOrEqual(t, moveRetryDelay(1000), (recommendationMoveRetryBase<<(recommendationMoveMaxRetries-1))*12/10)
+	require.GreaterOrEqual(t, moveRetryDelay(-3), recommendationMoveRetryBase*8/10)
+
+	// The whole schedule is a few hours, as asked
+	var total time.Duration
+	for attempt := 1; attempt <= recommendationMoveMaxRetries; attempt++ {
+		total += recommendationMoveRetryBase << (attempt - 1)
+	}
+	require.Less(t, total, 6*time.Hour)
 }
 
 // requireRetryClass checks an error is the kind the task retries, waits out, or gives up on

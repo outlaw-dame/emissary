@@ -196,7 +196,7 @@ func TestRecommendationFollowMove_AMoveThatAlreadyMovedOnFollowsTheTrail(t *test
 
 	run := func(world *moveWorld) error {
 		session, _ := world.session()
-		return world.recommendation.FollowMoveRun(session, world.actors.old, primitive.NilObjectID)
+		return world.recommendation.FollowMoveRun(session, world.actors.old, primitive.NilObjectID, recommendationMoveMaxRetries)
 	}
 
 	t.Run("FollowsToTheEnd", func(t *testing.T) {
@@ -338,7 +338,7 @@ func TestRecommendationFollowMove_TheSavedCollectionFollowsAMovedMember(t *testi
 
 	// The task replaces the row.  The new account asks again, so nothing arrives for it yet.
 	session, _ := world.session()
-	require.NoError(t, world.recommendation.FollowMoveRun(session, oldActor, primitive.NilObjectID))
+	require.NoError(t, world.recommendation.FollowMoveRun(session, oldActor, primitive.NilObjectID, 0))
 	_, err := world.reader.savedCollectionService.ReconcileCollection(session, world.owners["paper"].Hex())
 	require.NoError(t, err)
 

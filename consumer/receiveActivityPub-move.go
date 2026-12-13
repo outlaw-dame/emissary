@@ -8,6 +8,7 @@ import (
 	"github.com/EmissarySocial/emissary/tools/ascache"
 	"github.com/benpate/data"
 	"github.com/benpate/derp"
+	"github.com/benpate/hannibal/streams"
 	"github.com/benpate/rosetta/mapof"
 	"github.com/benpate/turbine/queue"
 )
@@ -36,21 +37,9 @@ func ReceiveActivityPubMove(factory *service.Factory, session data.Session, args
 		return queue.Error(derp.Wrap(err, location, "Loading Target document", "target: "+targetURL))
 	}
 
-	// RULE: The targe document must be an Actor
-	if !target.IsActor() {
-		return queue.Failure(derp.BadRequest(location, "Target document must be an Actor", "target", target.Value()))
+	if err := acceptMoveTarget(session, factory.Recommendation(), target, actorURL, targetURL); err != nil {
+		return queue.Failure(err)
 	}
-
-	// RULE: the target must back-reference the moving actor via `alsoKnownAs`. Without this, ANY actor
-	// could redirect all of another actor's local followers to an arbitrary destination -- a
-	// follower-hijack primitive. The Move only proceeds if the target claims the origin as an alias.
-	if !service.TargetClaimsActor(target, actorURL) {
-		return queue.Failure(derp.Forbidden(location, "Target actor does not claim the moving actor in alsoKnownAs", "actor: "+actorURL, "target: "+targetURL))
-	}
-
-	// The old account may be named on Recommends lists.  Only the old actor is queued: the task reads both
-	// accounts again itself, so nothing in this activity is trusted past this point.
-	factory.Recommendation().QueueFollowMove(session, actorURL)
 
 	// Try to update all "Following" records that point to the old Actor URL
 	followingService := factory.Following()
@@ -77,6 +66,34 @@ func ReceiveActivityPubMove(factory *service.Factory, session data.Session, args
 
 	// Ohio.
 	return queue.Success()
+}
+
+// moveQueuer queues the replacement of an account that moved on the lists that name it (service.Recommendation)
+type moveQueuer interface {
+	QueueFollowMove(session data.Session, oldActorID string)
+}
+
+// acceptMoveTarget checks the destination a Move activity names and, when it agrees, queues the swap on
+// Recommends lists.  Only the old actor is queued: the task reads both accounts again itself, so nothing in the
+// activity is trusted past this point.
+func acceptMoveTarget(session data.Session, lists moveQueuer, target streams.Document, actorURL string, targetURL string) error {
+
+	const location = "consumer.acceptMoveTarget"
+
+	// RULE: The target document must be an Actor
+	if !target.IsActor() {
+		return derp.BadRequest(location, "Target document must be an Actor", "target", target.Value())
+	}
+
+	// RULE: the target must back-reference the moving actor via `alsoKnownAs`. Without this, ANY actor
+	// could redirect all of another actor's local followers to an arbitrary destination -- a
+	// follower-hijack primitive. The Move only proceeds if the target claims the origin as an alias.
+	if !service.TargetClaimsActor(target, actorURL) {
+		return derp.Forbidden(location, "Target actor does not claim the moving actor in alsoKnownAs", "actor: "+actorURL, "target: "+targetURL)
+	}
+
+	lists.QueueFollowMove(session, actorURL)
+	return nil
 }
 
 // migrateOrBlockFollowing moves a single Following record to the Move target, UNLESS the following's

@@ -19,7 +19,9 @@ import (
 //
 // Retries are the queue's own.  A server that is down, slow, or failing is an error, which the queue tries
 // again on its backoff.  A throttled one is asked to wait as long as it said.  A move that is not real, or an
-// account that is gone or refuses to be read, will not change by waiting, so it is a failure.
+// account that is gone or refuses to be read, will not change by waiting, so it is a failure.  The one refusal
+// that can heal, a new account that has not yet listed the old one, is retried by the service on a bounded,
+// backed-off schedule (see service.Recommendation.FollowMoveRun).
 func RecommendationFollowMove(factory *service.Factory, args mapof.Any) queue.Result {
 
 	const location = "consumer.RecommendationFollowMove"
@@ -43,6 +45,9 @@ func RecommendationFollowMove(factory *service.Factory, args mapof.Any) queue.Re
 		after = parsed
 	}
 
+	// A negative or missing count is a first run; one past the limit is refused by the service, so a bad value cannot extend the retries
+	attempt := max(args.GetInt("attempt"), 0)
+
 	session, err := factory.Server().Session(context.Background())
 
 	if err != nil {
@@ -51,7 +56,7 @@ func RecommendationFollowMove(factory *service.Factory, args mapof.Any) queue.Re
 
 	defer session.Close()
 
-	return followMoveResult(factory.Recommendation().FollowMoveRun(session, actorID, after), actorID)
+	return followMoveResult(factory.Recommendation().FollowMoveRun(session, actorID, after, attempt), actorID)
 }
 
 // followMoveResult says what the queue should do with the outcome of one run

@@ -1,7 +1,11 @@
 package service
 
 import (
+	"errors"
+	"math/rand/v2"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/tools/ascache"
@@ -46,6 +50,33 @@ func TargetClaimsActor(target streams.Document, actorURL string) bool {
 	return false
 }
 
+// recommendationMoveMaxRetries is how many delayed retries follow a first run that found the new account not yet
+// listing the old one.  A run that is still refused after the last one is a permanent failure.
+const recommendationMoveMaxRetries = 4
+
+// recommendationMoveRetryBase is the wait before the first retry.  Each retry waits twice as long as the one
+// before (15m, 30m, 1h, 2h), so the last one lands a little under four hours after the first run.
+const recommendationMoveRetryBase = 15 * time.Minute
+
+// errMoveNotAgreedYet marks the one refusal that time can fix: the old account says it moved, and the new one
+// has not yet published the old one in `alsoKnownAs`.  Accounts publish the two halves a little apart.
+var errMoveNotAgreedYet = errors.New("the new account does not list the old one yet")
+
+// IsMoveNotAgreedYet reports whether a failed verification was only the new account not listing the old one yet
+func IsMoveNotAgreedYet(err error) bool {
+	return errors.Is(err, errMoveNotAgreedYet)
+}
+
+// moveRetryDelay returns how long to wait before retry number `attempt` (1 is the first), doubling each time,
+// plus or minus 20% so that many accounts that moved together do not all come back at the same moment.
+func moveRetryDelay(attempt int) time.Duration {
+
+	attempt = min(max(attempt, 1), recommendationMoveMaxRetries)
+	delay := recommendationMoveRetryBase << (attempt - 1)
+
+	return time.Duration(float64(delay) * (0.8 + 0.4*rand.Float64()))
+}
+
 /******************************************
  * Learning of a move
  ******************************************/
@@ -73,14 +104,15 @@ func (service *Recommendation) QueueFollowMove(session data.Session, oldActorID 
 	}
 
 	if len(rows) > 0 {
-		service.publishFollowMove(session, oldActorID, primitive.NilObjectID)
+		service.publishFollowMove(session, oldActorID, primitive.NilObjectID, 0)
 	}
 }
 
 // publishFollowMove queues one run of the task.  The first run for an account is signed by the account alone,
 // so a burst of reads that all learn of the move queue one task; a later run is signed with where it starts,
-// because the run that queues it is still active and holds the first signature.
-func (service *Recommendation) publishFollowMove(session data.Session, oldActorID string, after primitive.ObjectID) {
+// because the run that queues it is still active and holds the first signature.  A retry (attempt above zero)
+// waits first, and is signed with its attempt number so each step of one chain runs once.
+func (service *Recommendation) publishFollowMove(session data.Session, oldActorID string, after primitive.ObjectID, attempt int) {
 
 	args := mapof.Any{
 		"hostname": service.hostname(),
@@ -94,7 +126,17 @@ func (service *Recommendation) publishFollowMove(session data.Session, oldActorI
 		signature += ":" + after.Hex()
 	}
 
-	postcommit.Publish(session, service.queue, TaskRecommendationFollowMove, args, queue.WithSignature(signature))
+	options := make([]queue.TaskOption, 0, 2)
+
+	if attempt > 0 {
+		args["attempt"] = attempt
+		signature += ":retry:" + strconv.Itoa(attempt)
+		options = append(options, queue.WithDelaySeconds(int(moveRetryDelay(attempt).Seconds())))
+	}
+
+	options = append(options, queue.WithSignature(signature))
+
+	postcommit.Publish(session, service.queue, TaskRecommendationFollowMove, args, options...)
 }
 
 /******************************************
@@ -165,7 +207,9 @@ func verifyMoveTarget(client streams.Client, oldActorID string, newActorID strin
 		}
 
 		if !TargetClaimsActor(target, from) {
-			return "", derp.Forbidden(location, "The new account does not claim the old one in alsoKnownAs", from, newActorID)
+			refusal := derp.Forbidden(location, "The new account does not claim the old one in alsoKnownAs", from, newActorID)
+			refusal.WrappedValue = errMoveNotAgreedYet
+			return "", refusal
 		}
 
 		next := movedToOf(target)
@@ -233,7 +277,12 @@ func (service *Recommendation) ResolveMove(session data.Session, oldActorID stri
 // up to recommendationMoveMaxRows lists, starting after the row `after` (zero for the first run).  When more
 // lists remain it queues the run that picks up there.  Running it again, or after a crash part way, changes
 // nothing that is already done.
-func (service *Recommendation) FollowMoveRun(session data.Session, oldActorID string, after primitive.ObjectID) error {
+//
+// `attempt` counts the delayed retries already made (zero for a first run).  When the new account does not
+// list the old one yet, the run queues the next retry and ends without error, up to recommendationMoveMaxRetries
+// times; after that the refusal is final.  A forged move therefore costs at most the first run plus that many
+// retries, each reading the two accounts, and changes nothing.
+func (service *Recommendation) FollowMoveRun(session data.Session, oldActorID string, after primitive.ObjectID, attempt int) error {
 
 	const location = "service.Recommendation.FollowMoveRun"
 
@@ -245,13 +294,20 @@ func (service *Recommendation) FollowMoveRun(session data.Session, oldActorID st
 	newActorID, err := service.ResolveMove(session, oldActorID)
 
 	if err != nil {
+
+		if IsMoveNotAgreedYet(err) && (attempt < recommendationMoveMaxRetries) {
+			log.Debug().Str("actor", oldActorID).Int("attempt", attempt).Msg("The new account does not list the moved one yet; trying again later")
+			service.publishFollowMove(session, oldActorID, after, max(attempt, 0)+1)
+			return nil
+		}
+
 		return derp.Wrap(err, location, "Verifying the move", oldActorID)
 	}
 
 	next, err := service.FollowMove(session, oldActorID, newActorID, after)
 
 	if !next.IsZero() {
-		service.publishFollowMove(session, oldActorID, next)
+		service.publishFollowMove(session, oldActorID, next, 0)
 	}
 
 	return err
