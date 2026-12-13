@@ -108,11 +108,7 @@ func GetTimeline_Home(serverFactory *server.Factory) func(model.Authorization, t
 
 		defer cancel()
 
-		// Get NewsItems from the database. NewsItem.GetRank() returns "rank", not
-		// CreateDate (see queryExpressionByField), and the DESC sort must match the
-		// order getPageInfo assumes (newest first) for its MaxID/MinID to be correct.
-		newsFeedService := factory.NewsFeed()
-		newsItems, err := newsFeedService.QueryByUserID(session, auth.UserID, queryExpressionWithCursors(t, "rank", newsItemCursor(factory, session, auth.UserID)), option.SortDesc("rank"), option.MaxRows(pageLimit(t.Limit)))
+		newsItems, err := queryHomeNewsItems(factory, session, auth, t)
 
 		if err != nil {
 			return nil, toot.PageInfo{}, derp.Wrap(err, location, "Retrieving newsItems")
@@ -120,6 +116,19 @@ func GetTimeline_Home(serverFactory *server.Factory) func(model.Authorization, t
 
 		return newsItemsToToots(factory, session, auth, newsItems), getPageInfo(newsItems), nil
 	}
+}
+
+// queryHomeNewsItems reads one page of the token's User's home timeline.  It is shared by the Mastodon
+// route and Emissary's labelled one, so the two always page and order the same way.
+//
+// NewsItem.GetRank() returns "rank", not CreateDate (see queryExpressionByField), and the DESC sort must
+// match the order getPageInfo assumes (newest first) for its MaxID/MinID to be correct.  The query is
+// scoped by the User ID of the authorization and nothing in the request can change it.
+func queryHomeNewsItems(factory *service.Factory, session data.Session, auth model.Authorization, pager txn.QueryPager) ([]model.NewsItem, error) {
+
+	criteria := queryExpressionWithCursors(pager, "rank", newsItemCursor(factory, session, auth.UserID))
+
+	return factory.NewsFeed().QueryByUserID(session, auth.UserID, criteria, option.SortDesc("rank"), option.MaxRows(pageLimit(pager.QueryPage().Limit)))
 }
 
 // https://docs.joinmastodon.org/methods/timelines/#list

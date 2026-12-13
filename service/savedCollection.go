@@ -211,6 +211,44 @@ func (service *SavedCollection) Find(session data.Session, userID primitive.Obje
 	return rows[0], true, nil
 }
 
+// SavedAmong returns which of the provided Collection ids the User has saved.  It is one query, bounded by
+// the number of ids given, and only ever reads the named User's rows, so an id someone else saved is absent.
+func (service *SavedCollection) SavedAmong(session data.Session, userID primitive.ObjectID, collectionIDs []string) (map[string]bool, error) {
+
+	const location = "service.SavedCollection.SavedAmong"
+
+	result := make(map[string]bool, len(collectionIDs))
+
+	if userID.IsZero() || len(collectionIDs) == 0 {
+		return result, nil
+	}
+
+	ids := make([]string, 0, len(collectionIDs))
+
+	for _, collectionID := range collectionIDs {
+		if normal, ok := NormalizeCollectionID(collectionID); ok {
+			ids = append(ids, normal)
+		}
+	}
+
+	if len(ids) == 0 {
+		return result, nil
+	}
+
+	rows := make([]model.SavedCollection, 0, len(ids))
+	criteria := exp.Equal("userId", userID).And(exp.In("collectionId", ids))
+
+	if err := service.collection(session).Query(&rows, criteria, option.MaxRows(int64(len(ids)))); err != nil {
+		return nil, derp.Wrap(err, location, "Querying saved Collections", userID)
+	}
+
+	for _, row := range rows {
+		result[row.CollectionID] = true
+	}
+
+	return result, nil
+}
+
 // QueryPage returns one page of a User's saved Collections, newest first, starting after maxID when it is set.
 // It reads one row more than the limit, to learn whether another page follows, and returns at most limit rows.
 func (service *SavedCollection) QueryPage(session data.Session, userID primitive.ObjectID, maxID primitive.ObjectID, limit int) ([]model.SavedCollection, bool, error) {
