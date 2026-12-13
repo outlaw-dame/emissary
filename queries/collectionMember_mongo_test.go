@@ -151,6 +151,51 @@ func TestCollectionMember_ClaimIsExclusive(t *testing.T) {
 	require.Empty(t, known)
 }
 
+// TestCollectionMember_TakeIgnoresALiveLeaseButNotDueness checks that a Member task can take a row Index leased
+// for it, and still cannot take one that is gone or not due
+func TestCollectionMember_TakeIgnoresALiveLeaseButNotDueness(t *testing.T) {
+
+	database := newWatchTestDatabase(t)
+	require.NoError(t, indexsync.CollectionMember(context.Background(), database))
+	collection := mongodb.NewSession(database).Collection("CollectionMember")
+	ctx := context.Background()
+	const actor = "https://remote.example/users/a"
+
+	require.NoError(t, CollectionMemberEnsure(ctx, collection, actor, 100))
+
+	taken, err := CollectionMemberTake(ctx, collection, actor, 99, 900)
+	require.NoError(t, err)
+	require.False(t, taken, "not due yet")
+
+	// Index leased the row to 1000; a task running at 1500 (after that lease) or at 200 (before it) takes it
+	claimed, err := CollectionMemberClaim(ctx, collection, actor, 100, 1000)
+	require.NoError(t, err)
+	require.True(t, claimed)
+
+	taken, err = CollectionMemberTake(ctx, collection, actor, 200, 1100)
+	require.NoError(t, err)
+	require.True(t, taken, "a live lease does not stop the task Index queued")
+
+	written, err := CollectionMemberFinish(ctx, collection, actor, 1100, bson.M{"nextFetch": 5000}, nil)
+	require.NoError(t, err)
+	require.True(t, written)
+
+	taken, err = CollectionMemberTake(ctx, collection, actor, 200, 1300)
+	require.NoError(t, err)
+	require.False(t, taken, "read since, so not due")
+
+	written, err = CollectionMemberFinish(ctx, collection, actor, 0, bson.M{"status": model.CollectionMemberStatusGone, "nextFetch": 0}, nil)
+	require.NoError(t, err)
+	require.False(t, written, "no lease is held, so nothing is written")
+
+	_, err = database.Collection("CollectionMember").UpdateOne(ctx, bson.M{"actorId": actor}, bson.M{"$set": bson.M{"status": model.CollectionMemberStatusGone, "nextFetch": 0}})
+	require.NoError(t, err)
+
+	taken, err = CollectionMemberTake(ctx, collection, actor, 9000, 9900)
+	require.NoError(t, err)
+	require.False(t, taken, "a gone account is never taken")
+}
+
 // TestCollectionMember_DueIsOldestFirstAndChunked asks for more actor ids than one query holds
 func TestCollectionMember_DueIsOldestFirstAndChunked(t *testing.T) {
 

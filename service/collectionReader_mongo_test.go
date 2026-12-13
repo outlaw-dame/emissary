@@ -431,7 +431,7 @@ func (harness *readerHarness) run(task queue.Task) CollectionMemberRead {
 
 	harness.t.Helper()
 
-	read, err := harness.reader.ReadMember(harness.plainSession(), task.Arguments.GetString("actorId"), task.Arguments.GetInt64("lease"))
+	read, err := harness.reader.ReadMember(harness.plainSession(), task.Arguments.GetString("actorId"))
 	require.NoError(harness.t, err, "a failed read is recorded on the row, never returned for the queue to retry")
 
 	return read
@@ -1177,7 +1177,7 @@ func TestCollectionReader_SwitchOffDoesNothing(t *testing.T) {
 	require.Empty(t, tasks)
 	require.Zero(t, harness.rowCount(), "no row is made")
 
-	read, err := harness.reader.ReadMember(harness.plainSession(), alice, 12345)
+	read, err := harness.reader.ReadMember(harness.plainSession(), alice)
 	require.NoError(t, err)
 	require.True(t, read.Skipped)
 
@@ -1195,9 +1195,9 @@ func TestCollectionReader_SwitchOffDoesNothing(t *testing.T) {
 	require.Len(t, harness.newsItems(harness.savers["reader"]), 1)
 }
 
-// TestCollectionReader_ATaskWithoutTheLeaseReadsNothing checks that a task queued under an old lease cannot read
-// or write: it was taken over, or it is a repeat
-func TestCollectionReader_ATaskWithoutTheLeaseReadsNothing(t *testing.T) {
+// TestCollectionReader_ARepeatedTaskReadsNothing checks that a task delivered twice reads once, and that a
+// task for an account that is not due (read since, or backing off) does nothing
+func TestCollectionReader_ARepeatedTaskReadsNothing(t *testing.T) {
 
 	harness := newReaderHarness(t)
 	fed := newFedServer(t)
@@ -1211,31 +1211,59 @@ func TestCollectionReader_ATaskWithoutTheLeaseReadsNothing(t *testing.T) {
 
 	_, tasks := harness.cycle()
 	require.Len(t, tasks, 1)
-	lease := tasks[0].Arguments.GetInt64("lease")
-	require.Positive(t, lease)
-
-	for _, wrong := range []int64{0, lease - 1, lease + 1} {
-		read, err := harness.reader.ReadMember(harness.plainSession(), alice, wrong)
-		require.NoError(t, err)
-		require.True(t, read.Skipped, "lease %d", wrong)
-	}
-
-	require.Zero(t, fed.total())
-	require.Equal(t, lease, harness.row(alice).LeaseUntil, "the holder's lease is untouched")
+	require.Positive(t, harness.row(alice).LeaseUntil, "Index leased the row to queue the task")
 
 	// A malformed id is refused before anything is loaded
-	read, err := harness.reader.ReadMember(harness.plainSession(), "file:///etc/passwd", lease)
+	read, err := harness.reader.ReadMember(harness.plainSession(), "file:///etc/passwd")
 	require.NoError(t, err)
 	require.True(t, read.Skipped)
+	require.Zero(t, fed.total())
 
-	// The holder, then, reads
 	read = harness.run(tasks[0])
 	require.False(t, read.Skipped)
 	require.Equal(t, 1, read.Saved)
+	require.Zero(t, harness.row(alice).LeaseUntil, "the lease is let go")
 
-	// And a repeat of the same task, delivered twice, reads nothing more
+	// The same task again finds the account read and not due
 	read = harness.run(tasks[0])
 	require.True(t, read.Skipped)
+	require.Equal(t, 1, fed.hitsFor("/users/alice"))
+}
+
+// TestCollectionReader_ATaskThatWaitedPastItsLeaseStillRuns checks the lease handoff when the queue is slower than
+// the lease: Index leases the account again and queues a second task, the queue drops it because one is already
+// stored, and the first task, which carries nothing but the account, must still read
+func TestCollectionReader_ATaskThatWaitedPastItsLeaseStillRuns(t *testing.T) {
+
+	harness := newReaderHarness(t)
+	fed := newFedServer(t)
+	alice := fed.actorID("alice")
+
+	harness.owner("paper")
+	harness.saver("reader")
+	harness.save("reader", "paper")
+	harness.feature("paper", alice)
+	harness.publish(fed, "alice", 10, onePost("a"))
+
+	_, first := harness.cycle()
+	require.Len(t, first, 1)
+	firstLease := harness.row(alice).LeaseUntil
+
+	// The task waits past its lease, and a later Index leases the account again
+	harness.clock = harness.clock.Add(collectionReaderLease + time.Minute)
+	_, second := harness.cycle()
+	require.Len(t, second, 1, "the account was due again")
+	require.Greater(t, harness.row(alice).LeaseUntil, firstLease)
+
+	// The queue keeps the first task and drops the second, so only the first runs
+	read := harness.run(first[0])
+	require.False(t, read.Skipped, "the waiting task reads")
+	require.Equal(t, 1, read.Saved)
+	require.Zero(t, harness.row(alice).LeaseUntil)
+	require.Len(t, harness.newsItems(harness.savers["reader"]), 1)
+
+	// Were the dropped task delivered after all, it would find the account read
+	require.True(t, harness.run(second[0]).Skipped)
 	require.Equal(t, 1, fed.hitsFor("/users/alice"))
 }
 

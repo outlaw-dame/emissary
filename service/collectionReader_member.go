@@ -30,10 +30,11 @@ type CollectionMemberRead struct {
 
 // ReadMember reads one account's outbox and saves its new public posts for every User whose saved Collection
 // features it.  It re-checks, right now, that some saved Collection still names the account with its consent,
-// and that the lease it was queued with is still its own.  Whatever the outcome of the read, the account's row
-// records it (when to look again, how many failures in a row), so the returned error is only for the faults
-// that leave the row untouched and are worth the queue trying again: the database failing.
-func (service *CollectionReader) ReadMember(session data.Session, actorID string, lease int64) (CollectionMemberRead, error) {
+// and it takes the account's lease itself when it starts, so a task that waited in the queue past the lease
+// Index gave it still runs.  Whatever the outcome of the read, the account's row records it (when to look
+// again, how many failures in a row), so the returned error is only for the faults that leave the row
+// untouched and are worth the queue trying again: the database failing.
+func (service *CollectionReader) ReadMember(session data.Session, actorID string) (CollectionMemberRead, error) {
 
 	const location = "service.CollectionReader.ReadMember"
 
@@ -50,10 +51,26 @@ func (service *CollectionReader) ReadMember(session data.Session, actorID string
 		return result, derp.Wrap(err, location, "Loading row")
 	}
 
-	// A row that is gone, or that another server has taken since this task was queued, is not ours to read
-	if !found || row.IsGone() || (row.LeaseUntil != lease) {
+	if !found || row.IsGone() {
 		return result, nil
 	}
+
+	// RULE: The task takes its own lease, whatever the row holds.  Index only leases a row to queue the task,
+	// and the queue keeps one task per account, so when a task waits longer than that lease a newer Index
+	// cannot replace it, and a lease value carried in the task would never match again.  The take fails when
+	// the account is not due, which is what makes a repeat of a finished task do nothing.
+	leaseUntil := service.now().Unix() + int64(collectionReaderLease/time.Second)
+	taken, err := queries.CollectionMemberTake(session.Context(), service.collection(session), actorID, service.now().Unix(), leaseUntil)
+
+	if err != nil {
+		return result, derp.Wrap(err, location, "Taking the account")
+	}
+
+	if !taken {
+		return result, nil
+	}
+
+	row.LeaseUntil = leaseUntil
 
 	sources, err := service.savedCollectionService.SourcesFor(session, actorID)
 

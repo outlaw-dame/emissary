@@ -80,7 +80,7 @@ func SavedCollectionMember(factory *service.Factory, args mapof.Any) queue.Resul
 
 	defer cancel()
 
-	read, err := factory.CollectionReader().ReadMember(session, actorID, args.GetInt64("lease"))
+	read, err := factory.CollectionReader().ReadMember(session, actorID)
 
 	if err != nil {
 		return queue.Error(derp.Wrap(err, location, "Reading member", actorID))

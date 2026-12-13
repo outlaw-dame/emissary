@@ -171,6 +171,36 @@ func CollectionMemberClaim(ctx context.Context, collection data.Collection, acto
 	return result.ModifiedCount == 1, nil
 }
 
+// CollectionMemberTake is how a Member task makes the row its own when it starts.  It sets a fresh lease and
+// returns FALSE when the account is gone or is not due (it was read since, or its backoff has not run out).  It
+// does not ask who holds the lease now: Index leased the row to queue this very task, and a task that waited out
+// that lease must still be able to run.  Two reads of one account cannot overlap because one task at a time
+// holds the account's queue signature, and a read ends long before a lease does.
+func CollectionMemberTake(ctx context.Context, collection data.Collection, actorID string, now int64, leaseUntil int64) (bool, error) {
+
+	const location = "queries.CollectionMemberTake"
+
+	m := mongoCollection(collection)
+
+	if m == nil {
+		return false, derp.Internal(location, "Invalid collection")
+	}
+
+	filter := bson.M{
+		"actorId":   actorID,
+		"status":    bson.M{"$ne": model.CollectionMemberStatusGone},
+		"nextFetch": bson.M{"$lte": now},
+	}
+
+	result, err := m.UpdateOne(ctx, filter, bson.M{"$set": bson.M{"leaseUntil": leaseUntil}})
+
+	if err != nil {
+		return false, derp.Wrap(err, location, "Taking row")
+	}
+
+	return result.MatchedCount == 1, nil
+}
+
 // CollectionMemberFinish writes the outcome of a read and lets go of the lease, but only while the caller still
 // holds the lease it claimed with.  It returns FALSE when another server has taken the row since, in which case
 // nothing is written and the caller drops its result.  `clear` names fields to remove along with the lease.

@@ -28,7 +28,7 @@ const (
 	TaskSavedCollectionIndex = "SavedCollection-Index"
 
 	// TaskSavedCollectionMember reads one account's outbox for the Users whose saved Collections feature it
-	// (args: hostname, actorId, lease)
+	// (args: hostname, actorId)
 	TaskSavedCollectionMember = "SavedCollection-Member"
 
 	// TaskSavedCollectionReconcile takes the posts of accounts a Collection no longer carries off the feeds of
@@ -233,7 +233,6 @@ func (service *CollectionReader) Index(session data.Session) (CollectionReaderCy
 		postcommit.Publish(session, service.queue, TaskSavedCollectionMember, mapof.Any{
 			"hostname": service.hostname,
 			"actorId":  row.ActorID,
-			"lease":    leaseUntil,
 		}, queue.WithSignature(collectionMemberSignature(service.hostname, row.ActorID)))
 	}
 
