@@ -85,6 +85,13 @@ func acceptMoveTarget(session data.Session, lists moveQueuer, target streams.Doc
 		return derp.BadRequest(location, "Target document must be an Actor", "target", target.Value())
 	}
 
+	// RULE: The document must be the one the Move named, and the destination must be a different account.  The
+	// activity's target is what Followings are pointed at, so a document that answers under another id (or a
+	// Move to oneself) cannot stand in for it.
+	if (target.ID() != targetURL) || (targetURL == actorURL) {
+		return derp.BadRequest(location, "Target document is not a different account at the address named", "actor: "+actorURL, "target: "+targetURL)
+	}
+
 	// RULE: the target must back-reference the moving actor via `alsoKnownAs`. Without this, ANY actor
 	// could redirect all of another actor's local followers to an arbitrary destination -- a
 	// follower-hijack primitive. The Move only proceeds if the target claims the origin as an alias.
