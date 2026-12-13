@@ -114,7 +114,7 @@ func SavedCollectionAny(ctx context.Context, collection data.Collection) (bool, 
 		return false, derp.Internal(location, "Collection is not a MongoDB collection")
 	}
 
-	found, err := hasDocument(ctx, m, bson.M{})
+	found, err := hasDocument(ctx, m, bson.M{}, "")
 
 	if err != nil {
 		return false, derp.Wrap(err, location, "Finding saved Collections")

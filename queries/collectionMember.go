@@ -412,7 +412,7 @@ func CollectionMemberAny(ctx context.Context, collection data.Collection) (bool,
 		return false, derp.Internal(location, "Invalid collection")
 	}
 
-	found, err := hasDocument(ctx, m, bson.M{})
+	found, err := hasDocument(ctx, m, bson.M{}, "")
 
 	if err != nil {
 		return false, derp.Wrap(err, location, "Finding rows")

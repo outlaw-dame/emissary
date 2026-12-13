@@ -90,3 +90,28 @@ func TestDomain_SavedCollectionReader(t *testing.T) {
 		require.Equal(t, 10, settings.MaxSaved)
 	})
 }
+
+// TestDomain_SavedCollectionReaderUnrecognized reports only a value that is neither an on word nor an off word
+func TestDomain_SavedCollectionReaderUnrecognized(t *testing.T) {
+
+	value := func(text string) string {
+		result := NewDomain()
+		result.Data = mapof.String{DomainDataSavedCollectionReader: text}
+		return result.SavedCollectionReaderUnrecognized()
+	}
+
+	for _, recognized := range []string{"", "  ", "on", "ON", "true", "yes", "1", "enabled", "off", " Off ", "false", "no", "0", "disabled"} {
+		require.Empty(t, value(recognized), recognized)
+	}
+
+	for _, typo := range []string{"disable", "none", "n", "of", "offf", "2"} {
+		require.Equal(t, typo, value(typo))
+		require.True(t, func() bool {
+			result := NewDomain()
+			result.Data = mapof.String{DomainDataSavedCollectionReader: typo}
+			return result.SavedCollectionReader().Enabled
+		}(), "an unrecognized value keeps the reader on: "+typo)
+	}
+
+	require.Empty(t, NewDomain().SavedCollectionReaderUnrecognized(), "no data at all")
+}

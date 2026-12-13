@@ -3,6 +3,7 @@ package queries
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/benpate/data"
@@ -65,9 +66,21 @@ func timeoutContext(seconds int) (context.Context, context.CancelFunc) {
 }
 
 // hasDocument returns TRUE when at least one document matches the filter.  It reads at most one row and only its id.
-func hasDocument(ctx context.Context, collection *mongo.Collection, filter bson.M) (bool, error) {
+// A non-empty hint names the index to read through.  If the database says that index does not exist (a server that
+// has not finished syncing its indexes), the read is repeated without the hint so the answer is still right.
+func hasDocument(ctx context.Context, collection *mongo.Collection, filter bson.M, hint string) (bool, error) {
 
-	err := collection.FindOne(ctx, filter, options.FindOne().SetProjection(bson.M{"_id": 1})).Err()
+	opts := options.FindOne().SetProjection(bson.M{"_id": 1})
+
+	if hint != "" {
+		opts.SetHint(hint)
+	}
+
+	err := collection.FindOne(ctx, filter, opts).Err()
+
+	if (hint != "") && isMissingHint(err) {
+		err = collection.FindOne(ctx, filter, options.FindOne().SetProjection(bson.M{"_id": 1})).Err()
+	}
 
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return false, nil
@@ -78,4 +91,12 @@ func hasDocument(ctx context.Context, collection *mongo.Collection, filter bson.
 	}
 
 	return true, nil
+}
+
+// isMissingHint returns TRUE when MongoDB refused a query because the hinted index does not exist (BadValue)
+func isMissingHint(err error) bool {
+
+	var commandError mongo.CommandError
+
+	return errors.As(err, &commandError) && (commandError.Code == 2) && strings.Contains(commandError.Message, "hint")
 }

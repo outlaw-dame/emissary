@@ -269,6 +269,7 @@ func newReaderHarness(t *testing.T) *readerHarness {
 		remoteProfileService:   &RemoteProfile{},
 		hostname:               "local.example.com",
 		settings:               func() model.SavedCollectionReaderSettings { return harness.settings },
+		allowHTTP:              func() bool { return true }, // the fake servers speak plain http; allowPrivate alone drives the SSRF guard
 		loadDocument:           harness.load,
 		now:                    func() time.Time { return harness.clock },
 		jitter:                 func(delay time.Duration) time.Duration { return delay }, // deterministic; jitter has its own test

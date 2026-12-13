@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/EmissarySocial/emissary/model"
@@ -86,9 +87,14 @@ type CollectionReader struct {
 	hostname               string
 
 	settings     func() model.SavedCollectionReaderSettings
+	allowHTTP    func() bool // TRUE on a local or private-network instance, where members may be reached over plain http
 	loadDocument func(url string) (streams.Document, error)
 	now          func() time.Time
 	jitter       func(time.Duration) time.Duration
+
+	// warnedSwitch remembers which unrecognized switch values were already logged, so the warning comes once per
+	// process for each one and not on every cycle
+	warnedSwitch sync.Map
 
 	// recheckBudget replaces collectionReaderRecheckBudget when set.  Only tests set it, to prove the cap stops a cycle.
 	recheckBudget time.Duration
@@ -120,14 +126,41 @@ func (service *CollectionReader) Refresh(factory *Factory) {
 	activityService := factory.ActivityStream()
 
 	service.settings = func() model.SavedCollectionReaderSettings {
-		return domainService.Cached().SavedCollectionReader()
+		return service.domainSettings(domainService.Cached())
 	}
+
+	// RULE: Same rule as the rest of the client stack: plain http is for a local or private-network instance only
+	service.allowHTTP = activityService.AllowPrivateIPs
 
 	// RULE: Accounts are read as the application, never as a User.  One read serves every User who saved a
 	// Collection, so it must not carry any one of them, and the stack still applies the SSRF guard and the cache.
 	service.loadDocument = func(url string) (streams.Document, error) {
 		return activityService.AppClient().Load(url)
 	}
+}
+
+// domainSettings returns the reader's settings for a Domain, and logs one warning (per value, per process) when the
+// switch holds a value that is not recognized.  Such a value leaves the reader on, so without the warning an operator
+// who typed "disable" would never learn it did nothing.
+func (service *CollectionReader) domainSettings(domain *model.Domain) model.SavedCollectionReaderSettings {
+
+	if value := domain.SavedCollectionReaderUnrecognized(); value != "" {
+
+		// The value comes from the database, so keep what is logged, and what is remembered, short
+		if len(value) > 64 {
+			value = value[:64]
+		}
+
+		if _, seen := service.warnedSwitch.LoadOrStore(value, true); !seen {
+			log.Warn().
+				Str("location", "service.CollectionReader.domainSettings").
+				Str("key", model.DomainDataSavedCollectionReader).
+				Str("value", value).
+				Msg("Saved Collection reader switch is not recognized, so the reader stays ON.  To turn it off use off, false, no, 0 or disabled")
+		}
+	}
+
+	return domain.SavedCollectionReader()
 }
 
 // Close stops any background processes controlled by this service
@@ -157,7 +190,8 @@ func (service *CollectionReader) Enabled() bool {
 // Collection-brought post is stored.
 //
 // With the switch on, Index is a no-op only when there is no save, no stored post and no CollectionMember row: it
-// then makes a few one-row existence reads, writes nothing, queues nothing and asks no other server for anything
+// then reads at most one row from each of three collections (the NewsFeed read goes through a partial index and looks
+// at no documents when there is no match), writes nothing, queues nothing and asks no other server for anything
 // (see hasWork).  If any of the three exists, the whole cycle runs, and that includes reviving gone accounts, which
 // can fetch.
 func (service *CollectionReader) Index(session data.Session) (CollectionReaderCycle, error) {
@@ -205,7 +239,7 @@ func (service *CollectionReader) Index(session data.Session) (CollectionReaderCy
 
 	for _, member := range members {
 
-		if !isReadableActorID(member.ActorID) {
+		if !service.isReadableActorID(member.ActorID) {
 			log.Debug().Str("location", location).Msg("Skipping a member whose id is not a web address")
 			continue
 		}
@@ -281,7 +315,7 @@ func (service *CollectionReader) Index(session data.Session) (CollectionReaderCy
 	return cycle, nil
 }
 
-// hasWork returns FALSE when a cycle has nothing to do, using at most three reads of one row each.  A save is what
+// hasWork returns FALSE when a cycle has nothing to do, using at most three reads that stop at one row each.  A save is what
 // gives the reader work, so it is asked first, and when one exists the cycle runs without further checks.  Without
 // a save, the cycle still has work if either of these is left over from a time when there was one:
 //
@@ -414,9 +448,15 @@ func collectionMemberSignature(hostname string, actorID string) string {
 	return TaskSavedCollectionMember + ":" + hostname + ":" + actorID
 }
 
-// isReadableActorID returns TRUE for an actor id this server may ask for: an absolute web address with a host.
-// The client stack's SSRF guard decides which hosts it will actually reach.
-func isReadableActorID(actorID string) bool {
+// isReadableActorID returns TRUE for an actor id this server may ask for: an absolute https address with a host and
+// no embedded credentials.  Plain http is accepted only where the client stack accepts it, on a local or
+// private-network instance (allowHTTP), so the Application actor's signed reads never go out unencrypted in
+// production.  The client stack's SSRF guard still decides which hosts it will actually reach.
+func (service *CollectionReader) isReadableActorID(actorID string) bool {
+	return isReadableActorID(actorID, (service.allowHTTP != nil) && service.allowHTTP())
+}
+
+func isReadableActorID(actorID string, allowHTTP bool) bool {
 
 	parsed, err := url.Parse(actorID)
 
@@ -424,7 +464,9 @@ func isReadableActorID(actorID string) bool {
 		return false
 	}
 
-	return ((parsed.Scheme == "https") || (parsed.Scheme == "http")) && (parsed.Hostname() != "") && (parsed.User == nil)
+	schemeOK := (parsed.Scheme == "https") || ((parsed.Scheme == "http") && allowHTTP)
+
+	return schemeOK && (parsed.Hostname() != "") && (parsed.User == nil)
 }
 
 // actorHost returns the server an actor id lives on, in lowercase, with its port.  It is what the per-host cap counts.

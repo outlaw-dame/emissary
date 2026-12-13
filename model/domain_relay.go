@@ -86,7 +86,7 @@ func (domain Domain) TagBackfillHosts() []string {
 // an unreadable or out of range value falls back to the default or the nearest bound, so a typo can never lift
 // a limit.
 const (
-	DomainDataSavedCollectionReader     = "savedCollectionReader"     // Missing means on; "off", "false", "no", "0" or "disabled" turns it off
+	DomainDataSavedCollectionReader     = "savedCollectionReader"     // Missing means on.  Only "off", "false", "no", "0" or "disabled" (any case) turn it off; see SavedCollectionReader
 	DomainDataSavedCollectionMaxMembers = "savedCollectionMaxMembers" // Accounts read in one cycle, for the whole domain
 	DomainDataSavedCollectionMaxPerHost = "savedCollectionMaxPerHost" // Accounts read in one cycle from any one remote server
 	DomainDataSavedCollectionMaxPages   = "savedCollectionMaxPages"   // Outbox pages read per account
@@ -120,7 +120,17 @@ type SavedCollectionReaderSettings struct {
 	MaxSaved   int  // Posts of one account stored for one User in one read, newest first, so a spammy account cannot flood a feed
 }
 
-// SavedCollectionReader returns the saved Collection reader's settings for this Domain
+// SavedCollectionReader returns the saved Collection reader's settings for this Domain.
+//
+// HOW AN OPERATOR TURNS THE READER OFF: Domain.Data is `json:"-"`, and no form or API writes this key, so it is
+// changed directly in the database.  In the domain's own database, set the key in the single Domain document:
+//
+//	db.Domain.updateOne({}, {$set: {"data.savedCollectionReader": "off"}})
+//
+// The accepted "off" values are "off", "false", "no", "0" and "disabled", in any case and with spaces around them.
+// "on", "true", "yes", "1", "enabled", an empty value, or no key at all leave it on.  Any other value (for example
+// "disable" or "none") also leaves it on and logs one warning (see SavedCollectionReaderUnrecognized).  The server
+// reads the record at start and when it changes, so restart the server after the edit to be sure it is used.
 func (domain Domain) SavedCollectionReader() SavedCollectionReaderSettings {
 
 	return SavedCollectionReaderSettings{
@@ -131,6 +141,26 @@ func (domain Domain) SavedCollectionReader() SavedCollectionReaderSettings {
 		MaxItems:   domainLimit(domain.Data[DomainDataSavedCollectionMaxItems], savedCollectionDefaultMaxItems, savedCollectionLimitMaxItems),
 		MaxSaved:   domainLimit(domain.Data[DomainDataSavedCollectionMaxSaved], savedCollectionDefaultMaxSaved, savedCollectionLimitMaxSaved),
 	}
+}
+
+// SavedCollectionReaderUnrecognized returns the value of the reader switch, trimmed, when it is set to something
+// that is neither an "off" word nor an "on" word, so the reader is on only because nothing matched.  It returns an
+// empty string for a missing, empty or recognized value.  The caller logs it so an operator who typed "disable"
+// finds out that it did nothing.
+func (domain Domain) SavedCollectionReaderUnrecognized() string {
+
+	value := strings.TrimSpace(domain.Data[DomainDataSavedCollectionReader])
+
+	if value == "" || savedCollectionReaderIsOff(value) {
+		return ""
+	}
+
+	switch strings.ToLower(value) {
+	case "on", "true", "yes", "1", "enabled":
+		return ""
+	}
+
+	return value
 }
 
 // savedCollectionReaderIsOff returns TRUE when a Domain.Data value is one of the words that turn the reader off,

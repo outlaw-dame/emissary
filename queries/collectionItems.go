@@ -88,8 +88,17 @@ func NewsFeedRemoveCollection(ctx context.Context, collection data.Collection, u
 	return deleted.ModifiedCount, nil
 }
 
-// NewsFeedHasCollectionItems returns TRUE when any User's feed holds a post a saved Collection brought.  It is one
-// indexed read of at most one row (idx_NewsFeed_Collection_CreateDate).
+// newsFeedCollectionIndex is the partial index that holds exactly the NewsFeed rows a saved Collection brought
+const newsFeedCollectionIndex = "idx_NewsFeed_Collection_CreateDate"
+
+// newsFeedCollectionFilter matches the rows in newsFeedCollectionIndex.  Its keys are not in this filter, so
+// MongoDB will not pick that index on its own, and with no match it would scan the whole collection.  Reads that
+// only need to know whether any such row exists must pass the index as a hint (the index holds nothing else, so
+// "nothing in it" is answered without looking at a single document).
+var newsFeedCollectionFilter = bson.M{"deleteDate": 0, "origin.type": "COLLECTION"}
+
+// NewsFeedHasCollectionItems returns TRUE when any User's feed holds a post a saved Collection brought.  It reads
+// at most one row, through newsFeedCollectionIndex, so a server with none looks at no documents.
 func NewsFeedHasCollectionItems(ctx context.Context, collection data.Collection) (bool, error) {
 
 	const location = "queries.NewsFeedHasCollectionItems"
@@ -100,7 +109,7 @@ func NewsFeedHasCollectionItems(ctx context.Context, collection data.Collection)
 		return false, derp.Internal(location, "Invalid collection")
 	}
 
-	found, err := hasDocument(ctx, m, bson.M{"deleteDate": 0, "origin.type": "COLLECTION"})
+	found, err := hasDocument(ctx, m, newsFeedCollectionFilter, newsFeedCollectionIndex)
 
 	if err != nil {
 		return false, derp.Wrap(err, location, "Finding Collection items")
