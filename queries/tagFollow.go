@@ -39,8 +39,18 @@ func noResponse() bson.M {
 	}}
 }
 
+// noCollections matches a NewsItem that no saved Collection brought.  The list is omitted when empty, and a
+// $pull can leave an empty one behind, so both shapes count.
+func noCollections() bson.M {
+	return bson.M{"$or": bson.A{
+		bson.M{"collectionIds": bson.M{"$exists": false}},
+		bson.M{"collectionIds": bson.M{"$size": 0}},
+	}}
+}
+
 // NewsFeedRemoveMatchedTag takes one followed hashtag off a User's NewsItems.  Items that only this
-// tag brought (origin TAG, no other matched tag, no response from the User) are soft-deleted; every
+// tag brought (origin TAG or COLLECTION, no other matched tag, no saved Collection, no response from the
+// User) are soft-deleted; every
 // other item just loses the tag.  It returns how many items were deleted.  Two plain update
 // statements, so it costs the same for ten items or ten thousand, and each is atomic per document.
 func NewsFeedRemoveMatchedTag(ctx context.Context, collection data.Collection, userID primitive.ObjectID, value string, now int64) (int64, error) {
@@ -57,9 +67,9 @@ func NewsFeedRemoveMatchedTag(ctx context.Context, collection data.Collection, u
 	onlyThisTag := bson.M{
 		"userId":      userID,
 		"deleteDate":  0,
-		"origin.type": "TAG",
+		"origin.type": bson.M{"$in": bson.A{"TAG", "COLLECTION"}}, // a Collection's item that lost its Collection is only this tag's now
 		"matchedTags": bson.A{value},
-		"$and":        bson.A{noResponse()},
+		"$and":        bson.A{noResponse(), noCollections()},
 	}
 
 	deleted, err := m.UpdateMany(ctx, onlyThisTag, bson.M{"$set": bson.M{"deleteDate": now, "updateDate": now}})

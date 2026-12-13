@@ -125,3 +125,7 @@ Related and still open: `idx_SearchResult_Notified` indexes `notifiedDate`, whic
 ## A remote profile read is claimed before it is queued
 
 `ClaimRemoteProfileQueue` ([remoteProfileQueued.go](remoteProfileQueued.go)) upserts `{actorId, queuedDate: {$lt: cutoff}}`, so it updates only a row older than the window, and inserts when there is none. Under `idx_RemoteProfileQueued_Actor` (unique on `actorId`), every racing writer but one either misses the filter and has its insert refused, or is refused outright, and reads the duplicate-key error as "someone else claimed it". `actorId` reaches an inserted row from the filter's equality; never repeat it in `$setOnInsert`.
+
+## A tag unfollow must not delete what a saved Collection also brought
+
+`NewsFeedRemoveMatchedTag` soft-deletes an item only when its origin is TAG or COLLECTION (neither is a Following), its only matched tag is the one unfollowed, the User never responded, AND `collectionIds` is absent or empty (`noCollections`: a `$pull` can leave `[]`, so both shapes count). An item a Collection also brought keeps its place and only loses the tag. `idx_NewsFeed_User_CollectionIDs` is the Collection counterpart of `idx_NewsFeed_User_MatchedTags`. `CollectionMember` (`idx_CollectionMember_Actor` unique, `idx_CollectionMember_NextFetch`) is a new collection, so its unique index needed no reconcile; rows are fetch bookkeeping and are hard-deleted. The retention purge (`NewsFeedPurgeTagItems`) still looks only at origin TAG.
