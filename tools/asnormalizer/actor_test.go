@@ -131,3 +131,33 @@ func TestActor_KeepsCanFeaturePolicy(t *testing.T) {
 	delete(actor.Map(), "interactionPolicy")
 	require.NotContains(t, Actor(actor), "interactionPolicy")
 }
+
+// TestActor_KeepsAlsoKnownAs keeps the accounts an actor lists as its other accounts, whether the value is one
+// address, a list, or objects with an id, because a Move is honored only when the new account lists the old one.
+// Entries that are not addresses, repeats, and everything past the limit are dropped; an actor that lists none
+// has no key.  Until this was added the normalizer dropped the property, so no Move could be confirmed.
+func TestActor_KeepsAlsoKnownAs(t *testing.T) {
+
+	actor := func(value any) map[string]any {
+		return Actor(streams.NewDocument(map[string]any{"type": "Person", "id": "https://new.example/users/a", "alsoKnownAs": value}))
+	}
+
+	require.Equal(t, []string{"https://old.example/users/a"}, actor("https://old.example/users/a")["alsoKnownAs"])
+	require.Equal(t, []string{"https://old.example/users/a", "https://older.example/users/a"}, actor([]any{"https://old.example/users/a", "https://older.example/users/a"})["alsoKnownAs"])
+	require.Equal(t, []string{"https://old.example/users/a"}, actor([]any{map[string]any{"id": "https://old.example/users/a"}})["alsoKnownAs"])
+	require.Equal(t, []string{"https://old.example/users/a"}, actor([]any{"https://old.example/users/a", "https://old.example/users/a", 7, true, ""})["alsoKnownAs"], "repeats and values that are not addresses are dropped")
+
+	many := make([]any, 0, 40)
+
+	for index := range 40 {
+		many = append(many, "https://old.example/users/"+string(rune('a'+index%26))+string(rune('a'+index/26)))
+	}
+
+	require.Len(t, actor(many)["alsoKnownAs"], alsoKnownAsMaxValues)
+
+	_, present := actor([]any{})["alsoKnownAs"]
+	require.False(t, present, "an empty list leaves no key")
+
+	_, present = Actor(streams.NewDocument(map[string]any{"type": "Person", "id": "https://new.example/users/a"}))["alsoKnownAs"]
+	require.False(t, present, "an actor that lists none has no key")
+}
