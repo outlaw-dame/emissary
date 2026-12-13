@@ -230,7 +230,7 @@ func newReaderHarness(t *testing.T) *readerHarness {
 		database:     database,
 		fixture:      membershipFixture{t: t, database: database},
 		server:       mongodb.NewServer(database),
-		settings:     model.SavedCollectionReaderSettings{Enabled: true, MaxMembers: 30, MaxPerHost: 5, MaxPages: 2, MaxItems: 20},
+		settings:     model.SavedCollectionReaderSettings{Enabled: true, MaxMembers: 30, MaxPerHost: 5, MaxPages: 2, MaxItems: 20, MaxSaved: 10},
 		clock:        time.Now(),
 		allowPrivate: true,
 		loadTimeout:  5 * time.Second,

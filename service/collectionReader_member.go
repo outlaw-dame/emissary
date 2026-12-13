@@ -105,8 +105,13 @@ func (service *CollectionReader) ReadMember(session data.Session, actorID string
 		return result, derp.Wrap(err, location, "Working out who is reading", actorID)
 	}
 
+	// RULE: One read stores at most MaxSaved posts of an account for any one User, the newest.  The fan-out is
+	// Users times posts, so this is what keeps a spammy account (or a Collection saved by thousands) from
+	// flooding feeds.  The older posts are dropped for good: the stop point moves past them.
+	posts := read.posts[:min(len(read.posts), settings.MaxSaved)]
+
 	// Oldest first, so the feed's own order matches the order they were posted in
-	for _, post := range slices.Backward(read.posts) {
+	for _, post := range slices.Backward(posts) {
 
 		for _, audience := range audiences {
 

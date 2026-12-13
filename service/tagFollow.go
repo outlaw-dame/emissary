@@ -62,9 +62,9 @@ const TagFollowMaxPerUser = 100
 // takes one tag per call; this bounds the htmx step, which takes a list.
 const TagFollowMaxPerRequest = 20
 
-// tagItemRetention is how long a NewsItem that only a followed hashtag brought stays in the feed
-// once nobody has responded to it.  Nothing else ages these out (see queries.NewsFeedPurgeTagItems).
-const tagItemRetention = 14 * 24 * time.Hour
+// indirectItemRetention is how long a NewsItem that only a followed hashtag or a saved Collection brought
+// stays in the feed once nobody has responded to it.  Nothing else ages these out (see queries.NewsFeedPurgeIndirectItems).
+const indirectItemRetention = 14 * 24 * time.Hour
 
 // tagFanOutObjectTypes are the post types that reach a tag's followers.  Activities (a boost, a
 // Like) never do, and neither do actors, tombstones, or collections.
@@ -642,17 +642,18 @@ func orderLike(values []string, reference []string) []string {
 	return result
 }
 
-// PurgeTagItems ages out the NewsItems that only a followed hashtag brought (tagItemRetention), and
-// the backfill ledger rows that no limit counts any more
-func (service *TagFollow) PurgeTagItems(session data.Session, now time.Time) (int64, error) {
+// PurgeIndirectItems ages out the NewsItems that only a followed hashtag or a saved Collection brought
+// (indirectItemRetention), and the backfill ledger rows that no limit counts any more.  It is the one pass over
+// those rows: the Collection reader adds no sweep of its own.
+func (service *TagFollow) PurgeIndirectItems(session data.Session, now time.Time) (int64, error) {
 
-	const location = "service.TagFollow.PurgeTagItems"
+	const location = "service.TagFollow.PurgeIndirectItems"
 
-	cutoff := now.Add(-tagItemRetention).UnixMilli()
-	purged, err := queries.NewsFeedPurgeTagItems(session.Context(), session.Collection("NewsFeed"), cutoff, now.UnixMilli())
+	cutoff := now.Add(-indirectItemRetention).UnixMilli()
+	purged, err := queries.NewsFeedPurgeIndirectItems(session.Context(), session.Collection("NewsFeed"), cutoff, now.UnixMilli())
 
 	if err != nil {
-		return purged, derp.Wrap(err, location, "Purging tag items")
+		return purged, derp.Wrap(err, location, "Purging indirect items")
 	}
 
 	if _, err := queries.TagBackfillPurge(session.Context(), service.backfillLedger(session), now.Add(-tagBackfillRepeatWindow).Unix()); err != nil {

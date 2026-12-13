@@ -90,6 +90,7 @@ const (
 	DomainDataSavedCollectionMaxPerHost = "savedCollectionMaxPerHost" // Accounts read in one cycle from any one remote server
 	DomainDataSavedCollectionMaxPages   = "savedCollectionMaxPages"   // Outbox pages read per account
 	DomainDataSavedCollectionMaxItems   = "savedCollectionMaxItems"   // Outbox items read per account
+	DomainDataSavedCollectionMaxSaved   = "savedCollectionMaxSaved"   // Posts of one account stored for one User in one read
 )
 
 // Defaults and bounds of the saved Collection reader's limits
@@ -104,6 +105,8 @@ const (
 	savedCollectionLimitMaxPages     = 5
 	savedCollectionDefaultMaxItems   = 20
 	savedCollectionLimitMaxItems     = 50
+	savedCollectionDefaultMaxSaved   = 10
+	savedCollectionLimitMaxSaved     = 20
 )
 
 // SavedCollectionReaderSettings are the limits one domain runs the saved Collection reader under
@@ -113,6 +116,7 @@ type SavedCollectionReaderSettings struct {
 	MaxPerHost int  // Accounts read in one cycle from any one remote server
 	MaxPages   int  // Outbox pages read per account
 	MaxItems   int  // Outbox items read per account
+	MaxSaved   int  // Posts of one account stored for one User in one read, newest first, so a spammy account cannot flood a feed
 }
 
 // SavedCollectionReader returns the saved Collection reader's settings for this Domain
@@ -124,6 +128,7 @@ func (domain Domain) SavedCollectionReader() SavedCollectionReaderSettings {
 		MaxPerHost: domainLimit(domain.Data[DomainDataSavedCollectionMaxPerHost], savedCollectionDefaultMaxPerHost, savedCollectionLimitMaxPerHost),
 		MaxPages:   domainLimit(domain.Data[DomainDataSavedCollectionMaxPages], savedCollectionDefaultMaxPages, savedCollectionLimitMaxPages),
 		MaxItems:   domainLimit(domain.Data[DomainDataSavedCollectionMaxItems], savedCollectionDefaultMaxItems, savedCollectionLimitMaxItems),
+		MaxSaved:   domainLimit(domain.Data[DomainDataSavedCollectionMaxSaved], savedCollectionDefaultMaxSaved, savedCollectionLimitMaxSaved),
 	}
 }
 

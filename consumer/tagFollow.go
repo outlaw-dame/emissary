@@ -33,7 +33,7 @@ func RelaySubscriptionSync(factory *service.Factory, session data.Session, args 
 
 // RelaySubscriptionSweep re-sends unaccepted relay Follows, Undoes subscriptions nobody wants, queues
 // a sync for any followed tag with no subscription, and ages out the NewsItems that only a followed
-// tag brought.  It rides the hourly batch, every four hours.
+// tag or a saved Collection brought.  It rides the hourly batch, every four hours.
 func RelaySubscriptionSweep(factory *service.Factory, session data.Session, args mapof.Any) queue.Result {
 
 	const location = "consumer.RelaySubscriptionSweep"
@@ -42,8 +42,8 @@ func RelaySubscriptionSweep(factory *service.Factory, session data.Session, args
 		return queue.Error(derp.Wrap(err, location, "Sweeping relay subscriptions"))
 	}
 
-	if _, err := factory.TagFollow().PurgeTagItems(session, time.Now()); err != nil {
-		return queue.Error(derp.Wrap(err, location, "Purging tag items"))
+	if _, err := factory.TagFollow().PurgeIndirectItems(session, time.Now()); err != nil {
+		return queue.Error(derp.Wrap(err, location, "Purging indirect items"))
 	}
 
 	return queue.Success()

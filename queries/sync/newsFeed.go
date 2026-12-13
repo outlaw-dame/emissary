@@ -89,6 +89,15 @@ func NewsFeed(ctx context.Context, database *mongo.Database) error {
 				SetPartialFilterExpression(bson.M{"deleteDate": 0, "origin.type": "TAG"}),
 		},
 
+		// NewsItems that only a saved Collection brought, oldest first, for the same retention purge
+		"idx_NewsFeed_Collection_CreateDate": mongo.IndexModel{
+			Keys: bson.D{
+				{Key: "createDate", Value: 1},
+			},
+			Options: options.Index().
+				SetPartialFilterExpression(bson.M{"deleteDate": 0, "origin.type": "COLLECTION"}),
+		},
+
 		"idx_NewsFeed_User_Following": mongo.IndexModel{
 			Keys: bson.D{
 				{Key: "userId", Value: 1},
