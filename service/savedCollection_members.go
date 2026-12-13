@@ -172,3 +172,95 @@ func (service *SavedCollection) scanSaves(session data.Session) (map[string][]pr
 	log.Warn().Int("saves", read).Msg("service.SavedCollection.scanSaves: stopped at the per-pass limit; later saves wait for the next pass")
 	return savers, order, nil
 }
+
+// savedMemberMaxOwners bounds how many Collections SourcesFor looks at for one account.  An account that more
+// publications than this list is read for the first ones only; the rest wait for a later change in the data.
+const savedMemberMaxOwners = 1000
+
+// SourcesFor returns the saved Collections that feature one account right now, and the Users who saved each.
+// It answers the same question as MemberActors for a single account, without scanning every save, so the task
+// that reads one account can check what it is about to do.  Membership is decided as MemberActors decides it:
+// by Recommendation.AuthorizedMembers, at the moment of the call.
+func (service *SavedCollection) SourcesFor(session data.Session, actorID string) ([]SavedMemberSource, error) {
+
+	const location = "service.SavedCollection.SourcesFor"
+
+	rows, err := service.recommendationService.Query(session, exp.Equal("actorId", actorID).AndEqual("removedDate", 0), option.MaxRows(savedMemberMaxOwners))
+
+	if err != nil {
+		return nil, derp.Wrap(err, location, "Querying Recommendations", actorID)
+	}
+
+	ownerIDs := make([]primitive.ObjectID, 0, len(rows))
+
+	for _, row := range rows {
+		if !row.UserID.IsZero() && !slices.Contains(ownerIDs, row.UserID) {
+			ownerIDs = append(ownerIDs, row.UserID)
+		}
+	}
+
+	slices.SortFunc(ownerIDs, func(a, b primitive.ObjectID) int { return strings.Compare(a.Hex(), b.Hex()) })
+
+	result := make([]SavedMemberSource, 0, len(ownerIDs))
+
+	for _, ownerID := range ownerIDs {
+
+		saverIDs, err := service.saversOf(session, ownerID.Hex())
+
+		if err != nil {
+			return nil, derp.Wrap(err, location, "Reading savers", ownerID)
+		}
+
+		// A Collection nobody saved is not worth the membership check
+		if len(saverIDs) == 0 {
+			continue
+		}
+
+		owner := model.NewUser()
+
+		if err := service.userService.LoadByID(session, ownerID, &owner); err != nil {
+
+			if derp.IsNotFound(err) {
+				continue
+			}
+
+			return nil, derp.Wrap(err, location, "Loading Collection owner", ownerID)
+		}
+
+		items, found, err := service.recommendationService.AuthorizedMembers(session, &owner)
+
+		if err != nil {
+			return nil, derp.Wrap(err, location, "Reading Collection members", ownerID)
+		}
+
+		if !found || !slices.ContainsFunc(items, func(item model.RecommendationItem) bool { return item.ActorID == actorID }) {
+			continue
+		}
+
+		result = append(result, SavedMemberSource{CollectionID: ownerID.Hex(), OwnerID: ownerID, SaverIDs: saverIDs})
+	}
+
+	return result, nil
+}
+
+// saversOf returns the Users who saved one Collection, reading at most savedMemberMaxSaves of them
+func (service *SavedCollection) saversOf(session data.Session, collectionID string) ([]primitive.ObjectID, error) {
+
+	rows := make([]model.SavedCollection, 0, savedMemberPageSize)
+
+	if err := service.collection(session).Query(&rows, exp.Equal("collectionId", collectionID), option.Fields("userId"), option.SortAsc("_id"), option.MaxRows(savedMemberMaxSaves)); err != nil {
+		return nil, derp.Wrap(err, "service.SavedCollection.saversOf", "Querying saved Collections", collectionID)
+	}
+
+	result := make([]primitive.ObjectID, 0, len(rows))
+	seen := make(map[primitive.ObjectID]bool, len(rows))
+
+	for _, row := range rows {
+		if !row.UserID.IsZero() && !seen[row.UserID] {
+			seen[row.UserID] = true
+			result = append(result, row.UserID)
+		}
+	}
+
+	return result, nil
+}

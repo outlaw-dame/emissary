@@ -1,0 +1,147 @@
+package service
+
+import (
+	"testing"
+	"time"
+
+	"github.com/benpate/hannibal/streams"
+	"github.com/benpate/hannibal/vocab"
+	"github.com/stretchr/testify/require"
+)
+
+const readerTestAuthor = "https://remote.example.com/users/author"
+
+// readerPost returns a post in the shape the client stack yields: no `to` or `cc`, a `visibility` word, and an
+// attributedTo that has been expanded to an actor summary.  changes replaces or (with nil) removes properties.
+func readerPost(changes map[string]any) streams.Document {
+
+	value := map[string]any{
+		vocab.PropertyID:           readerTestAuthor + "/posts/1",
+		vocab.PropertyType:         vocab.ObjectTypeNote,
+		vocab.PropertyAttributedTo: map[string]any{vocab.PropertyID: readerTestAuthor, vocab.PropertyType: vocab.ActorTypePerson},
+		vocab.PropertyInReplyTo:    "",
+		vocab.PropertyPublished:    time.Now().Add(-time.Hour).UTC().Format(time.RFC3339),
+		"visibility":               "public",
+	}
+
+	for key, change := range changes {
+
+		if change == nil {
+			delete(value, key)
+			continue
+		}
+
+		value[key] = change
+	}
+
+	return streams.NewDocument(value)
+}
+
+// TestCollectionPostAllowed keeps exactly the public, original, recent posts of the account itself
+func TestCollectionPostAllowed(t *testing.T) {
+
+	now := time.Now()
+	maxAge := collectionReaderMaxAge
+	stamp := func(at time.Time) string { return at.UTC().Format(time.RFC3339) }
+
+	tests := []struct {
+		name    string
+		changes map[string]any
+		want    bool
+	}{
+		{"a public note", nil, true},
+		{"a public article", map[string]any{vocab.PropertyType: vocab.ObjectTypeArticle}, true},
+		{"a question (a poll)", map[string]any{vocab.PropertyType: vocab.ActivityTypeQuestion}, true},
+		{"a post that still carries `to` Public and no visibility word", map[string]any{"visibility": nil, vocab.PropertyTo: []any{vocab.NamespaceActivityStreamsPublic}}, true},
+
+		{"followers only", map[string]any{"visibility": "private"}, false},
+		{"unlisted", map[string]any{"visibility": "unlisted"}, false},
+		{"direct", map[string]any{"visibility": "direct"}, false},
+		{"no audience at all", map[string]any{"visibility": nil}, false},
+		{"the word wins over a Public `to`", map[string]any{"visibility": "private", vocab.PropertyTo: []any{vocab.NamespaceActivityStreamsPublic}}, false},
+
+		{"a reply", map[string]any{vocab.PropertyInReplyTo: readerTestAuthor + "/posts/0"}, false},
+		{"a boost", map[string]any{vocab.PropertyType: vocab.ActivityTypeAnnounce}, false},
+		{"a Like", map[string]any{vocab.PropertyType: vocab.ActivityTypeLike}, false},
+		{"a tombstone", map[string]any{vocab.PropertyType: vocab.ObjectTypeTombstone}, false},
+		{"a profile", map[string]any{vocab.PropertyType: vocab.ActorTypePerson}, false},
+
+		{"an id on another origin", map[string]any{vocab.PropertyID: "https://evil.example/n/1"}, false},
+		{"the same host on another port", map[string]any{vocab.PropertyID: "https://remote.example.com:8443/posts/1"}, false},
+		{"the same host over http", map[string]any{vocab.PropertyID: "http://remote.example.com/users/author/posts/1"}, false},
+		{"no id", map[string]any{vocab.PropertyID: nil}, false},
+		{"written by someone else", map[string]any{vocab.PropertyAttributedTo: map[string]any{vocab.PropertyID: "https://remote.example.com/users/other"}}, false},
+		{"written by no one", map[string]any{vocab.PropertyAttributedTo: nil}, false},
+
+		{"older than the limit", map[string]any{vocab.PropertyPublished: stamp(now.Add(-maxAge - time.Hour))}, false},
+		{"just inside the limit", map[string]any{vocab.PropertyPublished: stamp(now.Add(-maxAge + time.Hour))}, true},
+		{"dated a week ahead", map[string]any{vocab.PropertyPublished: stamp(now.Add(7 * 24 * time.Hour))}, false},
+		{"dated a minute ahead (clock drift)", map[string]any{vocab.PropertyPublished: stamp(now.Add(time.Minute))}, true},
+		{"dated ten minutes ahead", map[string]any{vocab.PropertyPublished: stamp(now.Add(10 * time.Minute))}, false},
+		{"no date", map[string]any{vocab.PropertyPublished: nil}, false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			require.Equal(t, test.want, CollectionPostAllowed(readerPost(test.changes), readerTestAuthor, now, maxAge))
+		})
+	}
+
+	t.Run("no author to compare with", func(t *testing.T) {
+		require.False(t, CollectionPostAllowed(readerPost(nil), "", now, maxAge))
+	})
+}
+
+// TestBackoffDelay doubles from the base, stops at the ceiling, and cannot overflow
+func TestBackoffDelay(t *testing.T) {
+
+	require.Equal(t, 30*time.Minute, backoffDelay(0), "a count below one is treated as the first failure")
+	require.Equal(t, 30*time.Minute, backoffDelay(-5))
+	require.Equal(t, 30*time.Minute, backoffDelay(1))
+	require.Equal(t, time.Hour, backoffDelay(2))
+	require.Equal(t, 2*time.Hour, backoffDelay(3))
+	require.Equal(t, 4*time.Hour, backoffDelay(4))
+	require.Equal(t, 16*time.Hour, backoffDelay(6))
+	require.Equal(t, 24*time.Hour, backoffDelay(7))
+
+	for _, failures := range []int{20, 64, 1000, 1 << 30} {
+		require.Equal(t, collectionReaderBackoffMax, backoffDelay(failures), "failures: %d", failures)
+	}
+}
+
+// TestJitterQuarter stays within a quarter either way, and does spread
+func TestJitterQuarter(t *testing.T) {
+
+	base := 4 * time.Hour
+	low, high := time.Duration(float64(base)*0.75), time.Duration(float64(base)*1.25)
+	seen := make(map[time.Duration]bool)
+
+	for range 500 {
+		value := jitterQuarter(base)
+		require.GreaterOrEqual(t, value, low)
+		require.LessOrEqual(t, value, high)
+		seen[value] = true
+	}
+
+	require.Greater(t, len(seen), 100, "the same delay every time is no jitter")
+}
+
+// TestReadableActorID refuses anything that is not a plain web address with a host
+func TestReadableActorID(t *testing.T) {
+
+	for _, good := range []string{"https://remote.example/users/a", "http://127.0.0.1:8080/users/a"} {
+		require.True(t, isReadableActorID(good), good)
+	}
+
+	for _, bad := range []string{"", "remote.example/users/a", "ftp://remote.example/a", "file:///etc/passwd", "javascript:alert(1)", "https://", "https://user:pass@remote.example/a", "https://remote.example/a\n", "urn:uuid:1234"} {
+		require.False(t, isReadableActorID(bad), bad)
+	}
+}
+
+// TestActorHost counts a server once, whatever its capitalization
+func TestActorHost(t *testing.T) {
+	require.Equal(t, "remote.example", actorHost("https://Remote.Example/users/a"))
+	require.Equal(t, actorHost("https://remote.example/users/a"), actorHost("https://REMOTE.example/users/b"))
+	require.Equal(t, "127.0.0.1:8080", actorHost("http://127.0.0.1:8080/x"))
+	require.NotEqual(t, actorHost("http://127.0.0.1:8080/x"), actorHost("http://127.0.0.1:8081/x"))
+}
