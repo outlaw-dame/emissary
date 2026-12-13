@@ -150,6 +150,11 @@ func (service *CollectionReader) Enabled() bool {
 // server, however many Collections and Users want them, and it claims each with one atomic update on the
 // account's row, so servers running Index together queue each account once.  A claim that is never finished (the
 // task crashed) frees itself when the lease runs out.
+//
+// With the switch off, Index queues no read and fetches nothing from other servers, but it still runs the
+// rotating reconcile that takes the posts of accounts no longer featured off the feeds that hold them, so an
+// operator who turns the reader off does not strand what it stored.  It skips even that when no
+// Collection-brought post is stored.
 func (service *CollectionReader) Index(session data.Session) (CollectionReaderCycle, error) {
 
 	const location = "service.CollectionReader.Index"
