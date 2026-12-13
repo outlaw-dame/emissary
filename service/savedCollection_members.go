@@ -16,7 +16,7 @@ import (
 // Bounds on one read of every save, so a domain with a great many saves never loads them all at once
 const (
 	savedMemberPageSize = 500   // Saves read per query
-	savedMemberMaxSaves = 10000 // Saves read in one call to MemberActors; anything past this waits for a later cycle
+	savedMemberMaxSaves = 10000 // Saves read in one call to MemberActors; anything past this is not read at all (see MemberActors)
 )
 
 // SavedMember is one account that at least one saved Collection features right now
@@ -46,8 +46,10 @@ type savedState struct {
 // Recommendation.AuthorizedMembers says so (visible to others, and the account's FEP-7aa9 consent is
 // AUTHORIZED).  An account named by several Collections appears once, with every Collection that names it.
 //
-// One call reads at most savedMemberMaxSaves saves, in pages.  Past that, the rest are left for a later call
-// and a warning is logged, so the cost of one pass stays bounded however many saves exist.
+// One call reads at most savedMemberMaxSaves saves, in pages, oldest first.  Every call starts from the oldest
+// again, so saves past the limit are never reached: their Collections get no rows and their members are not read
+// for anyone until older saves go.  A warning is logged each time, so the cost of one pass stays bounded and the
+// gap is visible.  Paging across cycles would need a stored cursor; no domain is near the limit yet.
 func (service *SavedCollection) MemberActors(session data.Session) ([]SavedMember, error) {
 
 	states, err := service.savedStates(session)
@@ -217,7 +219,7 @@ func (service *SavedCollection) scanSaves(session data.Session) (map[string][]pr
 		}
 	}
 
-	log.Warn().Int("saves", read).Msg("service.SavedCollection.scanSaves: stopped at the per-pass limit; later saves wait for the next pass")
+	log.Warn().Int("saves", read).Msg("service.SavedCollection.scanSaves: stopped at the per-pass limit; newer saves are not read")
 	return savers, order, nil
 }
 
