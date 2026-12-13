@@ -156,10 +156,10 @@ func (service *CollectionReader) Enabled() bool {
 // operator who turns the reader off does not strand what it stored.  It skips even that when no
 // Collection-brought post is stored.
 //
-// With the switch on, Index is a no-op on a server where nobody saved a Collection, nothing is stored from one, and
-// no CollectionMember row is left: it makes a few one-row existence reads, writes nothing, queues nothing and asks no
-// other server for anything (see hasWork).  It does the full cycle as soon as there is a save, a stored post or a
-// row to clean up.
+// With the switch on, Index is a no-op only when there is no save, no stored post and no CollectionMember row: it
+// then makes a few one-row existence reads, writes nothing, queues nothing and asks no other server for anything
+// (see hasWork).  If any of the three exists, the whole cycle runs, and that includes reviving gone accounts, which
+// can fetch.
 func (service *CollectionReader) Index(session data.Session) (CollectionReaderCycle, error) {
 
 	const location = "service.CollectionReader.Index"
@@ -290,8 +290,8 @@ func (service *CollectionReader) Index(session data.Session) (CollectionReaderCy
 //   - a CollectionMember row, which deleteIdleRows removes once it has sat idle past its grace period.
 //
 // With the switch off only the stored posts count, because the cycle does nothing else then.  Gone accounts are not
-// a reason to run on their own: with no save, nobody would see a revived account, and every look at one is a request
-// to another server.  The first save wakes it up again.
+// a reason to start a cycle on their own: with no save, nobody would see a revived account, and every look at one is
+// a request to another server.  Once a cycle runs for another reason, though, reviveGone runs in it and can fetch.
 func (service *CollectionReader) hasWork(session data.Session, enabled bool) (bool, error) {
 
 	ctx := session.Context()
