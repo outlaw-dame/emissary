@@ -1,6 +1,7 @@
 package model
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/benpate/rosetta/schema"
@@ -30,4 +31,90 @@ func TestNewsItemSchema(t *testing.T) {
 	}
 
 	tableTest_Schema(t, &s, &activity, table)
+}
+
+// TestNewsItem_AddCollectionIDs adds each id once, ignores blanks, and stops at the bound the schema enforces
+func TestNewsItem_AddCollectionIDs(t *testing.T) {
+
+	newsItem := NewNewsItem()
+
+	if !newsItem.AddCollectionIDs("", "aaa", "bbb", "aaa") {
+		t.Fatal("expected new ids to be reported as added")
+	}
+
+	if got := []string(newsItem.CollectionIDs); len(got) != 2 || got[0] != "aaa" || got[1] != "bbb" {
+		t.Fatalf("unexpected ids: %v", got)
+	}
+
+	if newsItem.AddCollectionIDs("aaa", "bbb", "") {
+		t.Fatal("repeating known ids should report no change")
+	}
+
+	for i := 0; i < NewsItemMaxCollectionIDs+10; i++ {
+		newsItem.AddCollectionIDs(primitiveHex(i))
+	}
+
+	if len(newsItem.CollectionIDs) != NewsItemMaxCollectionIDs {
+		t.Fatalf("expected the list to stop at %d, got %d", NewsItemMaxCollectionIDs, len(newsItem.CollectionIDs))
+	}
+
+	// The bound is the schema's own, so a full list must still normalize
+	if _, err := schema.New(NewsItemSchema()).Validate(&newsItem); err != nil {
+		t.Fatalf("a full list should validate: %v", err)
+	}
+}
+
+// TestNewsItem_RemoveCollectionID removes only the named id
+func TestNewsItem_RemoveCollectionID(t *testing.T) {
+
+	newsItem := NewNewsItem()
+	newsItem.AddCollectionIDs("aaa", "bbb")
+
+	if !newsItem.RemoveCollectionID("aaa") {
+		t.Fatal("expected the id to be removed")
+	}
+
+	if newsItem.RemoveCollectionID("aaa") {
+		t.Fatal("removing it twice should report no change")
+	}
+
+	if got := []string(newsItem.CollectionIDs); len(got) != 1 || got[0] != "bbb" {
+		t.Fatalf("unexpected ids: %v", got)
+	}
+}
+
+// TestNewsItem_IsIndirect covers the origin types that no Following delivered
+func TestNewsItem_IsIndirect(t *testing.T) {
+
+	table := map[string]bool{
+		OriginTypeTag:        true,
+		OriginTypeCollection: true,
+		OriginTypePrimary:    false,
+		OriginTypeReply:      false,
+		OriginTypeAnnounce:   false,
+		OriginTypeLike:       false,
+		OriginTypeDislike:    false,
+		"":                   false,
+	}
+
+	for originType, expected := range table {
+		newsItem := NewNewsItem()
+		newsItem.Origin.Type = originType
+
+		if newsItem.IsIndirect() != expected {
+			t.Errorf("origin %q: expected indirect %v", originType, expected)
+		}
+	}
+
+	newsItem := NewNewsItem()
+	newsItem.Origin.Type = OriginTypeCollection
+
+	if !newsItem.IsFromCollection() || newsItem.IsFromTag() {
+		t.Fatal("a COLLECTION origin is from a collection and not from a tag")
+	}
+}
+
+// primitiveHex returns a distinct 24-character id for the nth test item
+func primitiveHex(n int) string {
+	return fmt.Sprintf("%024x", n+1)
 }

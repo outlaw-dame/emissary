@@ -25,6 +25,7 @@ type NewsItem struct {
 	References          sliceof.Object[OriginLink] `json:"references"  bson:"references,omitempty"`                  // Links to other references to this NewsItem - likes, reposts, or comments that informed us of its existence
 	PrimaryFollowingIDs []primitive.ObjectID       `json:"primaryFollowingIds" bson:"primaryFollowingIds,omitempty"` // Followings that delivered this post as their own (PRIMARY), in any order: what the Newsfeed segments match
 	MatchedTags         sliceof.String             `json:"matchedTags" bson:"matchedTags,omitempty"`                 // Normalized hashtags the User follows that brought this NewsItem ("via #apple"); see TagFollow
+	CollectionIDs       sliceof.String             `json:"collectionIds" bson:"collectionIds,omitempty"`             // Ids (owner UserIDs, as hex) of the saved Collections that brought this NewsItem; see SavedCollection
 	URL                 string                     `json:"url"         bson:"url"`                                   // URL of this NewsItem
 	Context             string                     `json:"context"     bson:"context,omitempty"`                     // The context of this NewsItem (e.g. the conversation thread)
 	InReplyTo           string                     `json:"inReplyTo"   bson:"inReplyTo,omitempty"`                   // URL this message is in reply to
@@ -54,7 +55,7 @@ func NewNewsItem() NewsItem {
 
 // NewsItemFields returns the database fields required to populate a NewsItem
 func NewsItemFields() []string {
-	return []string{"_id", "userId", "socialRole", "origin", "url", "folderId", "matchedTags", "publishDate", "rank", "response", "stateId", "readDate", "quote", "quoteState", "quoteAuthorization", "createDate", "updateDate"}
+	return []string{"_id", "userId", "socialRole", "origin", "url", "folderId", "matchedTags", "collectionIds", "publishDate", "rank", "response", "stateId", "readDate", "quote", "quoteState", "quoteAuthorization", "createDate", "updateDate"}
 }
 
 // Fields returns the database fields required to populate a NewsItem
@@ -134,6 +135,18 @@ func (newsItem NewsItem) NotRead() bool {
 // still TAG, so no followed source has delivered it since
 func (newsItem NewsItem) IsFromTag() bool {
 	return newsItem.Origin.Type == OriginTypeTag
+}
+
+// IsFromCollection returns TRUE if a saved Collection, and no followed source, brought this NewsItem: its
+// origin is still COLLECTION.  A followed hashtag that arrived later adds its name but does not change that.
+func (newsItem NewsItem) IsFromCollection() bool {
+	return newsItem.Origin.Type == OriginTypeCollection
+}
+
+// IsIndirect returns TRUE if no Following delivered this NewsItem: only a followed hashtag or a saved
+// Collection did.  The first Following to deliver it takes the item over.
+func (newsItem NewsItem) IsIndirect() bool {
+	return IsIndirectOrigin(newsItem.Origin.Type)
 }
 
 // HasResponse returns TRUE if the User has responded to this NewsItem (liked, disliked, or boosted it)
@@ -368,6 +381,49 @@ func (newsItem *NewsItem) RemoveMatchedTag(value string) bool {
 
 	changed := len(result) != len(newsItem.MatchedTags)
 	newsItem.MatchedTags = result
+	return changed
+}
+
+// NewsItemMaxCollectionIDs is the most saved Collection ids one NewsItem remembers.  It matches the bound the
+// schema puts on the list, so a post that many saved Collections feature can still be saved.
+const NewsItemMaxCollectionIDs = 64
+
+// AddCollectionIDs adds saved Collection ids to this NewsItem, each once, up to NewsItemMaxCollectionIDs, and
+// returns TRUE if any was new
+func (newsItem *NewsItem) AddCollectionIDs(values ...string) bool {
+
+	changed := false
+
+	for _, value := range values {
+
+		if value == "" || newsItem.CollectionIDs.Contains(value) {
+			continue
+		}
+
+		if len(newsItem.CollectionIDs) >= NewsItemMaxCollectionIDs {
+			break
+		}
+
+		newsItem.CollectionIDs = append(newsItem.CollectionIDs, value)
+		changed = true
+	}
+
+	return changed
+}
+
+// RemoveCollectionID removes one saved Collection id from this NewsItem, and returns TRUE if it was there
+func (newsItem *NewsItem) RemoveCollectionID(value string) bool {
+
+	result := make(sliceof.String, 0, len(newsItem.CollectionIDs))
+
+	for _, existing := range newsItem.CollectionIDs {
+		if existing != value {
+			result = append(result, existing)
+		}
+	}
+
+	changed := len(result) != len(newsItem.CollectionIDs)
+	newsItem.CollectionIDs = result
 	return changed
 }
 

@@ -58,6 +58,16 @@ func NewsFeed(ctx context.Context, database *mongo.Database) error {
 				SetPartialFilterExpression(bson.M{"deleteDate": 0, "matchedTags": bson.M{"$exists": true}}),
 		},
 
+		// The NewsItems that a saved Collection brought, for cleanup when the User unsaves it
+		"idx_NewsFeed_User_CollectionIDs": mongo.IndexModel{
+			Keys: bson.D{
+				{Key: "userId", Value: 1},
+				{Key: "collectionIds", Value: 1},
+			},
+			Options: options.Index().
+				SetPartialFilterExpression(bson.M{"deleteDate": 0, "collectionIds": bson.M{"$exists": true}}),
+		},
+
 		// NewsItems that rely on one FEP-044f stamp, so a Delete of the stamp marks them revoked without a scan:
 		// one User's items when the Delete reaches their inbox, and every User's when a local author revokes
 		// their own stamp.  Partial on the field existing, so the many items that quote nothing add nothing.
