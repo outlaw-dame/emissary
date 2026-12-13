@@ -170,6 +170,11 @@ func PreProcessor(task *queue.Task) error {
 	case service.TaskSavedCollectionIndex, service.TaskSavedCollectionMember, service.TaskSavedCollectionReconcile:
 		task.Priority = 512
 
+	// An account on Recommends lists moved.  Signed, so it waits in storage; the old row is hidden as
+	// ineligible until it runs, so a few minutes late costs nothing.
+	case service.TaskRecommendationFollowMove:
+		task.Priority = 512
+
 	case "ReindexActivityStream":
 		task.Priority = 512
 

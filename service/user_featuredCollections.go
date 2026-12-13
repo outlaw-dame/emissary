@@ -120,4 +120,10 @@ func (service *User) reconcileSavedCollections(session data.Session, user *model
 	if user.NoRecommend || !user.IsPublic || !user.IsPublication() || (user.MovedTo != "") || user.IsDeleted() {
 		service.recommendationService.ReconcileFeaturing(session, user.ActivityPubURL())
 	}
+
+	// A User who moved is replaced, on every list that names them, by the account they moved to (once that
+	// account agrees).  Queued on every save while moved, so a lost task is queued again.
+	if (user.MovedTo != "") && !user.IsDeleted() {
+		service.recommendationService.QueueFollowMove(session, user.ActivityPubURL())
+	}
 }

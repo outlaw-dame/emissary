@@ -8,7 +8,6 @@ import (
 	"github.com/EmissarySocial/emissary/tools/ascache"
 	"github.com/benpate/data"
 	"github.com/benpate/derp"
-	"github.com/benpate/hannibal/streams"
 	"github.com/benpate/rosetta/mapof"
 	"github.com/benpate/turbine/queue"
 )
@@ -45,9 +44,13 @@ func ReceiveActivityPubMove(factory *service.Factory, session data.Session, args
 	// RULE: the target must back-reference the moving actor via `alsoKnownAs`. Without this, ANY actor
 	// could redirect all of another actor's local followers to an arbitrary destination -- a
 	// follower-hijack primitive. The Move only proceeds if the target claims the origin as an alias.
-	if !targetClaimsActor(target, actorURL) {
+	if !service.TargetClaimsActor(target, actorURL) {
 		return queue.Failure(derp.Forbidden(location, "Target actor does not claim the moving actor in alsoKnownAs", "actor: "+actorURL, "target: "+targetURL))
 	}
+
+	// The old account may be named on Recommends lists.  Only the old actor is queued: the task reads both
+	// accounts again itself, so nothing in this activity is trusted past this point.
+	factory.Recommendation().QueueFollowMove(session, actorURL)
 
 	// Try to update all "Following" records that point to the old Actor URL
 	followingService := factory.Following()
@@ -94,25 +97,4 @@ func migrateOrBlockFollowing(session data.Session, ruleService *service.Rule, fo
 	}
 
 	return followingService.Move(session, &following, targetURL)
-}
-
-// targetClaimsActor reports whether the target actor's `alsoKnownAs` back-references the moving actor,
-// which is the target's proof of consent to receive the Move. `alsoKnownAs` may be a single value or a
-// list; a bare-string alias is read from its String(), an object alias from its ID().
-func targetClaimsActor(target streams.Document, actorURL string) bool {
-
-	for alias := range target.Get("alsoKnownAs").Range() {
-
-		value := alias.ID()
-
-		if value == "" {
-			value = alias.String()
-		}
-
-		if value == actorURL {
-			return true
-		}
-	}
-
-	return false
 }
