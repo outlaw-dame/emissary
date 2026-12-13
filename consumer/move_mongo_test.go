@@ -75,9 +75,9 @@ func TestReceiveActivityPubMove_QueuesTheListReplacementOnlyWhenTheNewAccountAgr
 
 	t.Run("AgreeingAccountQueuesTheSwap", func(t *testing.T) {
 		result, queued := move(remote.URL + "/users/agrees")
+		require.Equal(t, []string{oldActor}, queued, "the swap is queued for the old account, and only for it")
 		require.NoError(t, result.Error)
 		require.Equal(t, queue.ResultStatusSuccess, result.Status)
-		require.Equal(t, []string{oldActor}, queued, "only the old account is named")
 	})
 
 	t.Run("AccountThatDoesNotClaimTheOldOneQueuesNothing", func(t *testing.T) {
