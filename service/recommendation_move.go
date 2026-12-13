@@ -74,7 +74,9 @@ func moveRetryDelay(attempt int) time.Duration {
 	attempt = min(max(attempt, 1), recommendationMoveMaxRetries)
 	delay := recommendationMoveRetryBase << (attempt - 1)
 
-	return time.Duration(float64(delay) * (0.8 + 0.4*rand.Float64()))
+	factor := 0.8 + (rand.Float64() * 0.4) // #nosec G404 -- spreads retries, not a secret
+
+	return time.Duration(float64(delay) * factor)
 }
 
 /******************************************
