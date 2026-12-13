@@ -81,24 +81,24 @@ func TestNewsFeedCollectionChecks(t *testing.T) {
 	require.NoError(t, err)
 
 	// Never checked comes first, then the longest ago; one checked since the cutoff is left alone
-	url, err := NewsFeedNextCollectionCheck(ctx, collection, 5000)
+	url, err := NewsFeedNextCollectionCheck(ctx, collection, 5000, nil)
 	require.NoError(t, err)
 	require.Equal(t, fresh, url)
 
 	require.NoError(t, NewsFeedMarkCollectionChecked(ctx, collection, fresh, 8000))
 
-	url, err = NewsFeedNextCollectionCheck(ctx, collection, 5000)
+	url, err = NewsFeedNextCollectionCheck(ctx, collection, 5000, nil)
 	require.NoError(t, err)
 	require.Equal(t, stale, url, "both copies of the first post were marked")
 
 	require.NoError(t, NewsFeedMarkCollectionChecked(ctx, collection, stale, 8000))
 
-	url, err = NewsFeedNextCollectionCheck(ctx, collection, 5000)
+	url, err = NewsFeedNextCollectionCheck(ctx, collection, 5000, nil)
 	require.NoError(t, err)
 	require.Empty(t, url, "everything a Collection brought has been checked since the cutoff")
 
 	// A later cutoff brings the longest-ago checks back round first, and not the one checked last
-	url, err = NewsFeedNextCollectionCheck(ctx, collection, 8500)
+	url, err = NewsFeedNextCollectionCheck(ctx, collection, 8500, nil)
 	require.NoError(t, err)
 	require.Contains(t, []string{fresh, stale}, url)
 
@@ -124,4 +124,35 @@ func TestNewsFeedCollectionChecks(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, removed)
 	require.NoError(t, NewsFeedMarkCollectionChecked(ctx, collection, "", 1))
+}
+
+// TestNewsFeedNextCollectionCheckSkipsHosts leaves out the hosts it is told to, matching the whole host (not a
+// longer name that starts with it), without regard to case, and through credentials in the address
+func TestNewsFeedNextCollectionCheckSkipsHosts(t *testing.T) {
+
+	database := newWatchTestDatabase(t)
+	require.NoError(t, indexsync.NewsFeed(context.Background(), database))
+	collection := mongodb.NewSession(database).Collection("NewsFeed")
+	ctx := context.Background()
+
+	_, err := database.Collection("NewsFeed").InsertMany(ctx, []any{
+		newsRow("https://a.example/1", "COLLECTION", 0, bson.M{"collectionCheckDate": 1}),
+		newsRow("https://A.example:8443/2", "COLLECTION", 0, bson.M{"collectionCheckDate": 2}),
+		newsRow("https://me@a.example/3", "COLLECTION", 0, bson.M{"collectionCheckDate": 3}),
+		newsRow("https://a.example.evil.test/4", "COLLECTION", 0, bson.M{"collectionCheckDate": 4}),
+		newsRow("https://b.example/5", "COLLECTION", 0, bson.M{"collectionCheckDate": 5}),
+	})
+	require.NoError(t, err)
+
+	url, err := NewsFeedNextCollectionCheck(ctx, collection, 100, []string{"a.example"})
+	require.NoError(t, err)
+	require.Equal(t, "https://A.example:8443/2", url, "a different port is a different host")
+
+	url, err = NewsFeedNextCollectionCheck(ctx, collection, 100, []string{"a.example", "a.example:8443"})
+	require.NoError(t, err)
+	require.Equal(t, "https://a.example.evil.test/4", url, "credentials do not hide a skipped host, and a longer name is not the same host")
+
+	url, err = NewsFeedNextCollectionCheck(ctx, collection, 100, []string{"A.EXAMPLE", "a.example:8443", "a.example.evil.test", "b.example"})
+	require.NoError(t, err)
+	require.Empty(t, url)
 }

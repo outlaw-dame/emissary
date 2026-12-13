@@ -1,6 +1,9 @@
 package service
 
 import (
+	"net/url"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/EmissarySocial/emissary/queries"
@@ -25,8 +28,11 @@ const (
 // one is looked at within a cycle or two), at most collectionReaderRecheckMax of them, each at most once per
 // collectionReaderRecheckEvery.  A 404 or 410, a Tombstone, or a document that is no longer addressed to the
 // public takes the post off.  A refusal (401, 403) or any other failure leaves it, since the server may only be
-// unwell, and it is looked at again on its next turn.  A 429 ends the cycle's checks at once, and so does running
-// past collectionReaderRecheckBudget or the end of the session.  The documents are
+// unwell, and it is looked at again on its next turn.  No host is asked about more than the settings' MaxPerHost
+// posts in one cycle, so a server that stored many posts is not hit with all of them at once.  A 429 puts that
+// post to the back of the line (it waits its six hours, or as long as Retry-After asks, up to a day) and the
+// host is left alone for the rest of the cycle, so a server that throttles cannot keep its posts at the front.
+// Running past the time budget or the end of the session ends the cycle's checks.  The documents are
 // read as the application, through the same client the reader uses, so what the client cached may be served
 // until its cache expires.
 //
@@ -43,14 +49,24 @@ func (service *CollectionReader) recheckPosts(session data.Session, now int64) (
 	withdrawn := 0
 	failures := 0
 	started := time.Now()
+	budget := collectionReaderRecheckBudget
+
+	if service.recheckBudget > 0 {
+		budget = service.recheckBudget
+	}
+
+	perHost := max(service.settings().MaxPerHost, 1)
+	asked := make(map[string]int)
+	skipHosts := make([]string, 0)
 
 	for checked < collectionReaderRecheckMax {
 
-		if (time.Since(started) >= collectionReaderRecheckBudget) || (session.Context().Err() != nil) {
+		// Checked before every fetch, so a slow host costs the cycle at most the one fetch that ran over
+		if (time.Since(started) >= budget) || (session.Context().Err() != nil) {
 			break
 		}
 
-		url, err := queries.NewsFeedNextCollectionCheck(session.Context(), newsFeed, cutoff)
+		url, err := queries.NewsFeedNextCollectionCheck(session.Context(), newsFeed, cutoff, skipHosts)
 
 		if err != nil {
 			derp.Report(derp.Wrap(err, location, "Finding a post to check"))
@@ -63,13 +79,29 @@ func (service *CollectionReader) recheckPosts(session data.Session, now int64) (
 		}
 
 		checked++
+		host := postHost(url)
+		asked[host]++
+
+		if asked[host] >= perHost {
+			skipHosts = append(skipHosts, host)
+		}
+
 		exists, err := service.postStillShown(url)
+		stamp := now
 
 		if err != nil {
 
-			// The host is throttling, which every other post on it would meet too
-			if isTooMany, _ := derp.IsTooManyRequests(err); isTooMany {
-				break
+			// The host is throttling, which every other post on it would meet too.  This post still has its
+			// turn (a post left at the front would be the first one asked for in every cycle), and the host is
+			// not asked again until the next one.
+			if isTooMany, delay := derp.IsTooManyRequests(err); isTooMany {
+
+				if !slices.Contains(skipHosts, host) {
+					skipHosts = append(skipHosts, host)
+				}
+
+				delay = min(delay, collectionReaderBackoffMax)
+				stamp = now + max(int64((delay-collectionReaderRecheckEvery)/time.Second), 0)
 			}
 
 			failures++
@@ -94,7 +126,7 @@ func (service *CollectionReader) recheckPosts(session data.Session, now int64) (
 
 		// Whatever the answer, the post has had its turn: a post that cannot be reached is not asked for again
 		// until the others have been
-		if err := queries.NewsFeedMarkCollectionChecked(session.Context(), newsFeed, url, now); err != nil {
+		if err := queries.NewsFeedMarkCollectionChecked(session.Context(), newsFeed, url, stamp); err != nil {
 			derp.Report(derp.Wrap(err, location, "Recording a check", url))
 			break
 		}
@@ -105,6 +137,19 @@ func (service *CollectionReader) recheckPosts(session data.Session, now int64) (
 	}
 
 	return checked, withdrawn
+}
+
+// postHost returns the host (and port) a stored post is served from, in lower case.  An address that cannot be
+// read gives an empty host, which is counted like any other.
+func postHost(address string) string {
+
+	parsed, err := url.Parse(address)
+
+	if err != nil {
+		return ""
+	}
+
+	return strings.ToLower(parsed.Host)
 }
 
 // postStillShown returns FALSE when a stored post's author deleted it or made it private since it was stored.  Any

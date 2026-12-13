@@ -13,6 +13,7 @@ import (
 	mongodb "github.com/benpate/data-mongo"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
 // oneServer puts every account on the same server, for tests that are not about the per-server cap
@@ -325,4 +326,28 @@ func TestCollectionMember_DueIsOldestFirstAndChunked(t *testing.T) {
 	known, err := CollectionMemberKnown(ctx, collection, ids)
 	require.NoError(t, err)
 	require.Len(t, known, 2500)
+}
+
+// TestCollectionMember_FinishNeverMatchesARowWithNoOwner checks that a finish with no token writes nothing, even
+// to a row that holds an empty token (which only a stray write could leave)
+func TestCollectionMember_FinishNeverMatchesARowWithNoOwner(t *testing.T) {
+
+	database := newWatchTestDatabase(t)
+	require.NoError(t, indexsync.CollectionMember(context.Background(), database))
+	collection := mongodb.NewSession(database).Collection("CollectionMember")
+	ctx := context.Background()
+
+	const actor = "https://remote.example/users/stray"
+
+	_, err := database.Collection("CollectionMember").InsertOne(ctx, bson.M{"_id": primitive.NewObjectID(), "actorId": actor, "leaseOwner": "", "leaseUntil": 9000, "failures": 1, "nextFetch": 1})
+	require.NoError(t, err)
+
+	written, err := CollectionMemberFinish(ctx, collection, actor, "", bson.M{"failures": 7})
+	require.NoError(t, err)
+	require.False(t, written)
+
+	var row bson.M
+	require.NoError(t, database.Collection("CollectionMember").FindOne(ctx, bson.M{"actorId": actor}).Decode(&row))
+	require.EqualValues(t, 1, row["failures"], "nothing was written")
+	require.EqualValues(t, 9000, row["leaseUntil"], "and the lease was not released")
 }

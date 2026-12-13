@@ -298,6 +298,7 @@ func TestCollectionReader_StoredPostsThatWentAwayAreTakenOff(t *testing.T) {
 func TestCollectionReader_RecheckLooksAtAFewPostsPerCycle(t *testing.T) {
 
 	harness, fed := recheckHarness(t)
+	harness.settings.MaxPerHost = collectionReaderRecheckMax + 20
 	harness.settings.MaxItems = collectionReaderRecheckMax + 20
 	harness.settings.MaxSaved = collectionReaderRecheckMax + 20
 	names := make([]string, 0, collectionReaderRecheckMax+5)
@@ -346,7 +347,7 @@ func TestCollectionReader_RecheckStopsWhenAHostFails(t *testing.T) {
 }
 
 // TestCollectionReader_RecheckStopsOnTooManyRequests has the host throttle the first check, and checks that no
-// other post is asked for and the throttled one keeps its place in line
+// other post on it is asked for in that cycle, and that the throttled post waits its turn like any other
 func TestCollectionReader_RecheckStopsOnTooManyRequests(t *testing.T) {
 
 	harness, fed := recheckHarness(t)
@@ -360,8 +361,150 @@ func TestCollectionReader_RecheckStopsOnTooManyRequests(t *testing.T) {
 	cycle, _ := harness.cycle()
 	require.Equal(t, 1, cycle.Rechecked)
 	require.Zero(t, cycle.Withdrawn)
-	require.Equal(t, hits+1, fed.total(), "one request, and then the cycle's checks ended")
+	require.Equal(t, hits+1, fed.total(), "one request, and then the host was left alone")
 	require.Len(t, harness.newsItems(harness.savers["reader"]), 3)
+
+	stamped := 0
+
+	for _, item := range harness.newsItems(harness.savers["reader"]) {
+		if item.CollectionCheckDate == harness.clock.Unix() {
+			stamped++
+		}
+	}
+
+	require.Equal(t, 1, stamped, "the throttled post had its turn")
+}
+
+// setCheckDates puts the posts at the given places in the recheck line (lower goes first)
+func setCheckDates(t *testing.T, harness *readerHarness, fed *fedServer, dates map[string]int64) {
+
+	t.Helper()
+
+	for name, date := range dates {
+		_, err := harness.database.Collection("NewsFeed").UpdateMany(context.Background(), bson.M{"url": fed.actorID("alice") + "/posts/" + name}, bson.M{"$set": bson.M{"collectionCheckDate": date}})
+		require.NoError(t, err)
+	}
+}
+
+// TestCollectionReader_AThrottledPostDoesNotBlockTheLine has three posts that answer 429 at the head of the line
+// and three deleted posts behind them, and checks that the deleted ones are found within a few cycles: the
+// throttled posts take their turn at the back instead of being asked for first every time
+func TestCollectionReader_AThrottledPostDoesNotBlockTheLine(t *testing.T) {
+
+	harness, fed := recheckHarness(t)
+	storePosts(t, harness, fed, "a", "b", "c", "d", "e", "f")
+
+	for _, name := range []string{"d", "e", "f"} {
+		fed.status("/users/alice/posts/"+name, 429, map[string]string{"Retry-After": "60"})
+	}
+
+	for _, name := range []string{"a", "b", "c"} {
+		fed.status("/users/alice/posts/"+name, 404, nil)
+	}
+
+	setCheckDates(t, harness, fed, map[string]int64{"d": 1, "e": 2, "f": 3, "a": 4, "b": 5, "c": 6})
+
+	for range 4 {
+		harness.clock = harness.clock.Add(collectionReaderRecheckEvery + time.Hour)
+		harness.cycle()
+	}
+
+	require.Equal(t, []string{
+		fed.actorID("alice") + "/posts/d",
+		fed.actorID("alice") + "/posts/e",
+		fed.actorID("alice") + "/posts/f",
+	}, harness.newsURLs(harness.savers["reader"]), "the deleted posts were found behind the throttled ones")
+}
+
+// TestCollectionReader_ARetryAfterKeepsAPostAwayLonger checks that a post whose host asked for a long wait is not
+// asked for again until then, and that a wait longer than a day is held to a day
+func TestCollectionReader_ARetryAfterKeepsAPostAwayLonger(t *testing.T) {
+
+	harness, fed := recheckHarness(t)
+	storePosts(t, harness, fed, "a")
+	fed.status("/users/alice/posts/a", 429, map[string]string{"Retry-After": "604800"})
+
+	cycle, _ := harness.cycle()
+	require.Equal(t, 1, cycle.Rechecked)
+
+	item := harness.newsItems(harness.savers["reader"])[0]
+	require.Equal(t, harness.clock.Add(collectionBackoffForRecheck()).Unix(), item.CollectionCheckDate, "held to a day, counted from the check")
+
+	harness.clock = harness.clock.Add(collectionReaderBackoffMax - time.Hour)
+	cycle, _ = harness.cycle()
+	require.Zero(t, cycle.Rechecked, "still waiting")
+
+	harness.clock = harness.clock.Add(collectionReaderRecheckEvery + 2*time.Hour)
+	cycle, _ = harness.cycle()
+	require.Equal(t, 1, cycle.Rechecked, "its wait is over")
+}
+
+// collectionBackoffForRecheck is how far past the check a throttled post's date is put: the longest wait, less the
+// interval every post waits anyway
+func collectionBackoffForRecheck() time.Duration {
+	return collectionReaderBackoffMax - collectionReaderRecheckEvery
+}
+
+// TestCollectionReader_RecheckSpreadsAcrossHosts checks that one cycle asks one host about at most MaxPerHost
+// posts, that the rest of its posts are looked at in the cycles after, and that another host's posts are not held back
+func TestCollectionReader_RecheckSpreadsAcrossHosts(t *testing.T) {
+
+	harness, fed := recheckHarness(t)
+	harness.settings.MaxPerHost = 3
+	other := newFedServer(t)
+
+	harness.feature("paper", other.actorID("bob"))
+	harness.publish(fed, "alice", 10, onePost("a"), onePost("b"), onePost("c"), onePost("d"), onePost("e"), onePost("f"), onePost("g"))
+	harness.publish(other, "bob", 10, onePost("x"), onePost("y"))
+
+	_, reads := harness.runAll()
+	require.Len(t, reads, 2)
+	require.Len(t, harness.newsItems(harness.savers["reader"]), 9)
+
+	harness.clock = harness.clock.Add(collectionReaderRecheckEvery + time.Hour)
+
+	hits, otherHits := fed.total(), other.total()
+	cycle, _ := harness.cycle()
+	require.Equal(t, 5, cycle.Rechecked, "three posts of the first host and both of the second")
+	require.Equal(t, 3, fed.total()-hits)
+	require.Equal(t, 2, other.total()-otherHits)
+
+	cycle, _ = harness.cycle()
+	require.Equal(t, 3, cycle.Rechecked)
+
+	cycle, _ = harness.cycle()
+	require.Equal(t, 1, cycle.Rechecked, "the last of the first host")
+
+	cycle, _ = harness.cycle()
+	require.Zero(t, cycle.Rechecked)
+}
+
+// TestCollectionReader_RecheckStopsWhenTheTimeIsUp makes every check slow and gives the cycle a short budget, and
+// checks that it ends the checks at the budget, and that the posts it left are checked in the next cycle
+func TestCollectionReader_RecheckStopsWhenTheTimeIsUp(t *testing.T) {
+
+	harness, fed := recheckHarness(t)
+	harness.settings.MaxPerHost = 50
+	names := make([]string, 0, 20)
+
+	for index := range 20 {
+		names = append(names, fmt.Sprintf("p%02d", index))
+	}
+
+	storePosts(t, harness, fed, names...)
+	fed.slow(40 * time.Millisecond)
+	harness.reader.recheckBudget = 150 * time.Millisecond
+
+	cycle, _ := harness.cycle()
+	require.Positive(t, cycle.Rechecked)
+	require.Less(t, cycle.Rechecked, 10, "the budget ended the cycle's checks")
+
+	left := 20 - cycle.Rechecked
+	fed.slow(0)
+	harness.reader.recheckBudget = 0
+
+	cycle, _ = harness.cycle()
+	require.Equal(t, left, cycle.Rechecked)
 }
 
 // TestCollectionReader_RecheckDoesNothingWithTheSwitchOff checks that a domain that turned the reader off sends no

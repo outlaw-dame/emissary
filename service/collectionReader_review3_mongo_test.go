@@ -50,8 +50,17 @@ func TestCollectionReader_AFailedReadLetsGoOfTheLease(t *testing.T) {
 	require.Zero(t, row.LeaseUntil)
 	require.Zero(t, row.LastFetched, "and wrote nothing about the read")
 
-	// The queue's retry now reads
+	// The failure counts like any other: the account waits out the first backoff before it is read again
+	require.Equal(t, 1, row.Failures)
+	require.Equal(t, harness.clock.Add(backoffDelay(1)).Unix(), row.NextFetch)
+
 	read := harness.run(tasks[0])
+	require.True(t, read.Skipped, "the queue's retry finds the account not due")
+
+	harness.clock = harness.clock.Add(backoffDelay(1) + time.Second)
+	_, tasks = harness.cycle()
+	require.Len(t, tasks, 1)
+	read = harness.run(tasks[0])
 	require.False(t, read.Skipped)
 	require.Equal(t, 1, read.Saved)
 	require.Len(t, harness.newsItems(harness.savers["reader"]), 1)
@@ -281,4 +290,148 @@ func TestRemoteProfileMarkLooked_OnlyStampsGoneProfiles(t *testing.T) {
 	actorIDs, err = queries.RemoteProfileGoneActors(ctx, remote, 400, 10)
 	require.NoError(t, err)
 	require.Equal(t, []string{"https://a.example/second"}, actorIDs)
+}
+
+// TestCollectionReader_AMemberRevivedInTheFirstWeekIsReadAgain has a member's server say 410 and answer again a
+// day later, well inside the week an unused row is kept, and checks that the member's row is not left gone: the
+// next cycles read the account and store its posts
+func TestCollectionReader_AMemberRevivedInTheFirstWeekIsReadAgain(t *testing.T) {
+
+	harness := newReaderHarness(t)
+	fed := newFedServer(t)
+	alice := fed.actorID("alice")
+
+	harness.owner("paper")
+	harness.saver("reader")
+	harness.save("reader", "paper")
+	harness.feature("paper", alice)
+	harness.publish(fed, "alice", 10, onePost("a"))
+	fed.status("/users/alice", 410, nil)
+
+	_, reads := harness.runAll()
+	require.Len(t, reads, 1)
+	require.True(t, reads[0].Failed)
+	require.True(t, harness.row(alice).IsGone())
+
+	// The account comes back
+	harness.publish(fed, "alice", 10, onePost("a"))
+	harness.clock = harness.clock.Add(collectionReaderReviveEvery + time.Hour)
+
+	cycle, _ := harness.cycle()
+	require.Equal(t, 1, cycle.Revived)
+	require.Len(t, harness.sourcesFor(alice), 1, "back on the list")
+
+	harness.clock = harness.clock.Add(time.Hour)
+	_, reads = harness.runAll()
+	require.Len(t, reads, 1, "and read again")
+	require.False(t, reads[0].Failed)
+	require.False(t, harness.row(alice).IsGone())
+	require.Len(t, harness.newsItems(harness.savers["reader"]), 1)
+}
+
+// TestCollectionReader_AWithdrawnMemberKeepsItsGoneRow has a gone account answer with a document that opts out,
+// and checks that its row is left alone: it is not read again
+func TestCollectionReader_AWithdrawnMemberKeepsItsGoneRow(t *testing.T) {
+
+	harness := newReaderHarness(t)
+	fed := newFedServer(t)
+	alice := fed.actorID("alice")
+
+	harness.owner("paper")
+	harness.saver("reader")
+	harness.save("reader", "paper")
+	harness.feature("paper", alice)
+	harness.publish(fed, "alice", 10, onePost("a"))
+	fed.status("/users/alice", 410, nil)
+	harness.runAll()
+
+	fed.serve("/users/alice", mapof.Any{"id": alice, "type": "Person", "outbox": alice + "/outbox", "discoverable": false, "indexable": false})
+	harness.clock = harness.clock.Add(collectionReaderReviveEvery + time.Hour)
+
+	cycle, _ := harness.cycle()
+	require.Zero(t, cycle.Revived, "an account that opted out is not counted as back")
+	require.True(t, harness.row(alice).IsGone())
+}
+
+// TestCollectionReader_ACarriedAccountDoesNotReconcileItsCollection reads an account that its Collection still
+// carries while another account that the Collection dropped has posts in the savers' feeds, and checks that the
+// read does not reconcile the Collection (the rotating check does that), so the other account's posts stay
+func TestCollectionReader_ACarriedAccountDoesNotReconcileItsCollection(t *testing.T) {
+
+	harness := newReaderHarness(t)
+	fed := newFedServer(t)
+	alice := fed.actorID("alice")
+	bob := fed.actorID("bob")
+
+	harness.owner("paper")
+	harness.saver("reader")
+	harness.save("reader", "paper")
+	harness.feature("paper", alice)
+	harness.feature("paper", bob)
+	harness.publish(fed, "alice", 10, onePost("a1"))
+	harness.publish(fed, "bob", 10, onePost("b1"))
+
+	_, reads := harness.runAll()
+	require.Len(t, reads, 2)
+	require.Len(t, harness.newsItems(harness.savers["reader"]), 2)
+
+	// Bob leaves the list, and nothing has reconciled yet
+	_, err := harness.database.Collection("Recommendation").UpdateMany(context.Background(), bson.M{"actorId": bob}, bson.M{"$set": bson.M{"removedDate": 5}})
+	require.NoError(t, err)
+	require.Empty(t, harness.sourcesFor(bob))
+
+	harness.publish(fed, "alice", 10, onePost("a2"), onePost("a1"))
+	harness.clock = harness.clock.Add(collectionReaderCadence + time.Hour)
+
+	read, err := harness.reader.ReadMember(harness.plainSession(), alice)
+	require.NoError(t, err)
+	require.Equal(t, 1, read.Saved)
+	require.Contains(t, harness.newsURLs(harness.savers["reader"]), bob+"/posts/b1", "this read left the Collection's other accounts to the rotating check")
+}
+
+// TestCollectionReader_ARepeatingFaultBacksOffLonger makes the same read fail on three cycles in a row (its session
+// runs out while it saves), and checks that the wait grows each time and the account is not offered to the queue
+// again before it is over
+func TestCollectionReader_ARepeatingFaultBacksOffLonger(t *testing.T) {
+
+	harness := newReaderHarness(t)
+	fed := newFedServer(t)
+	alice := fed.actorID("alice")
+
+	harness.owner("paper")
+	harness.saver("reader")
+	harness.save("reader", "paper")
+	harness.feature("paper", alice)
+	harness.publish(fed, "alice", 10, onePost("a"))
+
+	for attempt := 1; attempt <= 3; attempt++ {
+
+		_, tasks := harness.cycle()
+		require.Len(t, tasks, 1, "attempt %d", attempt)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		session, err := harness.server.Session(ctx)
+		require.NoError(t, err)
+
+		harness.reader.afterAudiences = cancel
+		_, err = harness.reader.ReadMember(session, alice)
+		require.Error(t, err)
+		cancel()
+
+		row := harness.row(alice)
+		require.Equal(t, attempt, row.Failures)
+		require.Equal(t, harness.clock.Add(backoffDelay(attempt)).Unix(), row.NextFetch)
+
+		// Until the wait is over, no cycle offers the account
+		_, tasks = harness.cycle()
+		require.Empty(t, tasks)
+
+		harness.clock = harness.clock.Add(backoffDelay(attempt) + time.Second)
+	}
+
+	harness.reader.afterAudiences = nil
+	_, reads := harness.runAll()
+	require.Len(t, reads, 1)
+	require.Equal(t, 1, reads[0].Saved)
+	require.Zero(t, harness.row(alice).Failures, "a good read clears the count")
 }

@@ -43,19 +43,26 @@ type CollectionMemberRead struct {
 // untouched and are worth the queue trying again: the database failing.
 func (service *CollectionReader) ReadMember(session data.Session, actorID string) (CollectionMemberRead, error) {
 
-	var owner string
-	result, err := service.readMember(session, actorID, &owner)
+	var held heldRow
+	result, err := service.readMember(session, actorID, &held)
 
-	// RULE: A read that fails after it took the row, and so leaves it untouched, lets go of the lease.  Otherwise
-	// the queue's retry would find the row held, do nothing and report success, and the account would wait out
-	// the lease.  The release is conditional on the token, so a row that a finish or a later task owns is left alone.
-	// The read may have failed because its own deadline ran out, so the release gets a short one of its own.
-	if (err != nil) && (owner != "") {
+	// RULE: A read that fails after it took the row, and so leaves it untouched, lets go of the lease and takes
+	// the same backoff as any other failed read.  Otherwise the queue's retry would find the row held, do nothing
+	// and report success, and the account would wait out the lease; and a fault that repeats for one account
+	// would be retried by every Index cycle with no wait at all.  The queue's retry then finds the account not
+	// due, which is right: the row owns the retry clock.  The release is conditional on the token, so a row that
+	// a finish or a later task owns is left alone.  The read may have failed because its own deadline ran out, so
+	// the release gets a short one of its own.
+	if (err != nil) && (held.owner != "") {
 
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(session.Context()), collectionReaderReleaseTimeout)
 		defer cancel()
 
-		if _, releaseErr := queries.CollectionMemberFinish(ctx, service.collection(session), actorID, owner, nil); releaseErr != nil {
+		failures := held.failures + 1
+		delay := service.jitter(backoffDelay(failures))
+		changes := bson.M{"failures": failures, "nextFetch": service.now().Add(delay).Unix()}
+
+		if _, releaseErr := queries.CollectionMemberFinish(ctx, service.collection(session), actorID, held.owner, changes); releaseErr != nil {
 			derp.Report(derp.Wrap(releaseErr, "service.CollectionReader.ReadMember", "Letting go of the lease", actorID))
 		}
 	}
@@ -63,9 +70,16 @@ func (service *CollectionReader) ReadMember(session data.Session, actorID string
 	return result, err
 }
 
-// readMember is ReadMember's work.  Once the task has taken the row it stores the lease token in `leaseOwner`,
+// heldRow is what ReadMember needs to let go of a row after a failed read: the lease token the task took, and
+// how many reads of the account had failed in a row before this one
+type heldRow struct {
+	owner    string
+	failures int
+}
+
+// readMember is ReadMember's work.  Once the task has taken the row it records the lease token in `held`,
 // so the caller can let go of the lease when the read fails.
-func (service *CollectionReader) readMember(session data.Session, actorID string, leaseOwner *string) (CollectionMemberRead, error) {
+func (service *CollectionReader) readMember(session data.Session, actorID string, held *heldRow) (CollectionMemberRead, error) {
 
 	const location = "service.CollectionReader.ReadMember"
 
@@ -104,7 +118,7 @@ func (service *CollectionReader) readMember(session data.Session, actorID string
 	}
 
 	row.LeaseOwner = owner
-	*leaseOwner = owner
+	*held = heldRow{owner: owner, failures: row.Failures}
 
 	sources, err := service.savedCollectionService.SourcesFor(session, actorID)
 

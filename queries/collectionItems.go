@@ -3,6 +3,7 @@ package queries
 import (
 	"context"
 	"errors"
+	"regexp"
 
 	"github.com/benpate/data"
 	"github.com/benpate/derp"
@@ -113,9 +114,10 @@ func NewsFeedHasCollectionItems(ctx context.Context, collection data.Collection)
 }
 
 // NewsFeedNextCollectionCheck returns the address of the post a saved Collection brought that has gone longest
-// without a check (one never checked comes first), skipping any checked at or after `cutoff` (Unix seconds).  It
-// returns an empty string when every post has been checked since.  It reads the one row, in index order.
-func NewsFeedNextCollectionCheck(ctx context.Context, collection data.Collection, cutoff int64) (string, error) {
+// without a check (one never checked comes first), skipping any checked at or after `cutoff` (Unix seconds) and
+// any whose host is in `skipHosts` (host and port, as url.URL.Host gives them, compared without regard to case).
+// It returns an empty string when nothing is left.  It reads the one row, in index order.
+func NewsFeedNextCollectionCheck(ctx context.Context, collection data.Collection, cutoff int64, skipHosts []string) (string, error) {
 
 	const location = "queries.NewsFeedNextCollectionCheck"
 
@@ -129,6 +131,18 @@ func NewsFeedNextCollectionCheck(ctx context.Context, collection data.Collection
 		"deleteDate":          0,
 		"origin.type":         "COLLECTION",
 		"collectionCheckDate": bson.M{"$not": bson.M{"$gte": cutoff}},
+	}
+
+	if len(skipHosts) > 0 {
+
+		hosts := make([]primitive.Regex, 0, len(skipHosts))
+
+		for _, host := range skipHosts {
+			// The address may carry credentials before the host, which still do not change where it goes
+			hosts = append(hosts, primitive.Regex{Pattern: `^https?://([^/?#]*@)?` + regexp.QuoteMeta(host) + `([/?#]|$)`, Options: "i"})
+		}
+
+		filter["url"] = bson.M{"$nin": hosts}
 	}
 
 	opts := options.FindOne().SetSort(bson.D{{Key: "collectionCheckDate", Value: 1}}).SetProjection(bson.M{"url": 1})

@@ -41,6 +41,7 @@ type fedServer struct {
 	hits   map[string]int
 	routes map[string]http.HandlerFunc
 	done   chan struct{}
+	delay  time.Duration // How long every request is held before it is answered
 }
 
 func newFedServer(t *testing.T) *fedServer {
@@ -60,7 +61,12 @@ func newFedServer(t *testing.T) *fedServer {
 		fed.lock.Lock()
 		fed.hits[key]++
 		handler := fed.routes[key]
+		delay := fed.delay
 		fed.lock.Unlock()
+
+		if delay > 0 {
+			time.Sleep(delay)
+		}
 
 		if handler == nil {
 			http.NotFound(w, r)
@@ -76,6 +82,13 @@ func newFedServer(t *testing.T) *fedServer {
 	})
 
 	return fed
+}
+
+// slow holds every later request for the given time before answering it
+func (fed *fedServer) slow(delay time.Duration) {
+	fed.lock.Lock()
+	defer fed.lock.Unlock()
+	fed.delay = delay
 }
 
 // handle answers a path (with its query, when it has one) with a handler

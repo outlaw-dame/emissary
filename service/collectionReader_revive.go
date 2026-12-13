@@ -22,7 +22,8 @@ const (
 // mark would stay until some other feature happened to refresh the profile.  Each cycle takes the accounts that
 // have gone longest without a look, at most collectionReaderReviveMax, each at most once a day.  An account that
 // answers with its own actor document gets its profile refreshed from it, which clears the mark and puts it back
-// on the lists that name it.  A 404 or 410 counts as one more miss and puts it at the back of the line.  Any
+// on the lists that name it.  The account's CollectionMember row, which a 410 marked gone, is deleted so the next
+// cycle makes a fresh one and the account is read again.  A 404 or 410 counts as one more miss and puts it at the back of the line.  Any
 // other failure says nothing about the account, but the look still counts: it is stamped after it, whatever the outcome, so
 // five accounts that keep timing out do not hold the front of the line and starve the rest.  An account whose
 // document says it withdrew (moved, opted out, suspended) is refreshed, so the lists follow, but is not counted
@@ -99,12 +100,24 @@ func (service *CollectionReader) reviveOne(session data.Session, actorID string)
 		return false, false
 	}
 
+	withdrew = actorWithdrew(actor)
+
+	// The read that met the 410 marked the account's row gone, and a gone row is never read.  When the account
+	// is wanted again the row goes, and the next cycle makes a fresh one that is due at once.  It goes before the
+	// profile is refreshed: if it cannot be deleted the account is still marked gone, and tomorrow's look tries again.
+	if !withdrew {
+		if err := queries.CollectionMemberDelete(session.Context(), service.collection(session), actorID); err != nil {
+			derp.Report(derp.Wrap(err, location, "Clearing the gone row", actorID))
+			return false, false
+		}
+	}
+
 	if _, err := service.remoteProfileService.RefreshFromActor(session, actor, nil); err != nil {
 		derp.Report(derp.Wrap(err, location, "Refreshing the profile", actorID))
 		return false, false
 	}
 
-	if actorWithdrew(actor) {
+	if withdrew {
 		return true, true
 	}
 

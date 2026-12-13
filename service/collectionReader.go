@@ -90,6 +90,9 @@ type CollectionReader struct {
 	now          func() time.Time
 	jitter       func(time.Duration) time.Duration
 
+	// recheckBudget replaces collectionReaderRecheckBudget when set.  Only tests set it, to prove the cap stops a cycle.
+	recheckBudget time.Duration
+
 	// afterAudiences runs between working out who reads an account's posts and saving them.  Only tests set it,
 	// to unsave in that gap.
 	afterAudiences func()
