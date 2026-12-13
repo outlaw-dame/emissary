@@ -400,3 +400,23 @@ func CollectionMemberDeleteIdle(ctx context.Context, collection data.Collection,
 
 	return total, nil
 }
+
+// CollectionMemberAny returns TRUE when any account has a row, whoever wants it now.  It is one read of at most one row.
+func CollectionMemberAny(ctx context.Context, collection data.Collection) (bool, error) {
+
+	const location = "queries.CollectionMemberAny"
+
+	m := mongoCollection(collection)
+
+	if m == nil {
+		return false, derp.Internal(location, "Invalid collection")
+	}
+
+	found, err := hasDocument(ctx, m, bson.M{})
+
+	if err != nil {
+		return false, derp.Wrap(err, location, "Finding rows")
+	}
+
+	return found, nil
+}

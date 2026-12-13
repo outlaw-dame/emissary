@@ -100,17 +100,13 @@ func NewsFeedHasCollectionItems(ctx context.Context, collection data.Collection)
 		return false, derp.Internal(location, "Invalid collection")
 	}
 
-	err := m.FindOne(ctx, bson.M{"deleteDate": 0, "origin.type": "COLLECTION"}, options.FindOne().SetProjection(bson.M{"_id": 1})).Err()
-
-	if errors.Is(err, mongo.ErrNoDocuments) {
-		return false, nil
-	}
+	found, err := hasDocument(ctx, m, bson.M{"deleteDate": 0, "origin.type": "COLLECTION"})
 
 	if err != nil {
 		return false, derp.Wrap(err, location, "Finding Collection items")
 	}
 
-	return true, nil
+	return found, nil
 }
 
 // NewsFeedNextCollectionCheck returns the address of the post a saved Collection brought that has gone longest

@@ -102,3 +102,23 @@ func CountSavedCollections(ctx context.Context, collection data.Collection, coll
 
 	return result, nil
 }
+
+// SavedCollectionAny returns TRUE when any User has saved any Collection.  It is one read of at most one row.
+func SavedCollectionAny(ctx context.Context, collection data.Collection) (bool, error) {
+
+	const location = "queries.SavedCollectionAny"
+
+	m := mongoCollection(collection)
+
+	if m == nil {
+		return false, derp.Internal(location, "Collection is not a MongoDB collection")
+	}
+
+	found, err := hasDocument(ctx, m, bson.M{})
+
+	if err != nil {
+		return false, derp.Wrap(err, location, "Finding saved Collections")
+	}
+
+	return found, nil
+}

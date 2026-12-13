@@ -2,6 +2,7 @@ package queries
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/benpate/data"
@@ -61,4 +62,20 @@ func mongoCollection(original data.Collection) *mongo.Collection {
 // timeoutContext returns a background context that cancels itself after the provided number of seconds
 func timeoutContext(seconds int) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), time.Duration(seconds)*time.Second)
+}
+
+// hasDocument returns TRUE when at least one document matches the filter.  It reads at most one row and only its id.
+func hasDocument(ctx context.Context, collection *mongo.Collection, filter bson.M) (bool, error) {
+
+	err := collection.FindOne(ctx, filter, options.FindOne().SetProjection(bson.M{"_id": 1})).Err()
+
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, err
+	}
+
+	return true, nil
 }

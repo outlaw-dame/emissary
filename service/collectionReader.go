@@ -155,6 +155,11 @@ func (service *CollectionReader) Enabled() bool {
 // rotating reconcile that takes the posts of accounts no longer featured off the feeds that hold them, so an
 // operator who turns the reader off does not strand what it stored.  It skips even that when no
 // Collection-brought post is stored.
+//
+// With the switch on, Index is a no-op on a server where nobody saved a Collection, nothing is stored from one, and
+// no CollectionMember row is left: it makes a few one-row existence reads, writes nothing, queues nothing and asks no
+// other server for anything (see hasWork).  It does the full cycle as soon as there is a save, a stored post or a
+// row to clean up.
 func (service *CollectionReader) Index(session data.Session) (CollectionReaderCycle, error) {
 
 	const location = "service.CollectionReader.Index"
@@ -164,19 +169,15 @@ func (service *CollectionReader) Index(session data.Session) (CollectionReaderCy
 
 	now := service.now().Unix()
 
-	// RULE: With the switch off, and no post a Collection brought left to take back, there is nothing for this
-	// task to do, and it must not scan every save and every list to find that out
-	if !settings.Enabled {
+	// RULE: When there is nothing for this task to do, it must not scan every save and every list to find that out
+	busy, err := service.hasWork(session, settings.Enabled)
 
-		stored, err := queries.NewsFeedHasCollectionItems(session.Context(), session.Collection("NewsFeed"))
+	if err != nil {
+		return cycle, derp.Wrap(err, location, "Looking for work")
+	}
 
-		if err != nil {
-			return cycle, derp.Wrap(err, location, "Looking for stored posts")
-		}
-
-		if !stored {
-			return cycle, nil
-		}
+	if !busy {
+		return cycle, nil
 	}
 
 	states, err := service.savedCollectionService.savedStates(session)
@@ -278,6 +279,39 @@ func (service *CollectionReader) Index(session data.Session) (CollectionReaderCy
 	cycle.Revived = service.reviveGone(session, now)
 
 	return cycle, nil
+}
+
+// hasWork returns FALSE when a cycle has nothing to do, using at most three reads of one row each.  A save is what
+// gives the reader work, so it is asked first, and when one exists the cycle runs without further checks.  Without
+// a save, the cycle still has work if either of these is left over from a time when there was one:
+//
+//   - a post a Collection brought, which the reconcile and the recheck take back if its account is no longer featured
+//     or has withdrawn;
+//   - a CollectionMember row, which deleteIdleRows removes once it has sat idle past its grace period.
+//
+// With the switch off only the stored posts count, because the cycle does nothing else then.  Gone accounts are not
+// a reason to run on their own: with no save, nobody would see a revived account, and every look at one is a request
+// to another server.  The first save wakes it up again.
+func (service *CollectionReader) hasWork(session data.Session, enabled bool) (bool, error) {
+
+	ctx := session.Context()
+
+	if enabled {
+
+		saved, err := queries.SavedCollectionAny(ctx, session.Collection("SavedCollection"))
+
+		if err != nil || saved {
+			return saved, err
+		}
+	}
+
+	stored, err := queries.NewsFeedHasCollectionItems(ctx, session.Collection("NewsFeed"))
+
+	if err != nil || stored || !enabled {
+		return stored, err
+	}
+
+	return queries.CollectionMemberAny(ctx, service.collection(session))
 }
 
 // deleteIdleRows deletes the rows of accounts that no saved Collection has featured for the grace period: made
