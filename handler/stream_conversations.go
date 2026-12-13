@@ -32,6 +32,14 @@ func GetConversationStream(ctx *steranko.Context, factory *service.Factory, sess
 
 	log, waker := newConversationStream(ctx.Request(), factory.RealtimeBroker(), user, load)
 
+	release, refused := holdLiveStream(ctx.Response(), ctx.Request(), "conversations", user.UserID)
+
+	if refused {
+		return nil
+	}
+
+	defer release()
+
 	// ctx.Response() (not its Writer) so echo knows the response is committed, and can flush SSE events
 	if err := durablestream.Serve(ctx.Response(), ctx.Request(), log, waker, durablestream.Options{StreamID: "conversations"}); err != nil {
 		return derp.Wrap(err, location, "Serving conversation stream", user.UserID)
