@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"strings"
@@ -20,6 +21,9 @@ import (
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
+// collectionReaderReleaseTimeout is how long a failed read has to let go of its lease
+const collectionReaderReleaseTimeout = 10 * time.Second
+
 // CollectionMemberRead says what one run of the Member task did.  It carries counts only: never a post, and
 // never the Users who saved a Collection.
 type CollectionMemberRead struct {
@@ -38,6 +42,30 @@ type CollectionMemberRead struct {
 // again, how many failures in a row), so the returned error is only for the faults that leave the row
 // untouched and are worth the queue trying again: the database failing.
 func (service *CollectionReader) ReadMember(session data.Session, actorID string) (CollectionMemberRead, error) {
+
+	var owner string
+	result, err := service.readMember(session, actorID, &owner)
+
+	// RULE: A read that fails after it took the row, and so leaves it untouched, lets go of the lease.  Otherwise
+	// the queue's retry would find the row held, do nothing and report success, and the account would wait out
+	// the lease.  The release is conditional on the token, so a row that a finish or a later task owns is left alone.
+	// The read may have failed because its own deadline ran out, so the release gets a short one of its own.
+	if (err != nil) && (owner != "") {
+
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(session.Context()), collectionReaderReleaseTimeout)
+		defer cancel()
+
+		if _, releaseErr := queries.CollectionMemberFinish(ctx, service.collection(session), actorID, owner, nil); releaseErr != nil {
+			derp.Report(derp.Wrap(releaseErr, "service.CollectionReader.ReadMember", "Letting go of the lease", actorID))
+		}
+	}
+
+	return result, err
+}
+
+// readMember is ReadMember's work.  Once the task has taken the row it stores the lease token in `leaseOwner`,
+// so the caller can let go of the lease when the read fails.
+func (service *CollectionReader) readMember(session data.Session, actorID string, leaseOwner *string) (CollectionMemberRead, error) {
 
 	const location = "service.CollectionReader.ReadMember"
 
@@ -76,6 +104,7 @@ func (service *CollectionReader) ReadMember(session data.Session, actorID string
 	}
 
 	row.LeaseOwner = owner
+	*leaseOwner = owner
 
 	sources, err := service.savedCollectionService.SourcesFor(session, actorID)
 

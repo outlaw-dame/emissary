@@ -70,6 +70,8 @@ type CollectionReaderCycle struct {
 
 	Rechecked int // Stored posts looked at again to see they still exist and are public
 	Withdrawn int // Of those, posts taken off feeds because they were deleted or made private
+
+	Revived int // Accounts marked gone that answered again, and are back on the lists that name them
 }
 
 // CollectionReader reads the outboxes of the accounts that saved Collections feature, and puts their public
@@ -265,6 +267,7 @@ func (service *CollectionReader) Index(session data.Session) (CollectionReaderCy
 	cycle.Idle = idle
 
 	cycle.Rechecked, cycle.Withdrawn = service.recheckPosts(session, now)
+	cycle.Revived = service.reviveGone(session, now)
 
 	return cycle, nil
 }

@@ -256,7 +256,8 @@ func CollectionMemberTake(ctx context.Context, collection data.Collection, actor
 
 // CollectionMemberFinish writes the outcome of a read and lets go of the lease, but only while the caller still
 // holds the lease it took under its `owner` token.  It returns FALSE when another task has taken the row since,
-// in which case nothing is written and the caller drops its result.
+// in which case nothing is written and the caller drops its result.  With no changes it only lets go of the
+// lease, so the row stays as it was and is due again.
 func CollectionMemberFinish(ctx context.Context, collection data.Collection, actorID string, owner string, changes bson.M) (bool, error) {
 
 	const location = "queries.CollectionMemberFinish"
@@ -273,7 +274,12 @@ func CollectionMemberFinish(ctx context.Context, collection data.Collection, act
 	}
 
 	filter := bson.M{"actorId": actorID, "leaseOwner": owner}
-	update := bson.M{"$set": changes, "$unset": bson.M{"leaseUntil": "", "leaseOwner": ""}}
+	update := bson.M{"$unset": bson.M{"leaseUntil": "", "leaseOwner": ""}}
+
+	// An empty change set lets go of the lease and writes nothing else, and some servers refuse an empty $set
+	if len(changes) > 0 {
+		update["$set"] = changes
+	}
 
 	result, err := m.UpdateOne(ctx, filter, update)
 

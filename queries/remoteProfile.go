@@ -2,6 +2,7 @@ package queries
 
 import (
 	"context"
+	"net/http"
 
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/benpate/data"
@@ -171,6 +172,53 @@ func MarkRemoteProfileUnavailable(ctx context.Context, collection data.Collectio
 	}
 
 	return nil
+}
+
+// RemoteProfileGoneActors returns the ids of stored profiles that count as gone (see model.RemoteProfile.IsGone)
+// and were last fetched at or before `before`, the longest unread first.  It is how the reader finds accounts
+// worth looking at again.
+func RemoteProfileGoneActors(ctx context.Context, collection data.Collection, before int64, limit int64) ([]string, error) {
+
+	const location = "queries.RemoteProfileGoneActors"
+
+	mongoCollection := mongoCollection(collection)
+
+	if mongoCollection == nil {
+		return nil, derp.Internal(location, "Collection is not a MongoDB collection")
+	}
+
+	filter := bson.M{
+		"deleteDate":    0,
+		"isUnavailable": true,
+		"fetchedDate":   bson.M{"$lte": before},
+		"$or": bson.A{
+			bson.M{"unavailableCode": http.StatusGone},
+			bson.M{"unavailableCode": http.StatusNotFound, "unavailableCount": bson.M{"$gte": model.RemoteProfileGoneAfter}},
+		},
+	}
+
+	findOptions := options.Find().SetSort(bson.D{{Key: "fetchedDate", Value: 1}, {Key: "_id", Value: 1}}).SetLimit(limit).SetProjection(bson.M{"actorId": 1})
+	cursor, err := mongoCollection.Find(ctx, filter, findOptions)
+
+	if err != nil {
+		return nil, derp.Wrap(err, location, "Finding gone profiles")
+	}
+
+	var rows []struct {
+		ActorID string `bson:"actorId"`
+	}
+
+	if err := cursor.All(ctx, &rows); err != nil {
+		return nil, derp.Wrap(err, location, "Reading gone profiles")
+	}
+
+	result := make([]string, 0, len(rows))
+
+	for _, row := range rows {
+		result = append(result, row.ActorID)
+	}
+
+	return result, nil
 }
 
 // sourcePath returns the field path of one source's entry

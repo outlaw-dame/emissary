@@ -298,6 +298,8 @@ func TestCollectionReader_StoredPostsThatWentAwayAreTakenOff(t *testing.T) {
 func TestCollectionReader_RecheckLooksAtAFewPostsPerCycle(t *testing.T) {
 
 	harness, fed := recheckHarness(t)
+	harness.settings.MaxItems = collectionReaderRecheckMax + 20
+	harness.settings.MaxSaved = collectionReaderRecheckMax + 20
 	names := make([]string, 0, collectionReaderRecheckMax+5)
 
 	for index := range collectionReaderRecheckMax + 5 {

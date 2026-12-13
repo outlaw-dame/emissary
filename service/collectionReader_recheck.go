@@ -12,7 +12,7 @@ import (
 // Bounds on the check that stored posts still exist
 const (
 	collectionReaderRecheckEvery    = 6 * time.Hour // The least time between two checks of one post
-	collectionReaderRecheckMax      = 20            // Posts looked at in one Index cycle; the rest wait their turn
+	collectionReaderRecheckMax      = 100           // Posts looked at in one Index cycle; the rest wait their turn
 	collectionReaderRecheckFailures = 3             // Failed fetches in a row that end a cycle's checks, so a server that is down is not asked again and again
 )
 

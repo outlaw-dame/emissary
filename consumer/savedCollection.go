@@ -50,6 +50,9 @@ func SavedCollectionIndex(factory *service.Factory, args mapof.Any) queue.Result
 		Int("skippedByCap", cycle.Skipped).
 		Int("reconciled", cycle.Reconciled).
 		Int("idleRows", cycle.Idle).
+		Int("rechecked", cycle.Rechecked).
+		Int("withdrawn", cycle.Withdrawn).
+		Int("revived", cycle.Revived).
 		Msg("Saved Collection reader cycle")
 
 	return queue.Success()
