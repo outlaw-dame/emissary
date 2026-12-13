@@ -2,6 +2,7 @@ package service
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -306,6 +307,34 @@ func (service *SavedCollection) Counts(session data.Session, collectionIDs []str
 	}
 
 	return counts, nil
+}
+
+// SavedAny returns those of the provided Collection ids that at least one User saved, in the order given.  It asks
+// each id for one row, so the cost does not grow with how many Users saved a Collection, which Counts' tally does.
+func (service *SavedCollection) SavedAny(session data.Session, collectionIDs []string) ([]string, error) {
+
+	result := make([]string, 0, len(collectionIDs))
+
+	for _, collectionID := range collectionIDs {
+
+		collectionID, ok := NormalizeCollectionID(collectionID)
+
+		if !ok || slices.Contains(result, collectionID) {
+			continue
+		}
+
+		rows := make([]model.SavedCollection, 0, 1)
+
+		if err := service.collection(session).Query(&rows, exp.Equal("collectionId", collectionID), option.Fields("_id"), option.MaxRows(1)); err != nil {
+			return nil, derp.Wrap(err, "service.SavedCollection.SavedAny", "Querying saved Collections", collectionID)
+		}
+
+		if len(rows) > 0 {
+			result = append(result, collectionID)
+		}
+	}
+
+	return result, nil
 }
 
 // DeleteByUserID removes every Collection a deleted User saved

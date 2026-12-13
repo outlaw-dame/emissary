@@ -30,6 +30,7 @@ const RecommendationMaxPerOwner = 100
 type Recommendation struct {
 	userService                 *User
 	remoteProfileService        *RemoteProfile
+	savedCollectionService      *SavedCollection
 	notificationService         *Notification
 	featureAuthorizationService *FeatureAuthorization
 	outboxService               *Outbox
@@ -52,6 +53,7 @@ func NewRecommendation() Recommendation {
 func (service *Recommendation) Refresh(factory *Factory) {
 	service.userService = factory.User()
 	service.remoteProfileService = factory.RemoteProfile()
+	service.savedCollectionService = factory.SavedCollection()
 	service.notificationService = factory.Notification()
 	service.featureAuthorizationService = factory.FeatureAuthorization()
 	service.outboxService = factory.Outbox()
@@ -204,7 +206,7 @@ type recommendedActor struct {
 // one query per kind of account and nothing read from the network.
 //
 // A local User refuses when they set NoRecommend or made their profile private, and is ineligible when they are
-// no longer a publication or no longer exist.  A remote account refuses when its stored profile does
+// no longer a publication, have moved, or no longer exist.  A remote account refuses when its stored profile does
 // (model.RemoteProfile.RefusesRecommendation), and is unverified until its own actor document has been read
 // at least once (FetchedDate), because until then its refusal, if it published one, is not known.
 func (service *Recommendation) recommendedActors(session data.Session, rows []model.Recommendation) (map[string]recommendedActor, error) {
@@ -228,7 +230,7 @@ func (service *Recommendation) recommendedActors(session data.Session, rows []mo
 	if len(localIDs) > 0 {
 
 		users, err := service.userService.Query(session, exp.In("profileUrl", localIDs),
-			option.Fields("_id", "profileUrl", "noRecommend", "isPublic", "accountType", "displayName", "iconId"),
+			option.Fields("_id", "profileUrl", "noRecommend", "isPublic", "accountType", "movedTo", "displayName", "iconId"),
 		)
 
 		if err != nil {
@@ -259,14 +261,14 @@ func (service *Recommendation) recommendedActors(session data.Session, rows []mo
 // recommendedProfileFields returns the RemoteProfile fields recommendedActors reads: what remoteRecommendedActor
 // and RefusesRecommendation look at, and the name and avatar a list draws
 func recommendedProfileFields() []string {
-	return []string{"_id", "actorId", "name", "iconUrl", "fetchedDate", "discoverable", "indexable", "canFeature", "isBot", "isOptedOut", "optOutMarkers"}
+	return []string{"_id", "actorId", "name", "iconUrl", "fetchedDate", "discoverable", "indexable", "canFeature", "isBot", "isOptedOut", "optOutMarkers", "isUnavailable", "movedTo"}
 }
 
 // localRecommendedActor describes a local User on a Recommends list
 func localRecommendedActor(user *model.User) recommendedActor {
 	return recommendedActor{
 		IsOptedOut:   user.NoRecommend || !user.IsPublic,
-		IsIneligible: !user.IsPublication(),
+		IsIneligible: !user.IsPublication() || (user.MovedTo != ""), // RULE: A moved account is no longer who the list pointed at
 		Name:         user.DisplayName,
 		IconURL:      user.ActivityPubIconURL(),
 	}
@@ -276,6 +278,7 @@ func localRecommendedActor(user *model.User) recommendedActor {
 func remoteRecommendedActor(profile *model.RemoteProfile) recommendedActor {
 	return recommendedActor{
 		IsOptedOut:   profile.RefusesRecommendation(),
+		IsIneligible: profile.IsUnavailable || (profile.MovedTo != ""), // RULE: An account that is gone or moved away is no longer who the list pointed at
 		IsUnverified: profile.FetchedDate == 0,
 		Name:         profile.Name,
 		IconURL:      profile.IconURL,

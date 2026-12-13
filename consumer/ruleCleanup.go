@@ -72,6 +72,11 @@ func RuleCleanup(factory *service.Factory, session data.Session, args mapof.Any)
 			return queue.Error(derp.Wrap(err, location, "Purging CollectionItems"))
 		}
 
+		// A User the owner just blocked loses what their saved Collection stored for them
+		if _, err := factory.SavedCollection().RemoveBlockedSavers(session, userID, matchKey); err != nil {
+			return queue.Error(derp.Wrap(err, location, "Removing blocked savers' Collection posts"))
+		}
+
 		if err := ruleCleanup_pauseRelationships(factory, session, userID, matchKey); err != nil {
 			return queue.Error(derp.Wrap(err, location, "Pausing relationships"))
 		}

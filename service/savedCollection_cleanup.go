@@ -1,12 +1,16 @@
 package service
 
 import (
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/queries"
 	"github.com/benpate/data"
+	"github.com/benpate/data/option"
 	"github.com/benpate/derp"
+	"github.com/benpate/exp"
 	"github.com/rs/zerolog/log"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
@@ -88,6 +92,58 @@ func (service *SavedCollection) ReconcileCollection(session data.Session, collec
 	}
 
 	return removed, nil
+}
+
+// RemoveBlockedSavers takes the posts of an owner's saved Collection off the feeds of the Users that the owner's new
+// BLOCK rule names.  `matchKey` is the rule's key as Rule-Cleanup carries it, compared with the keys of each
+// saver's own actor (model.ActorMatchKeys), the same comparison the rule engine makes, so an ACTOR rule names one
+// saver and a DOMAIN rule every saver on that domain.  The reader already leaves a blocked saver out of a read
+// (CollectionReader.audiences); this removes what was stored before the block.  The saves themselves stay, as
+// they do for every other block.  The owner's savers are the only Users touched, and an owner nobody saved costs
+// one indexed read.  It is idempotent.
+func (service *SavedCollection) RemoveBlockedSavers(session data.Session, ownerID primitive.ObjectID, matchKey string) (int64, error) {
+
+	const location = "service.SavedCollection.RemoveBlockedSavers"
+
+	if ownerID.IsZero() || (matchKey == "") {
+		return 0, nil
+	}
+
+	collectionID := ownerID.Hex()
+	saverIDs, err := service.saversOf(session, collectionID)
+
+	if err != nil {
+		return 0, derp.Wrap(err, location, "Reading savers", collectionID)
+	}
+
+	var total int64
+
+	for start := 0; start < len(saverIDs); start += savedCollectionCleanupChunk {
+
+		chunk := saverIDs[start:min(start+savedCollectionCleanupChunk, len(saverIDs))]
+		users, err := service.userService.Query(session, exp.In("_id", chunk), option.Fields("_id", "profileUrl"))
+
+		if err != nil {
+			return total, derp.Wrap(err, location, "Reading savers' accounts", collectionID)
+		}
+
+		blocked := make([]primitive.ObjectID, 0, len(users))
+
+		for _, user := range users {
+			if slices.Contains(model.ActorMatchKeys(user.ActivityPubURL()), matchKey) {
+				blocked = append(blocked, user.UserID)
+			}
+		}
+
+		removed, err := service.removeFromFeeds(session, blocked, collectionID, nil)
+		total += removed
+
+		if err != nil {
+			return total, derp.Wrap(err, location, "Removing posts", collectionID)
+		}
+	}
+
+	return total, nil
 }
 
 // reconcileStates is the Index task's self-healing pass.  The states were just read, so their members are not

@@ -147,11 +147,6 @@ func (service *CollectionReader) Index(session data.Session) (CollectionReaderCy
 	cycle := CollectionReaderCycle{}
 	settings := service.settings()
 
-	// With the switch off nothing is read and nothing is written
-	if !settings.Enabled {
-		return cycle, nil
-	}
-
 	now := service.now().Unix()
 
 	states, err := service.savedCollectionService.savedStates(session)
@@ -160,12 +155,20 @@ func (service *CollectionReader) Index(session data.Session) (CollectionReaderCy
 		return cycle, derp.Wrap(err, location, "Listing members of saved Collections")
 	}
 
-	members := membersOf(states)
-
 	// Self-healing: this is the one place that sees every saved Collection's members as they are now, so it also
 	// takes the posts of accounts that dropped out (left the list, withdrew consent, owner went private) off the
 	// feeds, in case the change that did it was missed or its task was lost.  Each cycle checks a share of them.
+	// RULE: This runs with the switch off too.  An operator who turns the reader off keeps the posts it stored, and
+	// a member who withdraws afterwards must still have theirs removed.  It only deletes, reads nothing from
+	// other servers, and with nothing saved it costs the one query that finds no saves.
 	cycle.Reconciled = int(service.savedCollectionService.reconcileStates(session, states, now/int64(collectionReaderIndexEvery/time.Second)))
+
+	// With the switch off nothing is read, and no row or task is made
+	if !settings.Enabled {
+		return cycle, nil
+	}
+
+	members := membersOf(states)
 
 	actorIDs := make([]string, 0, len(members))
 
