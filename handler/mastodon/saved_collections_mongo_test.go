@@ -196,3 +196,42 @@ func TestSavedCollections_SavedAmong(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, found)
 }
+
+// TestViewCollection_OwnerMoved shows that a publication that moved away no longer has a Collection to view or
+// save.  The new account's address is not a Collection id either, so the old Collection is never reached through it.
+func TestViewCollection_OwnerMoved(t *testing.T) {
+
+	test := newFollowTestServer(t)
+
+	session, cancel, err := test.domain.Session(30 * time.Second)
+	require.NoError(t, err)
+	defer cancel()
+
+	viewer := test.newUser(t, "viewer")
+	owner := test.newPublication(t, "curator", true)
+	member := test.newPublication(t, "firstmember", true)
+	test.recommend(t, owner, member, true)
+
+	view := func(id string) collectionAccess {
+		viewer, err := loadViewer(test.domain, session, viewer)
+		require.NoError(t, err)
+		_, access, err := viewCollection(test.domain, session, model.Authorization{}, &viewer, id, false)
+		require.NoError(t, err)
+		return access
+	}
+
+	require.Equal(t, collectionViewable, view(owner.UserID.Hex()))
+
+	// The owner moves.  Written directly, the way a completed move leaves the User.
+	newActor := "https://elsewhere.example/@curator"
+	owner.MovedTo = newActor
+	require.NoError(t, session.Collection("User").Save(&owner, "test"))
+
+	require.Equal(t, collectionMissing, view(owner.UserID.Hex()))
+	require.Equal(t, collectionMissing, view(newActor), "the new account's address names no Collection")
+
+	_, items, found, err := loadRecommendsCollection(test.domain, session, owner.UserID.Hex())
+	require.NoError(t, err)
+	require.False(t, found)
+	require.Empty(t, items)
+}

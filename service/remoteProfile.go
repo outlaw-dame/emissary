@@ -194,6 +194,13 @@ func (service *RemoteProfile) RefreshFromActor(session data.Session, actor strea
 		service.reconcileFeaturing(session, profile.ActorID)
 	}
 
+	// RULE: An account that says it moved is replaced on the lists that name it, once the move checks out.  This
+	// runs on every read, not only the one that first saw the move, so a task that was lost is queued again by
+	// the next read.  The task trusts nothing here: it reads the account again itself.
+	if (profile.MovedTo != "") && (service.recommendation != nil) {
+		service.recommendation.QueueFollowMove(session, profile.ActorID)
+	}
+
 	return profile, nil
 }
 

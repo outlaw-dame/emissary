@@ -512,3 +512,96 @@ func TestRecommendedActors_MovedAndGoneAreIneligible(t *testing.T) {
 	profile.MovedTo = "https://elsewhere.example/users/writer"
 	require.True(t, remoteRecommendedActor(&profile).IsIneligible)
 }
+
+// TestUser_ReconcileSavedCollections_OwnerMoves covers a publication that moves away while others have its
+// Collection saved.  Emissary does not hand the Collection to the new account (the Collection is named by this
+// User's id, and a new account cannot be verified or asked), so the Collection carries nobody.  The savers keep
+// their saves, so they can still unsave, their feeds lose what the Collection brought exactly once, and the
+// member-move task is never queued, because the owner is not on anyone's list.
+func TestUser_ReconcileSavedCollections_OwnerMoves(t *testing.T) {
+
+	world := newLifecycle(t)
+	recommendation := world.reader.savedCollectionService.recommendationService
+	collections := world.service()
+	recommendation.savedCollectionService = collections
+	service := &User{recommendationService: recommendation}
+
+	paper := world.owners["paper"]
+	paperID := paper.Hex()
+
+	members, err := collections.currentMembers(world.plainSession(), paper)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{world.alice, world.bob}, members)
+
+	saves := func() int {
+		count, err := world.database.Collection("SavedCollection").CountDocuments(context.Background(), bson.M{"collectionId": paperID})
+		require.NoError(t, err)
+		return int(count)
+	}
+
+	require.Equal(t, 3, saves())
+
+	// The owner's account moves
+	movedTo := "https://elsewhere.example/@paper"
+	_, err = world.database.Collection("User").UpdateOne(context.Background(), bson.M{"_id": paper}, bson.M{"$set": bson.M{"movedTo": movedTo}})
+	require.NoError(t, err)
+
+	owner := model.NewUser()
+	owner.UserID = paper
+	owner.ProfileURL = "https://local.example/@paper"
+	owner.AccountType = model.AccountTypeWriter
+	owner.IsPublic = true
+	owner.MovedTo = movedTo
+
+	session, spool := world.session()
+	service.reconcileSavedCollections(session, &owner)
+
+	queued := spool.Drain()
+	require.Len(t, tasksNamed(queued, TaskSavedCollectionReconcile), 1)
+	require.Empty(t, tasksNamed(queued, TaskRecommendationFollowMove), "an owner is not a listed member, so there is nobody to replace")
+
+	// The Collection carries nobody, under the new account's id as well as the old
+	members, err = collections.currentMembers(world.plainSession(), paper)
+	require.NoError(t, err)
+	require.Empty(t, members)
+
+	// The first reconcile takes the posts back, the second finds nothing left to do
+	removed, err := collections.ReconcileCollection(world.plainSession(), paperID)
+	require.NoError(t, err)
+	require.NotZero(t, removed)
+
+	require.Empty(t, world.urls("s2"))
+	require.Empty(t, world.urls("s3"))
+	require.Equal(t, []string{world.post("alice", "a"), world.post("alice", "b")}, world.urls("s1"), "the other Collection still brings alice's posts")
+	require.Len(t, world.urls("s4"), 2, "a saver of another Collection is untouched")
+
+	removed, err = collections.ReconcileCollection(world.plainSession(), paperID)
+	require.NoError(t, err)
+	require.Zero(t, removed, "a second run is a no-op")
+
+	// The saves stay, so a saver can still unsave, and nothing was made for the new account
+	require.Equal(t, 3, saves())
+	require.NoError(t, collections.Unsave(world.plainSession(), world.savers["s3"], paperID))
+	require.Equal(t, 2, saves(), "a saver can still unsave")
+
+	count, err := world.database.Collection("SavedCollection").CountDocuments(context.Background(), bson.M{"collectionId": movedTo})
+	require.NoError(t, err)
+	require.Zero(t, count)
+
+	// The member-move task leaves the list alone: nothing is queued, and the owner's rows are as they were
+	recommendation.QueueFollowMove(session, owner.ProfileURL)
+	require.Empty(t, tasksNamed(spool.Drain(), TaskRecommendationFollowMove))
+
+	rows, err := recommendation.Query(world.plainSession(), exp.Equal("userId", paper))
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+
+	// If the move is undone, the Collection carries its members again.  Nothing was deleted that would have to
+	// be rebuilt, and the saves are still there for the reader's next due read to serve.
+	_, err = world.database.Collection("User").UpdateOne(context.Background(), bson.M{"_id": paper}, bson.M{"$unset": bson.M{"movedTo": ""}})
+	require.NoError(t, err)
+
+	members, err = collections.currentMembers(world.plainSession(), paper)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{world.alice, world.bob}, members)
+}

@@ -18,6 +18,7 @@ import (
 	"github.com/benpate/rosetta/schema"
 	"github.com/benpate/turbine/queue"
 	"github.com/benpate/uri"
+	"github.com/rs/zerolog/log"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
@@ -31,13 +32,21 @@ type Recommendation struct {
 	userService                 *User
 	remoteProfileService        *RemoteProfile
 	savedCollectionService      *SavedCollection
-	notificationService         *Notification
+	notificationService         recommendNotifier
 	featureAuthorizationService *FeatureAuthorization
 	outboxService               *Outbox
 	actorLoader                 actorLoader                                                // Reads a recommended actor's canFeature policy when its RemoteProfile has none
 	loadDocument                func(primitive.ObjectID, string) (streams.Document, error) // Dereferences a FeatureAuthorization through the owner's client stack
+	appClient                   func() streams.Client                                      // Reads an account's own document, fresh, to verify that it moved
 	queue                       *queue.Queue
 	host                        string
+	beforeMoveInsert            func() // Test seam: runs between a move's "already there?" check and its insert, so a test can lose the race.  Nil outside tests.
+}
+
+// recommendNotifier is the part of Notification that a Recommends list uses, so a test can make the notification fail
+type recommendNotifier interface {
+	NotifyRecommend(session data.Session, recipient *model.User, owner *model.User) error
+	RetractRecommend(session data.Session, ownerID primitive.ObjectID, recipientID primitive.ObjectID) error
 }
 
 // NewRecommendation returns a fully initialized Recommendation service
@@ -62,6 +71,7 @@ func (service *Recommendation) Refresh(factory *Factory) {
 
 	activityService := factory.ActivityStream()
 	service.actorLoader = activityService
+	service.appClient = activityService.AppClient
 	service.loadDocument = func(ownerID primitive.ObjectID, url string) (streams.Document, error) {
 		return activityService.UserClient(ownerID).Load(url)
 	}
@@ -313,17 +323,14 @@ func (service *Recommendation) Add(session data.Session, owner *model.User, acto
 		return result, derp.Wrap(err, location, "Checking the recommended account")
 	}
 
-	// RULE: An account that removed itself from this list can never be added again.  Its row is kept, even
-	// after the owner deletes it from view (see Delete), so this counts deleted rows too.
-	removed, err := service.collection(session).Count(
-		exp.Equal("userId", owner.UserID).AndEqual("actorId", target.ActorID).AndGreaterThan("removedDate", 0),
-	)
+	// RULE: An account that removed itself from this list can never be added again
+	removed, err := service.removedFromList(session, owner.UserID, target.ActorID)
 
 	if err != nil {
 		return result, derp.Wrap(err, location, "Counting removed Recommendations", owner.UserID)
 	}
 
-	if removed > 0 {
+	if removed {
 		return result, derp.Forbidden(location, "This account removed itself from your Recommends list", target.ActorID)
 	}
 
@@ -348,10 +355,34 @@ func (service *Recommendation) Add(session data.Session, owner *model.User, acto
 		return result, errRecommendationLimit(location)
 	}
 
+	return service.insertRow(session, owner, target, note, nextRecommendationRank(rows))
+}
+
+// removedFromList returns TRUE when an account removed itself from an owner's list.  Its row is kept, even after
+// the owner deletes it from view (see Delete), so this counts deleted rows too.
+func (service *Recommendation) removedFromList(session data.Session, ownerID primitive.ObjectID, actorID string) (bool, error) {
+
+	removed, err := service.collection(session).Count(
+		exp.Equal("userId", ownerID).AndEqual("actorId", actorID).AndGreaterThan("removedDate", 0),
+	)
+
+	return removed > 0, err
+}
+
+// insertRow writes one new row on an owner's list, at the rank and with the note given, and does everything a
+// new row sets going: it settles FEP-7aa9 consent, asks a remote account for it, tells a local account it was
+// recommended, and queues a read of a remote account's own document.  Add and a followed Move both end here, so
+// a row always starts the same way.  The caller has already decided the row may exist (checkRecommendable, the
+// removed and duplicate checks, the cap).
+func (service *Recommendation) insertRow(session data.Session, owner *model.User, target recommendTarget, note string, rank int) (model.Recommendation, error) {
+
+	const location = "service.Recommendation.insertRow"
+
+	result := model.NewRecommendation()
 	result.UserID = owner.UserID
 	result.ActorID = target.ActorID
 	result.Note = model.NormalizeRecommendationText(note, model.RecommendationNoteMaxLength)
-	result.Rank = nextRecommendationRank(rows)
+	result.Rank = rank
 
 	// Settle FEP-7aa9 consent before the insert, so the row is written whole
 	if target.LocalUser != nil {
@@ -367,6 +398,16 @@ func (service *Recommendation) Add(session data.Session, owner *model.User, acto
 		// RULE: Two requests adding the same account at once both reach this insert, and the unique index
 		// refuses the second.  Inside a transaction the transaction is already aborted, so the conflict goes
 		// back to the caller rather than reloading the winner.
+		//
+		// The local stamp was granted above because the row stores its address.  Grant is one upsert per list,
+		// so a lost race shares the winner's stamp and must leave it alone.  Any other failure means no row
+		// relies on the stamp, so it is taken back.
+		if (target.LocalUser != nil) && result.IsFeatureAuthorized() && !derp.IsConflict(err) {
+			if err := service.featureAuthorizationService.Withdraw(session, target.LocalUser.UserID, owner.ActivityPubRecommendsCollectionURL()); err != nil {
+				log.Debug().Err(err).Str("owner", owner.UserID.Hex()).Msg("Could not take back the stamp for a row that was not saved")
+			}
+		}
+
 		return result, derp.Wrap(err, location, "Saving Recommendation", owner.UserID)
 	}
 

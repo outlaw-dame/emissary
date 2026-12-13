@@ -37,16 +37,8 @@ func ReceiveActivityPubMove(factory *service.Factory, session data.Session, args
 		return queue.Error(derp.Wrap(err, location, "Loading Target document", "target: "+targetURL))
 	}
 
-	// RULE: The targe document must be an Actor
-	if !target.IsActor() {
-		return queue.Failure(derp.BadRequest(location, "Target document must be an Actor", "target", target.Value()))
-	}
-
-	// RULE: the target must back-reference the moving actor via `alsoKnownAs`. Without this, ANY actor
-	// could redirect all of another actor's local followers to an arbitrary destination -- a
-	// follower-hijack primitive. The Move only proceeds if the target claims the origin as an alias.
-	if !targetClaimsActor(target, actorURL) {
-		return queue.Failure(derp.Forbidden(location, "Target actor does not claim the moving actor in alsoKnownAs", "actor: "+actorURL, "target: "+targetURL))
+	if err := acceptMoveTarget(session, factory.Recommendation(), target, actorURL, targetURL); err != nil {
+		return queue.Failure(err)
 	}
 
 	// Try to update all "Following" records that point to the old Actor URL
@@ -76,6 +68,34 @@ func ReceiveActivityPubMove(factory *service.Factory, session data.Session, args
 	return queue.Success()
 }
 
+// moveQueuer queues the replacement of an account that moved on the lists that name it (service.Recommendation)
+type moveQueuer interface {
+	QueueFollowMove(session data.Session, oldActorID string)
+}
+
+// acceptMoveTarget checks the destination a Move activity names and, when it agrees, queues the swap on
+// Recommends lists.  Only the old actor is queued: the task reads both accounts again itself, so nothing in the
+// activity is trusted past this point.
+func acceptMoveTarget(session data.Session, lists moveQueuer, target streams.Document, actorURL string, targetURL string) error {
+
+	const location = "consumer.acceptMoveTarget"
+
+	// RULE: The target document must be an Actor
+	if !target.IsActor() {
+		return derp.BadRequest(location, "Target document must be an Actor", "target", target.Value())
+	}
+
+	// RULE: the target must back-reference the moving actor via `alsoKnownAs`. Without this, ANY actor
+	// could redirect all of another actor's local followers to an arbitrary destination -- a
+	// follower-hijack primitive. The Move only proceeds if the target claims the origin as an alias.
+	if !service.TargetClaimsActor(target, actorURL) {
+		return derp.Forbidden(location, "Target actor does not claim the moving actor in alsoKnownAs", "actor: "+actorURL, "target: "+targetURL)
+	}
+
+	lists.QueueFollowMove(session, actorURL)
+	return nil
+}
+
 // migrateOrBlockFollowing moves a single Following record to the Move target, UNLESS the following's
 // User blocks the origin actor -- in which case it copies the block to the target instead of following
 // the actor to its new home (R20).
@@ -94,25 +114,4 @@ func migrateOrBlockFollowing(session data.Session, ruleService *service.Rule, fo
 	}
 
 	return followingService.Move(session, &following, targetURL)
-}
-
-// targetClaimsActor reports whether the target actor's `alsoKnownAs` back-references the moving actor,
-// which is the target's proof of consent to receive the Move. `alsoKnownAs` may be a single value or a
-// list; a bare-string alias is read from its String(), an object alias from its ID().
-func targetClaimsActor(target streams.Document, actorURL string) bool {
-
-	for alias := range target.Get("alsoKnownAs").Range() {
-
-		value := alias.ID()
-
-		if value == "" {
-			value = alias.String()
-		}
-
-		if value == actorURL {
-			return true
-		}
-	}
-
-	return false
 }
