@@ -2,6 +2,7 @@ package queries
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	indexsync "github.com/EmissarySocial/emissary/queries/sync"
@@ -9,6 +10,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/event"
+	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
 // newsRow is a NewsFeed row with only the fields the reader's post checks look at
@@ -47,6 +51,93 @@ func TestNewsFeedHasCollectionItems(t *testing.T) {
 	require.False(t, has, "other origins and deleted items do not count")
 
 	_, err = database.Collection("NewsFeed").InsertOne(ctx, newsRow("https://a.example/4", "COLLECTION", 0, nil))
+	require.NoError(t, err)
+
+	has, err = NewsFeedHasCollectionItems(ctx, collection)
+	require.NoError(t, err)
+	require.True(t, has)
+}
+
+// TestNewsFeedHasCollectionItems_ReadsNothingWhenThereAreNone proves the idle check does not scan the feed.  Without
+// the hint, MongoDB plans a collection scan for this filter whenever nothing matches (the index keys are not in the
+// filter), so a server with no Collection posts would read every NewsFeed row each cycle.
+func TestNewsFeedHasCollectionItems_ReadsNothingWhenThereAreNone(t *testing.T) {
+
+	database := newWatchTestDatabase(t)
+	ctx := context.Background()
+	require.NoError(t, indexsync.NewsFeed(ctx, database))
+
+	rows := make([]any, 0, 2000)
+	for range 2000 {
+		rows = append(rows, newsRow("https://a.example/"+primitive.NewObjectID().Hex(), "FOLLOWING", 0, nil))
+	}
+	_, err := database.Collection("NewsFeed").InsertMany(ctx, rows)
+	require.NoError(t, err)
+
+	// Record every find the check sends, using a second connection that carries a monitor
+	var mutex sync.Mutex
+	var finds []bson.Raw
+
+	monitor := &event.CommandMonitor{
+		Started: func(_ context.Context, started *event.CommandStartedEvent) {
+			if started.CommandName == "find" {
+				mutex.Lock()
+				finds = append(finds, started.Command)
+				mutex.Unlock()
+			}
+		},
+	}
+
+	client, err := mongo.Connect(ctx, options.Client().ApplyURI(watchTestConnection).SetMonitor(monitor))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Disconnect(context.Background()) })
+
+	collection := mongodb.NewSession(client.Database(database.Name())).Collection("NewsFeed")
+
+	has, err := NewsFeedHasCollectionItems(ctx, collection)
+	require.NoError(t, err)
+	require.False(t, has)
+
+	mutex.Lock()
+	require.Len(t, finds, 1)
+	require.Equal(t, newsFeedCollectionIndex, finds[0].Lookup("hint").StringValue(), "the check must name the index")
+	mutex.Unlock()
+
+	// The same query, explained: it is served from the index and looks at no documents
+	var explained bson.M
+	err = database.RunCommand(ctx, bson.D{
+		{Key: "explain", Value: bson.D{
+			{Key: "find", Value: "NewsFeed"},
+			{Key: "filter", Value: newsFeedCollectionFilter},
+			{Key: "limit", Value: 1},
+			{Key: "hint", Value: newsFeedCollectionIndex},
+		}},
+		{Key: "verbosity", Value: "executionStats"},
+	}).Decode(&explained)
+	require.NoError(t, err)
+
+	stats, ok := explained["executionStats"].(bson.M)
+	require.True(t, ok)
+	require.EqualValues(t, 0, stats["totalDocsExamined"], "no document may be examined")
+	require.EqualValues(t, 0, stats["totalKeysExamined"])
+}
+
+// TestNewsFeedHasCollectionItems_WorksBeforeTheIndexExists keeps the answer right on a server whose indexes are not
+// built yet, where the hint would otherwise make the read fail
+func TestNewsFeedHasCollectionItems_WorksBeforeTheIndexExists(t *testing.T) {
+
+	database := newWatchTestDatabase(t)
+	ctx := context.Background()
+	collection := mongodb.NewSession(database).Collection("NewsFeed")
+
+	_, err := database.Collection("NewsFeed").InsertOne(ctx, newsRow("https://a.example/1", "FOLLOWING", 0, nil))
+	require.NoError(t, err)
+
+	has, err := NewsFeedHasCollectionItems(ctx, collection)
+	require.NoError(t, err)
+	require.False(t, has)
+
+	_, err = database.Collection("NewsFeed").InsertOne(ctx, newsRow("https://a.example/2", "COLLECTION", 0, nil))
 	require.NoError(t, err)
 
 	has, err = NewsFeedHasCollectionItems(ctx, collection)

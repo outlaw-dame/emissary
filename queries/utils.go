@@ -2,6 +2,8 @@ package queries
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"time"
 
 	"github.com/benpate/data"
@@ -61,4 +63,40 @@ func mongoCollection(original data.Collection) *mongo.Collection {
 // timeoutContext returns a background context that cancels itself after the provided number of seconds
 func timeoutContext(seconds int) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), time.Duration(seconds)*time.Second)
+}
+
+// hasDocument returns TRUE when at least one document matches the filter.  It reads at most one row and only its id.
+// A non-empty hint names the index to read through.  If the database says that index does not exist (a server that
+// has not finished syncing its indexes), the read is repeated without the hint so the answer is still right.
+func hasDocument(ctx context.Context, collection *mongo.Collection, filter bson.M, hint string) (bool, error) {
+
+	opts := options.FindOne().SetProjection(bson.M{"_id": 1})
+
+	if hint != "" {
+		opts.SetHint(hint)
+	}
+
+	err := collection.FindOne(ctx, filter, opts).Err()
+
+	if (hint != "") && isMissingHint(err) {
+		err = collection.FindOne(ctx, filter, options.FindOne().SetProjection(bson.M{"_id": 1})).Err()
+	}
+
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, err
+	}
+
+	return true, nil
+}
+
+// isMissingHint returns TRUE when MongoDB refused a query because the hinted index does not exist (BadValue)
+func isMissingHint(err error) bool {
+
+	var commandError mongo.CommandError
+
+	return errors.As(err, &commandError) && (commandError.Code == 2) && strings.Contains(commandError.Message, "hint")
 }

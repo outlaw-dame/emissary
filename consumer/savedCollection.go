@@ -19,9 +19,12 @@ const (
 )
 
 // SavedCollectionIndex picks the accounts that saved Collections feature and that are due for a read, and queues
-// one SavedCollection-Member task for each.  With the domain's switch off it queues nothing and reads nothing from
-// other servers, but it still takes the posts of accounts no longer featured off the feeds that hold them, so
-// withdrawn consent is honored after an operator turns the reader off.  See service.CollectionReader.Index.
+// one SavedCollection-Member task for each.  The reader is on unless the domain turned it off.  With the
+// switch off it queues nothing and reads nothing from other servers, but it still takes the posts of accounts no
+// longer featured off the feeds that hold them, so withdrawn consent is honored after an operator turns the reader
+// off.  With it on, a server where nobody saved a
+// Collection and nothing is left to clean up writes nothing, queues nothing and asks no other server for anything
+// (it only reads at most one row from each of three collections).  See service.CollectionReader.Index.
 func SavedCollectionIndex(factory *service.Factory, args mapof.Any) queue.Result {
 
 	const location = "consumer.SavedCollectionIndex"

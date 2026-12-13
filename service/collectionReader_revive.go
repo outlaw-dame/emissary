@@ -78,7 +78,7 @@ func (service *CollectionReader) reviveOne(session data.Session, actorID string)
 
 	const location = "service.CollectionReader.reviveOne"
 
-	if !isReadableActorID(actorID) {
+	if !service.isReadableActorID(actorID) {
 		return false, false
 	}
 

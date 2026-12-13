@@ -351,3 +351,41 @@ func TestCollectionMember_FinishNeverMatchesARowWithNoOwner(t *testing.T) {
 	require.EqualValues(t, 1, row["failures"], "nothing was written")
 	require.EqualValues(t, 9000, row["leaseUntil"], "and the lease was not released")
 }
+
+// TestCollectionMemberAny says yes only once a row exists
+func TestCollectionMemberAny(t *testing.T) {
+
+	database := newWatchTestDatabase(t)
+	require.NoError(t, indexsync.CollectionMember(context.Background(), database))
+	collection := mongodb.NewSession(database).Collection("CollectionMember")
+	ctx := context.Background()
+
+	found, err := CollectionMemberAny(ctx, collection)
+	require.NoError(t, err)
+	require.False(t, found)
+
+	require.NoError(t, CollectionMemberEnsure(ctx, collection, "https://remote.example/users/a", 100))
+
+	found, err = CollectionMemberAny(ctx, collection)
+	require.NoError(t, err)
+	require.True(t, found)
+}
+
+func TestSavedCollectionAny(t *testing.T) {
+
+	database := newWatchTestDatabase(t)
+	require.NoError(t, indexsync.SavedCollection(context.Background(), database))
+	collection := mongodb.NewSession(database).Collection("SavedCollection")
+	ctx := context.Background()
+
+	found, err := SavedCollectionAny(ctx, collection)
+	require.NoError(t, err)
+	require.False(t, found)
+
+	_, _, err = UpsertSavedCollection(ctx, collection, primitive.NewObjectID(), primitive.NewObjectID().Hex(), 1000)
+	require.NoError(t, err)
+
+	found, err = SavedCollectionAny(ctx, collection)
+	require.NoError(t, err)
+	require.True(t, found)
+}

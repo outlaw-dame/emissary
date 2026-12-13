@@ -86,7 +86,7 @@ func (service *CollectionReader) readMember(session data.Session, actorID string
 	result := CollectionMemberRead{Skipped: true}
 	settings := service.settings()
 
-	if !settings.Enabled || !isReadableActorID(actorID) {
+	if !settings.Enabled || !service.isReadableActorID(actorID) {
 		return result, nil
 	}
 

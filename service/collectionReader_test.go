@@ -1,11 +1,17 @@
 package service
 
 import (
+	"bytes"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/EmissarySocial/emissary/model"
 	"github.com/benpate/hannibal/streams"
 	"github.com/benpate/hannibal/vocab"
+	"github.com/benpate/rosetta/mapof"
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/require"
 )
 
@@ -126,16 +132,75 @@ func TestJitterQuarter(t *testing.T) {
 	require.Greater(t, len(seen), 100, "the same delay every time is no jitter")
 }
 
-// TestReadableActorID refuses anything that is not a plain web address with a host
+// TestReadableActorID refuses anything that is not a plain web address with a host, and http unless it is allowed
 func TestReadableActorID(t *testing.T) {
 
-	for _, good := range []string{"https://remote.example/users/a", "http://127.0.0.1:8080/users/a"} {
-		require.True(t, isReadableActorID(good), good)
+	for _, good := range []string{"https://remote.example/users/a", "https://127.0.0.1:8080/users/a"} {
+		require.True(t, isReadableActorID(good, false), good)
+		require.True(t, isReadableActorID(good, true), good)
 	}
 
-	for _, bad := range []string{"", "remote.example/users/a", "ftp://remote.example/a", "file:///etc/passwd", "javascript:alert(1)", "https://", "https://user:pass@remote.example/a", "https://remote.example/a\n", "urn:uuid:1234"} {
-		require.False(t, isReadableActorID(bad), bad)
+	for _, http := range []string{"http://127.0.0.1:8080/users/a", "http://remote.example/users/a"} {
+		require.False(t, isReadableActorID(http, false), "http is refused by default: "+http)
+		require.True(t, isReadableActorID(http, true), "http is allowed on a local instance: "+http)
 	}
+
+	for _, bad := range []string{"", "remote.example/users/a", "ftp://remote.example/a", "file:///etc/passwd", "javascript:alert(1)", "https://", "http://", "https://user:pass@remote.example/a", "http://user:pass@remote.example/a", "https://remote.example/a\n", "urn:uuid:1234"} {
+		require.False(t, isReadableActorID(bad, false), bad)
+		require.False(t, isReadableActorID(bad, true), bad)
+	}
+}
+
+// TestCollectionReader_IsReadableActorIDFollowsAllowHTTP ties the rule to the instance setting, and refuses http
+// when the setting was never wired
+func TestCollectionReader_IsReadableActorIDFollowsAllowHTTP(t *testing.T) {
+
+	const plain = "http://member.example/users/a"
+
+	reader := &CollectionReader{}
+	require.False(t, reader.isReadableActorID(plain), "no setting means no http")
+
+	reader.allowHTTP = func() bool { return false }
+	require.False(t, reader.isReadableActorID(plain))
+	require.True(t, reader.isReadableActorID("https://member.example/users/a"))
+
+	reader.allowHTTP = func() bool { return true }
+	require.True(t, reader.isReadableActorID(plain))
+}
+
+// TestCollectionReader_WarnsOnceAboutAnUnrecognizedSwitch logs one warning per value, none for a recognized one,
+// and still leaves the reader on
+func TestCollectionReader_WarnsOnceAboutAnUnrecognizedSwitch(t *testing.T) {
+
+	buffer := &bytes.Buffer{}
+	previous := log.Logger
+	log.Logger = zerolog.New(buffer)
+	t.Cleanup(func() { log.Logger = previous })
+
+	reader := &CollectionReader{}
+	domain := func(value string) *model.Domain {
+		result := model.NewDomain()
+		result.Data = mapof.String{model.DomainDataSavedCollectionReader: value}
+		return &result
+	}
+
+	for _, value := range []string{"", "on", "TRUE", " yes ", "off", "Disabled", "0"} {
+		reader.domainSettings(domain(value))
+	}
+	require.Empty(t, buffer.String(), "recognized values are not warned about")
+
+	for range 5 {
+		require.True(t, reader.domainSettings(domain("disable")).Enabled, "an unrecognized value keeps the reader on")
+	}
+	require.Equal(t, 1, strings.Count(buffer.String(), "not recognized"), "one warning however many cycles")
+	require.Contains(t, buffer.String(), `"value":"disable"`)
+
+	reader.domainSettings(domain("none"))
+	require.Equal(t, 2, strings.Count(buffer.String(), "not recognized"), "a different value warns once more")
+
+	// A long value is cut short so the log line stays small
+	reader.domainSettings(domain(strings.Repeat("x", 500)))
+	require.NotContains(t, buffer.String(), strings.Repeat("x", 65))
 }
 
 // TestActorHost counts a server once, whatever its capitalization
