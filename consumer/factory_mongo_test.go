@@ -277,14 +277,17 @@ func (test *factoryTest) setReaderSwitch(value string) {
 	require.NoError(test.t, domainService.Save(session, &writable, "test"))
 }
 
-// remoteServer serves actor documents by path, on a loopback address this server is allowed to read
-func remoteServer(t *testing.T, documents map[string]string) *httptest.Server {
+// remoteServer serves actor documents on a loopback address this server is allowed to read.  The documents
+// come from a function because they name the server's own address, which is not known until it is running.
+func remoteServer(t *testing.T, document func(baseURL string, path string) (string, bool)) *httptest.Server {
 
 	t.Helper()
 
-	remote := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+	var remote *httptest.Server
 
-		document, found := documents[request.URL.Path]
+	remote = httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+
+		body, found := document(remote.URL, request.URL.Path)
 
 		if !found {
 			http.NotFound(writer, request)
@@ -292,7 +295,7 @@ func remoteServer(t *testing.T, documents map[string]string) *httptest.Server {
 		}
 
 		writer.Header().Set("Content-Type", "application/activity+json")
-		_, _ = writer.Write([]byte(document))
+		_, _ = writer.Write([]byte(body))
 	}))
 
 	t.Cleanup(remote.Close)
