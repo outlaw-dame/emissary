@@ -145,6 +145,8 @@ func TestRoutes_SavedCollections(t *testing.T) {
 	require.Contains(t, names["POST /api/v1/emissary/collections/:id/unsave"], "handler/mastodon.PostUnsaveCollection.")
 	require.Contains(t, names["GET /api/v1/emissary/saved_collections"], "handler/mastodon.GetSavedCollections.")
 	require.Contains(t, names["HEAD /api/v1/emissary/saved_collections"], "handler/mastodon.GetSavedCollections.")
+	require.Contains(t, names["GET /api/v1/emissary/timelines/home"], "handler/mastodon.GetEmissaryTimeline_Home.")
+	require.Contains(t, names["HEAD /api/v1/emissary/timelines/home"], "handler/mastodon.GetEmissaryTimeline_Home.")
 
 	e.HTTPErrorHandler = errorHandler
 
@@ -152,6 +154,7 @@ func TestRoutes_SavedCollections(t *testing.T) {
 		httptest.NewRequest(http.MethodPost, "https://social.example/api/v1/emissary/collections/abc/save", nil),
 		httptest.NewRequest(http.MethodPost, "https://social.example/api/v1/emissary/collections/abc/unsave", nil),
 		httptest.NewRequest(http.MethodGet, "https://social.example/api/v1/emissary/saved_collections", nil),
+		httptest.NewRequest(http.MethodGet, "https://social.example/api/v1/emissary/timelines/home", nil),
 	} {
 		recorder := httptest.NewRecorder()
 		e.ServeHTTP(recorder, request)

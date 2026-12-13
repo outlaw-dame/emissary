@@ -296,6 +296,12 @@ func MastodonSavedCollections(serverFactory *server.Factory) echo.HandlerFunc {
 	return mastodon.GetSavedCollections(serverFactory)
 }
 
+// MastodonEmissaryHomeTimeline returns the handler for the home timeline that names the saved Collection behind
+// each post (not in Mastodon, whose Status has no field for it)
+func MastodonEmissaryHomeTimeline(serverFactory *server.Factory) echo.HandlerFunc {
+	return mastodon.GetEmissaryTimeline_Home(serverFactory)
+}
+
 // MastodonEmissaryPreferences returns the handler that reads the User's reading languages and regions
 // (not in Mastodon, whose chosen_languages has no API)
 func MastodonEmissaryPreferences(serverFactory *server.Factory) echo.HandlerFunc {
