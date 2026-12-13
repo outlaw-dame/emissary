@@ -68,17 +68,21 @@ func languageMap(value streams.Document) map[string]string {
 }
 
 // alsoKnownAs returns the web addresses an actor lists as its other accounts.  The value may be one address or a list,
-// and an entry may be an address or an object with an id.  Anything else is dropped, as are repeats and every
-// entry past the limit.
+// and an entry may be an address or an object with an id.  Anything else is dropped, as are repeats.  Only the
+// first alsoKnownAsMaxValues entries are looked at, whether or not they are kept.
 func alsoKnownAs(value streams.Document) []string {
 
 	result := make([]string, 0, 2)
 
+	examined := 0
+
 	for alias := range value.Range() {
 
-		if len(result) >= alsoKnownAsMaxValues {
+		if examined >= alsoKnownAsMaxValues {
 			break
 		}
+
+		examined++
 
 		address := alias.ID()
 

@@ -155,6 +155,15 @@ func TestActor_KeepsAlsoKnownAs(t *testing.T) {
 
 	require.Len(t, actor(many)["alsoKnownAs"], alsoKnownAsMaxValues)
 
+	junk := make([]any, 0, alsoKnownAsMaxValues+1)
+
+	for range alsoKnownAsMaxValues {
+		junk = append(junk, 7)
+	}
+
+	junk = append(junk, "https://old.example/users/late")
+	require.Empty(t, actor(junk)["alsoKnownAs"], "entries past the limit are not examined, kept or not")
+
 	_, present := actor([]any{})["alsoKnownAs"]
 	require.False(t, present, "an empty list leaves no key")
 
