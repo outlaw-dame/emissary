@@ -140,7 +140,7 @@ Emisary implements a subset of the [Mastodon API](https://docs.joinmastodon.org/
 | [FEP-1b12: Group Federation](https://w3id.org/fep/1b12) | Stream rebroadcasting is available to templates as Content Actors. |
 | [FEP-e232: Object Links](https://w3id.org/fep/e232) | Quote links are read to hide posts that quote a blocked or muted account, and recorded as an unverified quote. |
 | [FEP-dd4b: Quote Posts](https://w3id.org/fep/dd4b) | An `Announce` with `content` or `inReplyTo` is read as a quote post, and a quote of a local post joins its `shares` collection only when its quote policy approves. Emissary does not send dd4b quotes. |
-| [FEP-7628: Move Actor](https://w3id.org/fep/7628) | `Move` is sent and received, but actors publish no `movedTo` or `alsoKnownAs`. |
+| [FEP-7628: Move Actor](https://w3id.org/fep/7628) | `Move` is sent and received, but actors publish no `movedTo` or `alsoKnownAs`. Emissary does read both from other actors, to replace a moved member on a Recommends list. A Recommends list whose own publication moves stops being served and is not carried to the new account. |
 | [FEP-11dd: Context Ownership and Inheritance](https://w3id.org/fep/11dd) | Contexts carry `attributedTo`. A reply takes the first `context` found within five ancestors rather than the root's, and starts a new context when it finds none. |
 | [FEP-b2b8: Long-form Text](https://w3id.org/fep/b2b8) | Templates publish long-form posts as `Article`. `summary` is omitted, because Mastodon shows it as a content warning, and no `preview` is sent. |
 | [FEP-eb48: Hashtags](https://w3id.org/fep/eb48) | Hashtags are published as `Hashtag` tags. The parser also accepts non-ASCII letters, which the FEP excludes. |
