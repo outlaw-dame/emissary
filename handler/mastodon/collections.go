@@ -193,31 +193,13 @@ func loadRecommendsCollection(factory *service.Factory, session data.Session, id
 		return owner, nil, false, nil
 	}
 
-	if !owner.IsPublic || !owner.IsPublication() || (owner.MovedTo != "") || owner.IsDeleted() {
-		return owner, nil, false, nil
-	}
-
-	visible, err := factory.Recommendation().QueryVisible(session, owner.UserID, false)
+	items, found, err := factory.Recommendation().AuthorizedMembers(session, &owner)
 
 	if err != nil {
 		return owner, nil, false, derp.Wrap(err, "handler.mastodon.loadRecommendsCollection", "Querying Recommends list", owner.UserID)
 	}
 
-	return owner, federatedItems(visible), true, nil
-}
-
-// federatedItems keeps the rows that the Mastodon API and FEP-7aa9 may carry: those whose account consented
-func federatedItems(items []model.RecommendationItem) []model.RecommendationItem {
-
-	result := make([]model.RecommendationItem, 0, len(items))
-
-	for _, item := range items {
-		if item.IsVisibleToOthers() && item.IsFeatureAuthorized() {
-			result = append(result, item)
-		}
-	}
-
-	return result
+	return owner, items, found, nil
 }
 
 // buildCollectionEntity describes a Recommends list as Mastodon's Collection, with one "accepted" item for each

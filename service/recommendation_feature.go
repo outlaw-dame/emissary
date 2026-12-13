@@ -128,19 +128,10 @@ func (service *Recommendation) FeaturedItems(session data.Session, owner *model.
 // featuredItems turns visible rows into FeaturedItems, keeping only the authorized ones
 func featuredItems(collectionURL string, rows []model.RecommendationItem) []model.FeaturedItem {
 
+	rows = authorizedMembers(rows)
 	result := make([]model.FeaturedItem, 0, len(rows))
 
 	for _, row := range rows {
-
-		// RULE: Never federate a row that anyone but the owner is kept from seeing
-		if row.IsHidden() {
-			continue
-		}
-
-		// RULE: Never federate a row whose account has not authorized this list
-		if !row.IsFeatureAuthorized() {
-			continue
-		}
 
 		result = append(result, model.FeaturedItem{
 			ID:                   collectionURL + "#" + row.RecommendationID.Hex(),

@@ -26,7 +26,9 @@ const (
 
 // SavedCollection manages the Collections (a publication's Recommends list) that Users saved
 type SavedCollection struct {
-	maxPerUser atomic.Int64 // overrides SavedCollectionMaxPerUser when above zero; set only by tests
+	recommendationService *Recommendation
+	userService           *User
+	maxPerUser            atomic.Int64 // overrides SavedCollectionMaxPerUser when above zero; set only by tests
 }
 
 // NewSavedCollection returns a fully initialized SavedCollection service
@@ -52,7 +54,8 @@ func (service *SavedCollection) maxSaves() int64 {
 
 // Refresh updates any stateful data that is cached inside this service.
 func (service *SavedCollection) Refresh(factory *Factory) {
-	// Nothing to do here.
+	service.recommendationService = factory.Recommendation()
+	service.userService = factory.User()
 }
 
 // Close stops any background processes controlled by this service
