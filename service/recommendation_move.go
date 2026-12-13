@@ -128,37 +128,56 @@ func VerifyMove(client streams.Client, oldActorID string) (string, error) {
 	return verifyMoveTarget(client, oldActorID, movedToOf(old))
 }
 
+// recommendationMoveMaxHops is the most moves one verification follows.  An account that moved to an account
+// that has already moved on is followed to where it ended up, but a long trail or a loop cannot cost a run
+// more than this many reads.
+const recommendationMoveMaxHops = 3
+
 // verifyMoveTarget is the second half of VerifyMove: given where the old account says it went, it reads that
-// account and checks that it agrees.  It returns the new address.
+// account and checks that it agrees.  When that account has moved on too, the same check is made of the next
+// hop, up to recommendationMoveMaxHops, and the last account in the trail is returned.  Every hop must be
+// confirmed by the account it names (`alsoKnownAs` back to the one before), so a trail anyone could have
+// forged from one side stops where the agreement stops.
 func verifyMoveTarget(client streams.Client, oldActorID string, newActorID string) (string, error) {
 
 	const location = "service.verifyMoveTarget"
 
-	if !isActorURL(newActorID) || (newActorID == oldActorID) {
-		return "", derp.Forbidden(location, "The account has not moved to another account", oldActorID)
+	seen := map[string]bool{oldActorID: true}
+	from := oldActorID
+
+	for range recommendationMoveMaxHops {
+
+		// RULE: A loop, or an address that is not an account's, ends the trail
+		if !isActorURL(newActorID) || seen[newActorID] {
+			return "", derp.Forbidden(location, "The account has not moved to another account", from, newActorID)
+		}
+
+		seen[newActorID] = true
+
+		target, err := client.Load(newActorID, ascache.WithWriteOnly())
+
+		if err != nil {
+			return "", derp.Wrap(err, location, "Loading the new account", newActorID)
+		}
+
+		if !target.IsActor() || (target.ID() != newActorID) {
+			return "", derp.Forbidden(location, "The new account's document is not that account's own", newActorID)
+		}
+
+		if !TargetClaimsActor(target, from) {
+			return "", derp.Forbidden(location, "The new account does not claim the old one in alsoKnownAs", from, newActorID)
+		}
+
+		next := movedToOf(target)
+
+		if next == "" {
+			return newActorID, nil
+		}
+
+		from, newActorID = newActorID, next
 	}
 
-	target, err := client.Load(newActorID, ascache.WithWriteOnly())
-
-	if err != nil {
-		return "", derp.Wrap(err, location, "Loading the new account", newActorID)
-	}
-
-	if !target.IsActor() || (target.ID() != newActorID) {
-		return "", derp.Forbidden(location, "The new account's document is not that account's own", newActorID)
-	}
-
-	// RULE: A new account that has itself moved is not a place to follow.  Chains are never walked, so a
-	// loop or a long trail cannot cost a run more than its two reads.
-	if movedToOf(target) != "" {
-		return "", derp.Forbidden(location, "The new account has moved too", newActorID)
-	}
-
-	if !TargetClaimsActor(target, oldActorID) {
-		return "", derp.Forbidden(location, "The new account does not claim the old one in alsoKnownAs", oldActorID, newActorID)
-	}
-
-	return newActorID, nil
+	return "", derp.Forbidden(location, "The trail of moves is too long", oldActorID)
 }
 
 // movedToOf returns the address an actor says it moved to, or "".  The value may be a bare URL or an object.
@@ -342,7 +361,7 @@ func (service *Recommendation) moveRow(session data.Session, row model.Recommend
 	}
 
 	// A list that already has the new account, or that it removed itself from, only gives up the old row
-	retireOnly, err := service.hasOrRefusedAccount(session, owner.UserID, target.ActorID)
+	retireOnly, present, err := service.hasOrRefusedAccount(session, owner.UserID, target.ActorID)
 
 	if err != nil {
 		return false, derp.Wrap(err, location, "Checking the owner's list", row.UserID)
@@ -356,9 +375,22 @@ func (service *Recommendation) moveRow(session data.Session, row model.Recommend
 			return false, nil
 		}
 
+		if service.beforeMoveInsert != nil {
+			service.beforeMoveInsert()
+		}
+
 		// The unique index refuses a second live row, so a row another run just wrote counts as already there
 		if _, err := service.insertRow(session, &owner, target, row.Note, row.Rank); err != nil && !derp.IsConflict(err) {
 			return false, derp.Wrap(err, location, "Adding the new account", row.UserID)
+		}
+
+	} else if present && (target.LocalUser != nil) {
+
+		// The new row may have been saved by a run whose notification then failed, and the old row stayed so this run
+		// could finish.  The notification is one per pair of accounts and silent when repeated, so sending it again
+		// is safe, and the old row is not retired until it has gone out.
+		if err := service.notificationService.NotifyRecommend(session, target.LocalUser, &owner); err != nil {
+			return false, derp.Wrap(err, location, "Notifying the recommended User", row.UserID)
 		}
 	}
 
@@ -369,14 +401,14 @@ func (service *Recommendation) moveRow(session data.Session, row model.Recommend
 	return true, nil
 }
 
-// hasOrRefusedAccount returns TRUE when an owner's list already holds an account, or the account removed itself
-// from the list, so nothing more is to be added for it
-func (service *Recommendation) hasOrRefusedAccount(session data.Session, ownerID primitive.ObjectID, actorID string) (bool, error) {
+// hasOrRefusedAccount reports whether an owner's list needs nothing added for an account: the account removed
+// itself from the list, or the list already holds it.  `present` is TRUE only for the second, when a live row exists.
+func (service *Recommendation) hasOrRefusedAccount(session data.Session, ownerID primitive.ObjectID, actorID string) (done bool, present bool, err error) {
 
 	removed, err := service.removedFromList(session, ownerID, actorID)
 
 	if err != nil || removed {
-		return removed, err
+		return removed, false, err
 	}
 
 	existing := model.NewRecommendation()
@@ -384,13 +416,13 @@ func (service *Recommendation) hasOrRefusedAccount(session data.Session, ownerID
 	if err := service.LoadByActor(session, ownerID, actorID, &existing); err != nil {
 
 		if derp.IsNotFound(err) {
-			return false, nil
+			return false, false, nil
 		}
 
-		return false, err
+		return false, false, err
 	}
 
-	return true, nil
+	return true, true, nil
 }
 
 // retireRow takes one row off its owner's list because the account it names moved.  The write names the owner,

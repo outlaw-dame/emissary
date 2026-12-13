@@ -113,9 +113,10 @@ func TestVerifyMove_BothHalvesMustAgree(t *testing.T) {
 		require.True(t, derp.IsForbidden(err), "%v", err)
 	})
 
-	t.Run("NewAccountMovedToo", func(t *testing.T) {
+	t.Run("NewAccountMovedOnToAnAccountThatDoesNotAgree", func(t *testing.T) {
 		actors := newMoveActors(t)
 		actors.fed.serve("/users/new", mapof.Any{"id": actors.new, "type": "Person", "alsoKnownAs": []string{actors.old}, "movedTo": actors.fed.actorID("third")})
+		actors.fed.serve("/users/third", mapof.Any{"id": actors.fed.actorID("third"), "type": "Person"}) // does not claim the second account back
 		_, err := VerifyMove(moveClient{}, actors.old)
 		require.True(t, derp.IsForbidden(err), "%v", err)
 	})

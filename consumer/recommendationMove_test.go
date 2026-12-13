@@ -1,9 +1,13 @@
 package consumer
 
 import (
+	"errors"
+	"net/http"
 	"testing"
+	"time"
 
 	"github.com/EmissarySocial/emissary/service"
+	"github.com/benpate/derp"
 	"github.com/benpate/rosetta/mapof"
 	"github.com/benpate/turbine/queue"
 	"github.com/stretchr/testify/require"
@@ -41,4 +45,53 @@ func TestRecommendationFollowMove_RefusesBadArguments(t *testing.T) {
 		require.Error(t, result.Error, args)
 		require.Equal(t, queue.Failure(nil).Status, result.Status, args)
 	}
+}
+
+// TestFollowMoveResult pins what the queue does with each way a run can end: a refused move or a missing
+// account is given up on, a server that is down is retried on the queue's backoff, and a throttled server is
+// waited on for as long as it said.  The 429 case is also a client error, so the order of the checks matters.
+func TestFollowMoveResult(t *testing.T) {
+
+	const actorID = "https://old.example/users/a"
+
+	throttled := derp.HTTPError{Response: derp.HTTPResponseReport{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": []string{"30"}}}}
+
+	t.Run("Done", func(t *testing.T) {
+		result := followMoveResult(nil, actorID)
+		require.Equal(t, queue.ResultStatusSuccess, result.Status)
+		require.NoError(t, result.Error)
+	})
+
+	t.Run("AMoveThatIsNotRealIsGivenUpOn", func(t *testing.T) {
+		result := followMoveResult(derp.Wrap(derp.Forbidden("test", "not claimed"), "test", "wrapped"), actorID)
+		require.Equal(t, queue.ResultStatusFailure, result.Status)
+		require.Error(t, result.Error)
+	})
+
+	t.Run("AnAccountThatIsGoneIsGivenUpOn", func(t *testing.T) {
+		result := followMoveResult(derp.NotFound("test", "gone"), actorID)
+		require.Equal(t, queue.ResultStatusFailure, result.Status)
+	})
+
+	t.Run("ABadRequestIsGivenUpOn", func(t *testing.T) {
+		result := followMoveResult(derp.BadRequest("test", "not an address"), actorID)
+		require.Equal(t, queue.ResultStatusFailure, result.Status)
+	})
+
+	t.Run("AServerThatIsDownIsRetried", func(t *testing.T) {
+		result := followMoveResult(derp.Wrap(derp.Internal("test", "boom"), "test", "wrapped"), actorID)
+		require.Equal(t, queue.ResultStatusError, result.Status)
+		require.Error(t, result.Error)
+	})
+
+	t.Run("APlainErrorIsRetried", func(t *testing.T) {
+		result := followMoveResult(errors.New("connection reset"), actorID)
+		require.Equal(t, queue.ResultStatusError, result.Status)
+	})
+
+	t.Run("AThrottledServerIsWaitedOn", func(t *testing.T) {
+		result := followMoveResult(derp.Wrap(throttled, "test", "wrapped"), actorID)
+		require.Equal(t, queue.ResultStatusRequeue, result.Status)
+		require.Equal(t, 30*time.Second, result.Delay)
+	})
 }

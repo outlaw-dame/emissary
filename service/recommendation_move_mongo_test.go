@@ -405,11 +405,12 @@ func TestRecommendationFollowMoveRun_OnlyAVerifiedMoveActs(t *testing.T) {
 		unchanged(t, world)
 	})
 
-	t.Run("NewAccountMovedToo", func(t *testing.T) {
+	t.Run("NewAccountMovedOnToAnAccountThatDoesNotAgree", func(t *testing.T) {
 		world := newMoveWorld(t)
 		world.owner("paper")
 		world.listed("paper", 6, "", nil)
 		world.actors.fed.serve("/users/new", map[string]any{"id": world.actors.new, "type": "Person", "alsoKnownAs": []string{world.actors.old}, "movedTo": world.actors.fed.actorID("third")})
+		world.actors.fed.serve("/users/third", map[string]any{"id": world.actors.fed.actorID("third"), "type": "Person"})
 
 		require.True(t, derp.IsForbidden(run(world)))
 		unchanged(t, world)

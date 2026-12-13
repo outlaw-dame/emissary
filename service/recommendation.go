@@ -18,6 +18,7 @@ import (
 	"github.com/benpate/rosetta/schema"
 	"github.com/benpate/turbine/queue"
 	"github.com/benpate/uri"
+	"github.com/rs/zerolog/log"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
@@ -31,7 +32,7 @@ type Recommendation struct {
 	userService                 *User
 	remoteProfileService        *RemoteProfile
 	savedCollectionService      *SavedCollection
-	notificationService         *Notification
+	notificationService         recommendNotifier
 	featureAuthorizationService *FeatureAuthorization
 	outboxService               *Outbox
 	actorLoader                 actorLoader                                                // Reads a recommended actor's canFeature policy when its RemoteProfile has none
@@ -39,6 +40,13 @@ type Recommendation struct {
 	appClient                   func() streams.Client                                      // Reads an account's own document, fresh, to verify that it moved
 	queue                       *queue.Queue
 	host                        string
+	beforeMoveInsert            func() // Test seam: runs between a move's "already there?" check and its insert, so a test can lose the race.  Nil outside tests.
+}
+
+// recommendNotifier is the part of Notification that a Recommends list uses, so a test can make the notification fail
+type recommendNotifier interface {
+	NotifyRecommend(session data.Session, recipient *model.User, owner *model.User) error
+	RetractRecommend(session data.Session, ownerID primitive.ObjectID, recipientID primitive.ObjectID) error
 }
 
 // NewRecommendation returns a fully initialized Recommendation service
@@ -390,6 +398,16 @@ func (service *Recommendation) insertRow(session data.Session, owner *model.User
 		// RULE: Two requests adding the same account at once both reach this insert, and the unique index
 		// refuses the second.  Inside a transaction the transaction is already aborted, so the conflict goes
 		// back to the caller rather than reloading the winner.
+		//
+		// The local stamp was granted above because the row stores its address.  Grant is one upsert per list,
+		// so a lost race shares the winner's stamp and must leave it alone.  Any other failure means no row
+		// relies on the stamp, so it is taken back.
+		if (target.LocalUser != nil) && result.IsFeatureAuthorized() && !derp.IsConflict(err) {
+			if err := service.featureAuthorizationService.Withdraw(session, target.LocalUser.UserID, owner.ActivityPubRecommendsCollectionURL()); err != nil {
+				log.Debug().Err(err).Str("owner", owner.UserID.Hex()).Msg("Could not take back the stamp for a row that was not saved")
+			}
+		}
+
 		return result, derp.Wrap(err, location, "Saving Recommendation", owner.UserID)
 	}
 

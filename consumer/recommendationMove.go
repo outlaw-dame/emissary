@@ -51,19 +51,26 @@ func RecommendationFollowMove(factory *service.Factory, args mapof.Any) queue.Re
 
 	defer session.Close()
 
-	if err := factory.Recommendation().FollowMoveRun(session, actorID, after); err != nil {
+	return followMoveResult(factory.Recommendation().FollowMoveRun(session, actorID, after), actorID)
+}
 
-		// RULE: 429 first, because derp.IsClientError covers it too.  The host is throttling, not refusing.
-		if isTooMany, delay := derp.IsTooManyRequests(err); isTooMany {
-			return queue.Requeue(delay)
-		}
+// followMoveResult says what the queue should do with the outcome of one run
+func followMoveResult(err error, actorID string) queue.Result {
 
-		if derp.IsClientError(err) {
-			return queue.Failure(derp.Wrap(err, location, "Move not followed", actorID))
-		}
+	const location = "consumer.RecommendationFollowMove"
 
-		return queue.Error(derp.Wrap(err, location, "Following move", actorID))
+	if err == nil {
+		return queue.Success()
 	}
 
-	return queue.Success()
+	// RULE: 429 first, because derp.IsClientError covers it too.  The host is throttling, not refusing.
+	if isTooMany, delay := derp.IsTooManyRequests(err); isTooMany {
+		return queue.Requeue(delay)
+	}
+
+	if derp.IsClientError(err) {
+		return queue.Failure(derp.Wrap(err, location, "Move not followed", actorID))
+	}
+
+	return queue.Error(derp.Wrap(err, location, "Following move", actorID))
 }
