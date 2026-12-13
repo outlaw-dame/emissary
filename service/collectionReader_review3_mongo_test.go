@@ -152,3 +152,133 @@ func TestRemoteProfileGoneActors_SelectsOnlyStaleGoneProfiles(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, actorIDs, 2, "the limit holds")
 }
+
+// TestCollectionReader_StuckGoneAccountsDoNotStarveTheRest has five gone accounts whose servers keep failing and
+// a sixth that answers.  Each look counts whatever the outcome, so the five do not hold the front of the line.
+func TestCollectionReader_StuckGoneAccountsDoNotStarveTheRest(t *testing.T) {
+
+	harness := newReaderHarness(t)
+	fed := newFedServer(t)
+
+	harness.owner("paper")
+	harness.saver("reader")
+	harness.save("reader", "paper")
+
+	names := []string{"stuck1", "stuck2", "stuck3", "stuck4", "stuck5", "late"}
+
+	for _, name := range names {
+		harness.feature("paper", fed.actorID(name))
+		harness.publish(fed, name, 10, onePost(name))
+		fed.status("/users/"+name, 410, nil)
+	}
+
+	// One host may be read only so many times per cycle, so it takes a few cycles to meet them all
+	for range 3 {
+		harness.clock = harness.clock.Add(48 * time.Hour)
+		harness.runAll()
+	}
+
+	// The stuck accounts were fetched longest ago, the one that will answer most recently
+	for index, name := range names {
+		_, err := harness.database.Collection("RemoteProfile").UpdateOne(context.Background(),
+			bson.M{"actorId": fed.actorID(name)}, bson.M{"$set": bson.M{"fetchedDate": int64(100 + index)}, "$unset": bson.M{"lastLookedDate": ""}})
+		require.NoError(t, err)
+		require.Empty(t, harness.sourcesFor(fed.actorID(name)), "%s is gone", name)
+	}
+
+	for _, name := range names[:5] {
+		fed.status("/users/"+name, 500, nil)
+	}
+
+	harness.publish(fed, "late", 10, onePost("late"))
+
+	// The first cycle looks at the five that fail, and revives nobody
+	harness.clock = harness.clock.Add(48 * time.Hour)
+	hits := fed.hitsFor("/users/late")
+	cycle, _ := harness.cycle()
+	require.Zero(t, cycle.Revived)
+	require.Equal(t, hits, fed.hitsFor("/users/late"), "the sixth waits its turn")
+
+	// The next cycle skips them, since they were just looked at, and reaches the sixth
+	harness.clock = harness.clock.Add(time.Hour)
+	cycle, _ = harness.cycle()
+	require.Equal(t, 1, cycle.Revived)
+	require.Len(t, harness.sourcesFor(fed.actorID("late")), 1)
+	require.Empty(t, harness.sourcesFor(fed.actorID("stuck1")))
+}
+
+// TestCollectionReader_ARevivedAccountThatWithdrewIsNotCounted has a gone account answer with a document that says
+// it moved.  The profile is refreshed, so the lists follow it, but it is not counted as brought back.
+func TestCollectionReader_ARevivedAccountThatWithdrewIsNotCounted(t *testing.T) {
+
+	harness := newReaderHarness(t)
+	fed := newFedServer(t)
+	alice := fed.actorID("alice")
+
+	harness.owner("paper")
+	harness.saver("reader")
+	harness.save("reader", "paper")
+	harness.feature("paper", alice)
+	harness.publish(fed, "alice", 10, onePost("a"))
+	fed.status("/users/alice", 410, nil)
+
+	harness.clock = harness.clock.Add(48 * time.Hour)
+	harness.runAll()
+	require.Empty(t, harness.sourcesFor(alice))
+
+	harness.republishActor(fed, "alice", mapof.Any{"movedTo": fed.actorID("bob")})
+	harness.clock = harness.clock.Add(48 * time.Hour)
+	cycle, _ := harness.cycle()
+
+	require.Zero(t, cycle.Revived)
+	require.Empty(t, harness.sourcesFor(alice), "a moved account stays off the lists")
+}
+
+// TestRemoteProfileMarkLooked_OnlyStampsGoneProfiles checks that a look is recorded on a profile that is still
+// unavailable without touching its fetch date or miss count, that a profile that is no longer unavailable is left
+// alone, and that the look sends the account behind the others in RemoteProfileGoneActors.
+func TestRemoteProfileMarkLooked_OnlyStampsGoneProfiles(t *testing.T) {
+
+	database := newDomainTestDatabase(t)
+	ctx := context.Background()
+	collection := mongodb.NewServer(database)
+
+	session, err := collection.Session(ctx)
+	require.NoError(t, err)
+
+	profile := func(actorID string, unavailable bool, fetched int64) bson.M {
+		return bson.M{"actorId": actorID, "deleteDate": 0, "isUnavailable": unavailable, "unavailableCode": 410, "unavailableCount": 2, "fetchedDate": fetched}
+	}
+
+	_, err = database.Collection("RemoteProfile").InsertMany(ctx, []any{
+		profile("https://a.example/first", true, 100),
+		profile("https://a.example/second", true, 200),
+		profile("https://a.example/back", false, 100),
+	})
+	require.NoError(t, err)
+
+	remote := session.Collection("RemoteProfile")
+
+	for _, actorID := range []string{"https://a.example/first", "https://a.example/back"} {
+		require.NoError(t, queries.RemoteProfileMarkLooked(ctx, remote, actorID, 500))
+	}
+
+	var row bson.M
+	require.NoError(t, database.Collection("RemoteProfile").FindOne(ctx, bson.M{"actorId": "https://a.example/first"}).Decode(&row))
+	require.EqualValues(t, 100, row["fetchedDate"])
+	require.EqualValues(t, 2, row["unavailableCount"], "a look is not a miss")
+	require.EqualValues(t, 500, row["lastLookedDate"])
+
+	var back bson.M
+	require.NoError(t, database.Collection("RemoteProfile").FindOne(ctx, bson.M{"actorId": "https://a.example/back"}).Decode(&back))
+	require.NotContains(t, back, "lastLookedDate")
+
+	// The look puts the first account behind the second, and out of the list until the cutoff passes it
+	actorIDs, err := queries.RemoteProfileGoneActors(ctx, remote, 1000, 10)
+	require.NoError(t, err)
+	require.Equal(t, []string{"https://a.example/second", "https://a.example/first"}, actorIDs)
+
+	actorIDs, err = queries.RemoteProfileGoneActors(ctx, remote, 400, 10)
+	require.NoError(t, err)
+	require.Equal(t, []string{"https://a.example/second"}, actorIDs)
+}

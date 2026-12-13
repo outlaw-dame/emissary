@@ -114,7 +114,7 @@ func remoteProfileFields(profile *model.RemoteProfile, nowMillis int64) (bson.M,
 	}
 
 	// A consent flag the actor does not publish is removed, never stored as FALSE
-	unset := bson.M{"unavailableCode": "", "unavailableCount": ""}
+	unset := bson.M{"unavailableCode": "", "unavailableCount": "", "lastLookedDate": ""}
 
 	setOptionalBool(set, unset, vocab.PropertyTootDiscoverable, profile.Discoverable)
 	setOptionalBool(set, unset, vocab.PropertyTootIndexable, profile.Indexable)
@@ -174,9 +174,32 @@ func MarkRemoteProfileUnavailable(ctx context.Context, collection data.Collectio
 	return nil
 }
 
+// RemoteProfileMarkLooked records that someone looked at a profile that is still unavailable at `when`, without
+// touching its fetch date, its miss count or what it says.  It is how a look at a gone account counts even when
+// the request told nothing (a timeout, a 5xx), so the account goes behind the others in
+// RemoteProfileGoneActors.  A profile that is no longer unavailable is left alone.
+func RemoteProfileMarkLooked(ctx context.Context, collection data.Collection, actorID string, when int64) error {
+
+	const location = "queries.RemoteProfileMarkLooked"
+
+	mongoCollection := mongoCollection(collection)
+
+	if mongoCollection == nil {
+		return derp.Internal(location, "Collection is not a MongoDB collection")
+	}
+
+	filter := bson.M{"actorId": actorID, "deleteDate": 0, "isUnavailable": true}
+
+	if _, err := mongoCollection.UpdateOne(ctx, filter, bson.M{"$set": bson.M{"lastLookedDate": when}}); err != nil {
+		return derp.Wrap(err, location, "Recording a look", actorID)
+	}
+
+	return nil
+}
+
 // RemoteProfileGoneActors returns the ids of stored profiles that count as gone (see model.RemoteProfile.IsGone)
-// and were last fetched at or before `before`, the longest unread first.  It is how the reader finds accounts
-// worth looking at again.
+// and were neither fetched nor looked at (see RemoteProfileMarkLooked) after `before`, the longest unread first.
+// It is how the reader finds accounts worth looking at again.
 func RemoteProfileGoneActors(ctx context.Context, collection data.Collection, before int64, limit int64) ([]string, error) {
 
 	const location = "queries.RemoteProfileGoneActors"
@@ -191,13 +214,16 @@ func RemoteProfileGoneActors(ctx context.Context, collection data.Collection, be
 		"deleteDate":    0,
 		"isUnavailable": true,
 		"fetchedDate":   bson.M{"$lte": before},
-		"$or": bson.A{
-			bson.M{"unavailableCode": http.StatusGone},
-			bson.M{"unavailableCode": http.StatusNotFound, "unavailableCount": bson.M{"$gte": model.RemoteProfileGoneAfter}},
+		"$and": bson.A{
+			bson.M{"lastLookedDate": bson.M{"$not": bson.M{"$gt": before}}},
+			bson.M{"$or": bson.A{
+				bson.M{"unavailableCode": http.StatusGone},
+				bson.M{"unavailableCode": http.StatusNotFound, "unavailableCount": bson.M{"$gte": model.RemoteProfileGoneAfter}},
+			}},
 		},
 	}
 
-	findOptions := options.Find().SetSort(bson.D{{Key: "fetchedDate", Value: 1}, {Key: "_id", Value: 1}}).SetLimit(limit).SetProjection(bson.M{"actorId": 1})
+	findOptions := options.Find().SetSort(bson.D{{Key: "lastLookedDate", Value: 1}, {Key: "fetchedDate", Value: 1}, {Key: "_id", Value: 1}}).SetLimit(limit).SetProjection(bson.M{"actorId": 1})
 	cursor, err := mongoCollection.Find(ctx, filter, findOptions)
 
 	if err != nil {

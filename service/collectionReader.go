@@ -71,7 +71,7 @@ type CollectionReaderCycle struct {
 	Rechecked int // Stored posts looked at again to see they still exist and are public
 	Withdrawn int // Of those, posts taken off feeds because they were deleted or made private
 
-	Revived int // Accounts marked gone that answered again, and are back on the lists that name them
+	Revived int // Accounts marked gone that answered again (and did not say they withdrew), and are back on the lists that name them
 }
 
 // CollectionReader reads the outboxes of the accounts that saved Collections feature, and puts their public

@@ -11,9 +11,10 @@ import (
 
 // Bounds on the check that stored posts still exist
 const (
-	collectionReaderRecheckEvery    = 6 * time.Hour // The least time between two checks of one post
-	collectionReaderRecheckMax      = 100           // Posts looked at in one Index cycle; the rest wait their turn
-	collectionReaderRecheckFailures = 3             // Failed fetches in a row that end a cycle's checks, so a server that is down is not asked again and again
+	collectionReaderRecheckEvery    = 6 * time.Hour    // The least time between two checks of one post
+	collectionReaderRecheckMax      = 100              // Posts looked at in one Index cycle; the rest wait their turn
+	collectionReaderRecheckBudget   = 45 * time.Second // The longest one cycle spends on the check, so it cannot use up the Index task's time (two minutes)
+	collectionReaderRecheckFailures = 3                // Failed fetches in a row that end a cycle's checks, so a server that is down is not asked again and again
 )
 
 // recheckPosts looks again at some of the posts that saved Collections brought, to see that each still exists and
@@ -24,7 +25,8 @@ const (
 // one is looked at within a cycle or two), at most collectionReaderRecheckMax of them, each at most once per
 // collectionReaderRecheckEvery.  A 404 or 410, a Tombstone, or a document that is no longer addressed to the
 // public takes the post off.  A refusal (401, 403) or any other failure leaves it, since the server may only be
-// unwell, and it is looked at again on its next turn.  A 429 ends the cycle's checks at once.  The documents are
+// unwell, and it is looked at again on its next turn.  A 429 ends the cycle's checks at once, and so does running
+// past collectionReaderRecheckBudget or the end of the session.  The documents are
 // read as the application, through the same client the reader uses, so what the client cached may be served
 // until its cache expires.
 //
@@ -40,8 +42,13 @@ func (service *CollectionReader) recheckPosts(session data.Session, now int64) (
 	checked := 0
 	withdrawn := 0
 	failures := 0
+	started := time.Now()
 
 	for checked < collectionReaderRecheckMax {
+
+		if (time.Since(started) >= collectionReaderRecheckBudget) || (session.Context().Err() != nil) {
+			break
+		}
 
 		url, err := queries.NewsFeedNextCollectionCheck(session.Context(), newsFeed, cutoff)
 

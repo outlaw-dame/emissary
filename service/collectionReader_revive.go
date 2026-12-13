@@ -23,7 +23,10 @@ const (
 // have gone longest without a look, at most collectionReaderReviveMax, each at most once a day.  An account that
 // answers with its own actor document gets its profile refreshed from it, which clears the mark and puts it back
 // on the lists that name it.  A 404 or 410 counts as one more miss and puts it at the back of the line.  Any
-// other failure says nothing about the account and changes nothing, so it comes round again on a later cycle.
+// other failure says nothing about the account, but the look still counts: it is stamped after it, whatever the outcome, so
+// five accounts that keep timing out do not hold the front of the line and starve the rest.  An account whose
+// document says it withdrew (moved, opted out, suspended) is refreshed, so the lists follow, but is not counted
+// as brought back.
 //
 // It is housekeeping: nothing here fails the cycle, and what went wrong is reported.  It returns how many
 // accounts it brought back.
@@ -43,36 +46,68 @@ func (service *CollectionReader) reviveGone(session data.Session, now int64) int
 
 	for _, actorID := range actorIDs {
 
-		if !isReadableActorID(actorID) {
+		if session.Context().Err() != nil {
+			break
+		}
+
+		answered, withdrew := service.reviveOne(session, actorID)
+
+		if !answered {
+
+			// Whatever came of the request, this account has had its turn for the day
+			if err := queries.RemoteProfileMarkLooked(session.Context(), session.Collection("RemoteProfile"), actorID, now); err != nil {
+				derp.Report(derp.Wrap(err, location, "Recording a look", actorID))
+			}
+
 			continue
 		}
 
-		actor, err := service.loadDocument(actorID)
-
-		if err != nil {
-			service.markMissing(session, actorID, derp.ErrorCode(err))
-			continue
+		if !withdrew {
+			revived++
 		}
-
-		// A Tombstone is how the client stack reports a 410
-		if actor.Type() == vocab.ObjectTypeTombstone {
-			service.markMissing(session, actorID, http.StatusGone)
-			continue
-		}
-
-		// The document has to be the account itself, as it does for a read
-		if !actor.IsActor() || (actor.ID() != actorID) {
-			continue
-		}
-
-		if _, err := service.remoteProfileService.RefreshFromActor(session, actor, nil); err != nil {
-			derp.Report(derp.Wrap(err, location, "Refreshing the profile", actorID))
-			continue
-		}
-
-		log.Debug().Str("location", location).Msg("A gone account answered again")
-		revived++
 	}
 
 	return revived
+}
+
+// reviveOne asks one gone account for its own actor document and refreshes the stored profile from it.  It
+// returns whether the account answered with itself, and whether that document says it no longer wants to be
+// carried.
+func (service *CollectionReader) reviveOne(session data.Session, actorID string) (answered bool, withdrew bool) {
+
+	const location = "service.CollectionReader.reviveOne"
+
+	if !isReadableActorID(actorID) {
+		return false, false
+	}
+
+	actor, err := service.loadDocument(actorID)
+
+	if err != nil {
+		service.markMissing(session, actorID, derp.ErrorCode(err))
+		return false, false
+	}
+
+	// A Tombstone is how the client stack reports a 410
+	if actor.Type() == vocab.ObjectTypeTombstone {
+		service.markMissing(session, actorID, http.StatusGone)
+		return false, false
+	}
+
+	// The document has to be the account itself, as it does for a read
+	if !actor.IsActor() || (actor.ID() != actorID) {
+		return false, false
+	}
+
+	if _, err := service.remoteProfileService.RefreshFromActor(session, actor, nil); err != nil {
+		derp.Report(derp.Wrap(err, location, "Refreshing the profile", actorID))
+		return false, false
+	}
+
+	if actorWithdrew(actor) {
+		return true, true
+	}
+
+	log.Debug().Str("location", location).Msg("A gone account answered again")
+	return true, false
 }
