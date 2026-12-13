@@ -706,7 +706,49 @@ func (service *Recommendation) resolveTarget(session data.Session, actorID strin
 
 // isLocal returns TRUE when an actor ID is on this server
 func (service *Recommendation) isLocal(actorID string) bool {
-	return strings.EqualFold(uri.Hostname(actorID), uri.Hostname(service.host))
+	return isSameServer(actorID, service.host)
+}
+
+// isSameServer returns TRUE when two URLs name the same server: the same hostname (in any case) and the same port.
+// A port that is the scheme's default counts as no port.  Public hostnames never carry a port in this server's own
+// URLs (see Factory.Host), so they compare as before.  A development host does carry one, and two servers on one
+// machine (localhost:8080 and localhost:8081) are different servers that must not be mistaken for each other.
+// A value that is not an http(s) URL with a host is on no server.
+func isSameServer(first string, second string) bool {
+
+	firstAuthority := serverAuthority(first)
+
+	return (firstAuthority != "") && (firstAuthority == serverAuthority(second))
+}
+
+// serverAuthority returns the lower-case "hostname:port" of a URL, with the scheme's default port left off
+func serverAuthority(value string) string {
+
+	parsed, err := url.Parse(value)
+
+	if err != nil {
+		return ""
+	}
+
+	scheme := strings.ToLower(parsed.Scheme)
+
+	if (scheme != "http") && (scheme != "https") {
+		return ""
+	}
+
+	hostname := strings.ToLower(parsed.Hostname())
+
+	if hostname == "" {
+		return ""
+	}
+
+	port := parsed.Port()
+
+	if ((scheme == "http") && (port == "80")) || ((scheme == "https") && (port == "443")) {
+		port = ""
+	}
+
+	return hostname + ":" + port
 }
 
 // checkRecommendable applies the rules for who may be recommended, by whom.  It reads only what it is given.

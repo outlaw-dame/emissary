@@ -12,7 +12,6 @@ import (
 	"github.com/benpate/data/option"
 	"github.com/benpate/derp"
 	"github.com/benpate/exp"
-	"github.com/benpate/uri"
 	"github.com/rs/zerolog/log"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
@@ -1153,7 +1152,7 @@ func (service *Suggestion) removeRefusing(session data.Session, userID primitive
 
 // isLocal returns TRUE when an actor ID is on this server
 func (service *Suggestion) isLocal(actorID string) bool {
-	return (actorID != "") && strings.EqualFold(uri.Hostname(actorID), uri.Hostname(service.host))
+	return isSameServer(actorID, service.host)
 }
 
 /******************************************

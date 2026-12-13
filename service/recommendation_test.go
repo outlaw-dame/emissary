@@ -225,6 +225,23 @@ func TestRecommendation_IsLocal(t *testing.T) {
 	require.False(t, service.isLocal("https://remote.example/@writer"))
 }
 
+// TestRecommendation_IsLocal_Port keeps two servers on one machine apart.  The old check compared hostnames only, so
+// an actor on localhost:8081 counted as local to the server on localhost:8080.
+func TestRecommendation_IsLocal_Port(t *testing.T) {
+
+	dev := Recommendation{host: "http://localhost:8080"}
+	require.True(t, dev.isLocal("http://localhost:8080/@writer"))
+	require.False(t, dev.isLocal("http://localhost:8081/@writer"), "another port is another server")
+	require.False(t, dev.isLocal("http://localhost/@writer"), "no port is port 80")
+
+	production := Recommendation{host: "https://local.example"}
+	require.True(t, production.isLocal("https://local.example/@writer"))
+	require.True(t, production.isLocal("https://local.example:443/@writer"), "the default port is no port")
+	require.False(t, production.isLocal("https://local.example:8443/@writer"))
+	require.False(t, production.isLocal("javascript://local.example/%0aalert(1)"))
+	require.False(t, production.isLocal(""))
+}
+
 // TestNotifyRecommend_Notification builds the RECOMMEND notification from the publication, without reading the
 // network: the actor is the publication, the object is its profile, and the activity id is stable per owner
 // and recipient, so deleting and adding the same account again finds the same Notification
