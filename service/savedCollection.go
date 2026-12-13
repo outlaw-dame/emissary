@@ -158,8 +158,10 @@ func errSavedCollectionLimit(location string, userID primitive.ObjectID) error {
 	return derp.Forbidden(location, "You have saved the most Collections allowed", derp.WithCode(http.StatusUnprocessableEntity), userID)
 }
 
-// Unsave removes a User's saved Collection.  It succeeds when there is nothing to remove, and only ever
-// touches the named User's row.
+// Unsave removes a User's saved Collection, and the posts it brought to that User's feed at once.  Posts that
+// something else also brought (a Following, a followed hashtag, another saved Collection) or that the User
+// responded to stay.  It succeeds when there is nothing to remove, and only ever touches the named User's row
+// and the named User's NewsItems.
 func (service *SavedCollection) Unsave(session data.Session, userID primitive.ObjectID, collectionID string) error {
 
 	const location = "service.SavedCollection.Unsave"
@@ -174,6 +176,11 @@ func (service *SavedCollection) Unsave(session data.Session, userID primitive.Ob
 
 	if err := service.collection(session).HardDelete(criteria); err != nil {
 		return derp.Wrap(err, location, "Removing saved Collection", userID, collectionID)
+	}
+
+	// Cleaning up even when there was no row is deliberate: it finishes a removal that stopped half way
+	if _, err := service.removeFromFeeds(session, []primitive.ObjectID{userID}, collectionID, nil); err != nil {
+		return derp.Wrap(err, location, "Removing the Collection's posts", userID, collectionID)
 	}
 
 	return nil
@@ -277,7 +284,9 @@ func (service *SavedCollection) DeleteByUserID(session data.Session, userID prim
 	return nil
 }
 
-// DeleteByCollectionID removes every save of a Collection, for when its owner is deleted
+// DeleteByCollectionID removes every save of a Collection, for when its owner is deleted, and the posts it
+// brought to the savers' feeds.  The savers are read before their rows go, because after that nothing names them.
+// It reaches at most savedMemberMaxSaves savers; any past that keep their posts until the retention purge.
 func (service *SavedCollection) DeleteByCollectionID(session data.Session, collectionID string) error {
 
 	const location = "service.SavedCollection.DeleteByCollectionID"
@@ -286,6 +295,16 @@ func (service *SavedCollection) DeleteByCollectionID(session data.Session, colle
 
 	if !ok {
 		return derp.BadRequest(location, "Invalid Collection", collectionID)
+	}
+
+	saverIDs, err := service.saversOf(session, collectionID)
+
+	if err != nil {
+		return derp.Wrap(err, location, "Reading savers", collectionID)
+	}
+
+	if _, err := service.removeFromFeeds(session, saverIDs, collectionID, nil); err != nil {
+		return derp.Wrap(err, location, "Removing the Collection's posts", collectionID)
 	}
 
 	if err := service.collection(session).HardDelete(exp.Equal("collectionId", collectionID)); err != nil {

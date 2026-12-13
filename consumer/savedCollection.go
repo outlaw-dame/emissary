@@ -51,6 +51,8 @@ func SavedCollectionIndex(factory *service.Factory, args mapof.Any) queue.Result
 		Int("due", cycle.Due).
 		Int("queued", cycle.Queued).
 		Int("skippedByCap", cycle.Skipped).
+		Int("reconciled", cycle.Reconciled).
+		Int("idleRows", cycle.Idle).
 		Msg("Saved Collection reader cycle")
 
 	return queue.Success()
@@ -94,6 +96,40 @@ func SavedCollectionMember(factory *service.Factory, args mapof.Any) queue.Resul
 		Int("saved", read.Saved).
 		Dur("retryAfter", read.Delay).
 		Msg("Saved Collection member read")
+
+	return queue.Success()
+}
+
+// SavedCollectionReconcile takes the posts of accounts that a saved Collection no longer carries off the feeds of
+// the Users who saved it.  The Recommends paths queue it when an account leaves a list or ends its consent.  It
+// works from the list as it is when it runs, writes only soft deletes scoped to the savers, and is idempotent, so
+// a retry or a second run changes nothing.  An invalid Collection id is permanent; a fault is retried.
+func SavedCollectionReconcile(factory *service.Factory, args mapof.Any) queue.Result {
+
+	const location = "consumer.SavedCollectionReconcile"
+
+	collectionID, ok := service.NormalizeCollectionID(args.GetString("collectionId"))
+
+	if !ok {
+		return queue.Failure(derp.BadRequest(location, "collectionId is required"))
+	}
+
+	session, cancel, err := factory.Session(savedCollectionIndexTimeout)
+
+	if err != nil {
+		return queue.Error(derp.Wrap(err, location, "Opening session"))
+	}
+
+	defer cancel()
+
+	removed, err := factory.SavedCollection().ReconcileCollection(session, collectionID)
+
+	if err != nil {
+		return queue.Error(derp.Wrap(err, location, "Reconciling saved Collection", collectionID))
+	}
+
+	// Counts only, never a User
+	log.Info().Str("location", location).Int64("removed", removed).Msg("Saved Collection reconcile")
 
 	return queue.Success()
 }

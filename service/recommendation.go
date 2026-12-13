@@ -474,6 +474,7 @@ func (service *Recommendation) Delete(session data.Session, ownerID primitive.Ob
 	if recommendation.IsFeatureAuthorized() {
 		service.withdrawLocalStamp(session, ownerID, &recommendation)
 		service.refreshOwner(session, ownerID)
+		service.reconcileOwner(session, ownerID)
 	}
 
 	return nil
@@ -533,6 +534,7 @@ func (service *Recommendation) RemoveSelf(session data.Session, user *model.User
 	if recommendation.IsFeatureAuthorized() {
 		service.withdrawLocalStamp(session, ownerID, &recommendation)
 		service.refreshOwner(session, ownerID)
+		service.reconcileOwner(session, ownerID)
 	}
 
 	return nil
@@ -599,6 +601,7 @@ func (service *Recommendation) DeleteByUserID(session data.Session, user *model.
 
 	for _, row := range authorized {
 		service.refreshOwner(session, row.UserID)
+		service.reconcileOwner(session, row.UserID)
 	}
 
 	return nil

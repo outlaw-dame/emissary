@@ -12,6 +12,7 @@ import (
 	"github.com/benpate/exp"
 	"github.com/benpate/hannibal/streams"
 	"github.com/benpate/rosetta/mapof"
+	"github.com/benpate/turbine/queue"
 	"github.com/benpate/uri"
 	"github.com/rs/zerolog/log"
 	"go.mongodb.org/mongo-driver/bson/primitive"
@@ -175,6 +176,18 @@ func (service *Recommendation) refreshOwner(session data.Session, ownerID primit
 	if err := service.userService.RefreshProfileFingerprint(session, ownerID); err != nil {
 		derp.Report(derp.Wrap(err, "service.Recommendation.refreshOwner", "Refreshing the owner's actor", ownerID))
 	}
+}
+
+// reconcileOwner queues, after the transaction commits, the removal of an account's posts from the feeds of
+// everyone who saved this owner's Collection.  Every path that takes an account off the list, or ends its consent,
+// calls it.  The task works from the list as it is when it runs and is signed per Collection, so a burst of
+// changes costs one run, and it does nothing at all when nobody saved the Collection.
+func (service *Recommendation) reconcileOwner(session data.Session, ownerID primitive.ObjectID) {
+
+	postcommit.Publish(session, service.queue, TaskSavedCollectionReconcile, mapof.Any{
+		"hostname":     service.hostname(),
+		"collectionId": ownerID.Hex(),
+	}, queue.WithSignature(collectionReconcileSignature(service.hostname(), ownerID.Hex())))
 }
 
 /******************************************
@@ -412,6 +425,7 @@ func (service *Recommendation) ReceiveFeatureRevocation(session data.Session, ow
 
 	if changed {
 		service.refreshOwner(session, owner.UserID)
+		service.reconcileOwner(session, owner.UserID)
 	}
 
 	return nil
@@ -435,6 +449,7 @@ func (service *Recommendation) RemoveFeaturedSelf(session data.Session, user *mo
 
 	if changed {
 		service.refreshOwner(session, ownerID)
+		service.reconcileOwner(session, ownerID)
 	}
 
 	return nil
@@ -453,6 +468,7 @@ func (service *Recommendation) ClearLocalFeature(session data.Session, user *mod
 
 	if changed {
 		service.refreshOwner(session, ownerID)
+		service.reconcileOwner(session, ownerID)
 	}
 
 	return nil

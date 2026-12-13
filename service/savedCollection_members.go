@@ -32,6 +32,14 @@ type SavedMemberSource struct {
 	SaverIDs     []primitive.ObjectID // The Users who saved the Collection
 }
 
+// savedState is one saved Collection as it stands right now: who saved it, and which accounts it may carry
+type savedState struct {
+	CollectionID string
+	OwnerID      primitive.ObjectID
+	SaverIDs     []primitive.ObjectID
+	ActorIDs     []string // Accounts the Collection features, visibly and with consent; empty when the owner is gone, private or moved
+}
+
 // MemberActors returns every account that a saved Collection features, and for each one the Collections that
 // feature it and the Users who saved those Collections.  Membership is decided now, not when the Collection was
 // saved: an owner who went private, moved, or was deleted contributes nothing, and a row counts only while
@@ -42,7 +50,19 @@ type SavedMemberSource struct {
 // and a warning is logged, so the cost of one pass stays bounded however many saves exist.
 func (service *SavedCollection) MemberActors(session data.Session) ([]SavedMember, error) {
 
-	const location = "service.SavedCollection.MemberActors"
+	states, err := service.savedStates(session)
+
+	if err != nil {
+		return nil, derp.Wrap(err, "service.SavedCollection.MemberActors", "Reading saved Collections")
+	}
+
+	return membersOf(states), nil
+}
+
+// savedStates reads every saved Collection (up to the per-pass bound) and decides, now, which accounts each may carry
+func (service *SavedCollection) savedStates(session data.Session) ([]savedState, error) {
+
+	const location = "service.SavedCollection.savedStates"
 
 	savers, order, err := service.scanSaves(session)
 
@@ -50,7 +70,7 @@ func (service *SavedCollection) MemberActors(session data.Session) ([]SavedMembe
 		return nil, derp.Wrap(err, location, "Reading saved Collections")
 	}
 
-	byActor := make(map[string]*SavedMember)
+	result := make([]savedState, 0, len(order))
 
 	for _, collectionID := range order {
 
@@ -60,46 +80,74 @@ func (service *SavedCollection) MemberActors(session data.Session) ([]SavedMembe
 			continue
 		}
 
-		owner := model.NewUser()
-
-		if err := service.userService.LoadByID(session, ownerID, &owner); err != nil {
-
-			// A deleted or missing owner has no Collection, and the rest of the pass does not depend on it
-			if derp.IsNotFound(err) {
-				continue
-			}
-
-			return nil, derp.Wrap(err, location, "Loading Collection owner", collectionID)
-		}
-
-		items, found, err := service.recommendationService.AuthorizedMembers(session, &owner)
+		actorIDs, err := service.currentMembers(session, ownerID)
 
 		if err != nil {
 			return nil, derp.Wrap(err, location, "Reading Collection members", collectionID)
 		}
 
-		if !found {
-			continue
+		result = append(result, savedState{CollectionID: collectionID, OwnerID: ownerID, SaverIDs: savers[collectionID], ActorIDs: actorIDs})
+	}
+
+	return result, nil
+}
+
+// currentMembers returns the accounts an owner's Collection may carry right now.  An owner who is gone, private,
+// or moved carries none.  Any other failure is returned, so a caller never mistakes a fault for an empty list.
+func (service *SavedCollection) currentMembers(session data.Session, ownerID primitive.ObjectID) ([]string, error) {
+
+	owner := model.NewUser()
+
+	if err := service.userService.LoadByID(session, ownerID, &owner); err != nil {
+
+		// A deleted or missing owner has no Collection
+		if derp.IsNotFound(err) {
+			return nil, nil
 		}
 
-		for _, item := range items {
+		return nil, derp.Wrap(err, "service.SavedCollection.currentMembers", "Loading Collection owner", ownerID)
+	}
 
-			member, exists := byActor[item.ActorID]
+	items, found, err := service.recommendationService.AuthorizedMembers(session, &owner)
+
+	if err != nil {
+		return nil, derp.Wrap(err, "service.SavedCollection.currentMembers", "Reading Collection members", ownerID)
+	}
+
+	if !found {
+		return nil, nil
+	}
+
+	result := make([]string, 0, len(items))
+
+	for _, item := range items {
+		if !slices.Contains(result, item.ActorID) {
+			result = append(result, item.ActorID)
+		}
+	}
+
+	return result, nil
+}
+
+// membersOf turns the Collections' states into the accounts they feature
+func membersOf(states []savedState) []SavedMember {
+
+	byActor := make(map[string]*SavedMember)
+
+	for _, state := range states {
+		for _, actorID := range state.ActorIDs {
+
+			member, exists := byActor[actorID]
 
 			if !exists {
-				member = &SavedMember{ActorID: item.ActorID}
-				byActor[item.ActorID] = member
-			}
-
-			// A list names an account once, but the unique index only covers live rows, so be sure
-			if slices.ContainsFunc(member.Sources, func(source SavedMemberSource) bool { return source.CollectionID == collectionID }) {
-				continue
+				member = &SavedMember{ActorID: actorID}
+				byActor[actorID] = member
 			}
 
 			member.Sources = append(member.Sources, SavedMemberSource{
-				CollectionID: collectionID,
-				OwnerID:      ownerID,
-				SaverIDs:     slices.Clone(savers[collectionID]),
+				CollectionID: state.CollectionID,
+				OwnerID:      state.OwnerID,
+				SaverIDs:     slices.Clone(state.SaverIDs),
 			})
 		}
 	}
@@ -114,7 +162,7 @@ func (service *SavedCollection) MemberActors(session data.Session) ([]SavedMembe
 		return strings.Compare(a.ActorID, b.ActorID)
 	})
 
-	return result, nil
+	return result
 }
 
 // scanSaves reads saved Collections oldest first and groups the Users by Collection.  It also returns the
@@ -216,24 +264,13 @@ func (service *SavedCollection) SourcesFor(session data.Session, actorID string)
 			continue
 		}
 
-		owner := model.NewUser()
-
-		if err := service.userService.LoadByID(session, ownerID, &owner); err != nil {
-
-			if derp.IsNotFound(err) {
-				continue
-			}
-
-			return nil, derp.Wrap(err, location, "Loading Collection owner", ownerID)
-		}
-
-		items, found, err := service.recommendationService.AuthorizedMembers(session, &owner)
+		actorIDs, err := service.currentMembers(session, ownerID)
 
 		if err != nil {
 			return nil, derp.Wrap(err, location, "Reading Collection members", ownerID)
 		}
 
-		if !found || !slices.ContainsFunc(items, func(item model.RecommendationItem) bool { return item.ActorID == actorID }) {
+		if !slices.Contains(actorIDs, actorID) {
 			continue
 		}
 

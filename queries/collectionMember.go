@@ -7,6 +7,7 @@ import (
 	"github.com/benpate/data"
 	"github.com/benpate/derp"
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
@@ -218,4 +219,96 @@ func CollectionMemberDelete(ctx context.Context, collection data.Collection, act
 	}
 
 	return nil
+}
+
+// idleRows matches the rows that nothing has used since the cutoff (Unix seconds): made before it, last read
+// before it (or never), and not held by a server right now.  Whether anyone still wants the account is the
+// caller's question.
+func idleRows(cutoff int64, now int64) bson.M {
+	return bson.M{
+		"createDate": bson.M{"$lt": cutoff},
+		"$and": bson.A{
+			bson.M{"$or": bson.A{
+				bson.M{"lastFetched": bson.M{"$exists": false}},
+				bson.M{"lastFetched": bson.M{"$lt": cutoff}},
+			}},
+			bson.M{"$or": leaseFree(now)},
+		},
+	}
+}
+
+// CollectionMemberIdle returns one page of the idle rows' accounts, in id order, starting after `after`, and the
+// id to continue from.  The caller reads pages until it has seen enough, so one cycle never walks a huge table.
+func CollectionMemberIdle(ctx context.Context, collection data.Collection, cutoff int64, now int64, after primitive.ObjectID, limit int64) ([]string, primitive.ObjectID, error) {
+
+	const location = "queries.CollectionMemberIdle"
+
+	m := mongoCollection(collection)
+
+	if m == nil {
+		return nil, after, derp.Internal(location, "Invalid collection")
+	}
+
+	filter := idleRows(cutoff, now)
+
+	if !after.IsZero() {
+		filter["_id"] = bson.M{"$gt": after}
+	}
+
+	cursor, err := m.Find(ctx, filter, options.Find().SetSort(bson.D{{Key: "_id", Value: 1}}).SetLimit(limit).SetProjection(bson.M{"actorId": 1}))
+
+	if err != nil {
+		return nil, after, derp.Wrap(err, location, "Finding idle rows")
+	}
+
+	var rows []struct {
+		ID      primitive.ObjectID `bson:"_id"`
+		ActorID string             `bson:"actorId"`
+	}
+
+	if err := cursor.All(ctx, &rows); err != nil {
+		return nil, after, derp.Wrap(err, location, "Reading idle rows")
+	}
+
+	result := make([]string, 0, len(rows))
+
+	for _, row := range rows {
+		result = append(result, row.ActorID)
+		after = row.ID
+	}
+
+	return result, after, nil
+}
+
+// CollectionMemberDeleteIdle deletes the rows of the named accounts, but only while each is still idle by the
+// same test CollectionMemberIdle used.  A row that was read or claimed since the caller looked stays.  It returns
+// how many rows were deleted.
+func CollectionMemberDeleteIdle(ctx context.Context, collection data.Collection, actorIDs []string, cutoff int64, now int64) (int64, error) {
+
+	const location = "queries.CollectionMemberDeleteIdle"
+
+	m := mongoCollection(collection)
+
+	if m == nil {
+		return 0, derp.Internal(location, "Invalid collection")
+	}
+
+	var total int64
+
+	for start := 0; start < len(actorIDs); start += collectionMemberChunk {
+
+		chunk := actorIDs[start:min(start+collectionMemberChunk, len(actorIDs))]
+		filter := idleRows(cutoff, now)
+		filter["actorId"] = bson.M{"$in": chunk}
+
+		result, err := m.DeleteMany(ctx, filter)
+
+		if err != nil {
+			return total, derp.Wrap(err, location, "Deleting idle rows")
+		}
+
+		total += result.DeletedCount
+	}
+
+	return total, nil
 }

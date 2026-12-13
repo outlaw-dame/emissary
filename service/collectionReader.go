@@ -18,6 +18,7 @@ import (
 	"github.com/benpate/rosetta/mapof"
 	"github.com/benpate/turbine/queue"
 	"github.com/rs/zerolog/log"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
 // Task names for the saved Collection reader.  The consumer dispatches on these, so renaming one strands
@@ -29,6 +30,10 @@ const (
 	// TaskSavedCollectionMember reads one account's outbox for the Users whose saved Collections feature it
 	// (args: hostname, actorId, lease)
 	TaskSavedCollectionMember = "SavedCollection-Member"
+
+	// TaskSavedCollectionReconcile takes the posts of accounts a Collection no longer carries off the feeds of
+	// the Users who saved it (args: hostname, collectionId)
+	TaskSavedCollectionReconcile = "SavedCollection-Reconcile"
 )
 
 // Timing of the saved Collection reader.  The account's own row owns the retry clock (as a Following's
@@ -42,6 +47,15 @@ const (
 	collectionReaderRetryMax   = 6 * time.Hour    // The longest wait a 429 can ask for, so one answer cannot park an account for days
 	collectionReaderMaxAge     = 7 * 24 * time.Hour
 	collectionReaderMaxFailure = 16 // Doublings stop here, so the shift below can never overflow
+
+	collectionReaderIndexEvery = 2 * time.Hour      // How often the scheduler queues Index; it paces the rotating reconcile
+	collectionReaderIdleGrace  = 7 * 24 * time.Hour // How long an account nobody features keeps its row, so a short gap keeps its stop point
+)
+
+// Bounds on the idle row sweep, so one cycle never walks a huge table
+const (
+	collectionReaderIdlePage  = 500 // Rows read per query
+	collectionReaderIdlePages = 10  // Queries per cycle; what is past them waits for a later cycle
 )
 
 // CollectionReaderCycle counts what one run of the Index task did
@@ -50,6 +64,9 @@ type CollectionReaderCycle struct {
 	Due     int // Of those, accounts that were due and free
 	Queued  int // Accounts claimed and queued for a read
 	Skipped int // Due accounts left for a later cycle by the domain cap or a host's cap
+
+	Reconciled int // Posts taken off feeds because their account is no longer featured
+	Idle       int // Rows deleted because no saved Collection has wanted the account for a long while
 }
 
 // CollectionReader reads the outboxes of the accounts that saved Collections feature, and puts their public
@@ -133,11 +150,18 @@ func (service *CollectionReader) Index(session data.Session) (CollectionReaderCy
 
 	now := service.now().Unix()
 
-	members, err := service.savedCollectionService.MemberActors(session)
+	states, err := service.savedCollectionService.savedStates(session)
 
 	if err != nil {
 		return cycle, derp.Wrap(err, location, "Listing members of saved Collections")
 	}
+
+	members := membersOf(states)
+
+	// Self-healing: this is the one place that sees every saved Collection's members as they are now, so it also
+	// takes the posts of accounts that dropped out (left the list, withdrew consent, owner went private) off the
+	// feeds, in case the change that did it was missed or its task was lost.  Each cycle checks a share of them.
+	cycle.Reconciled = int(service.savedCollectionService.reconcileStates(session, states, now/int64(collectionReaderIndexEvery/time.Second)))
 
 	actorIDs := make([]string, 0, len(members))
 
@@ -215,7 +239,66 @@ func (service *CollectionReader) Index(session data.Session) (CollectionReaderCy
 
 	cycle.Skipped = max(cycle.Due-cycle.Queued, 0)
 
+	// Housekeeping goes last and never fails the cycle: the reads above are what the Users came for
+	idle, err := service.deleteIdleRows(session, actorIDs, now)
+
+	if err != nil {
+		derp.Report(derp.Wrap(err, location, "Deleting rows nobody wants"))
+	}
+
+	cycle.Idle = idle
+
 	return cycle, nil
+}
+
+// deleteIdleRows deletes the rows of accounts that no saved Collection has featured for the grace period: made
+// before it, not read since it, and not held.  A row is bookkeeping only, so a wrongly deleted one costs a
+// re-read of a few recent posts, and the check is repeated inside the delete, so a row that was read or claimed
+// since is kept.  It looks at a bounded number of rows per cycle.
+func (service *CollectionReader) deleteIdleRows(session data.Session, wanted []string, now int64) (int, error) {
+
+	const location = "service.CollectionReader.deleteIdleRows"
+
+	cutoff := now - int64(collectionReaderIdleGrace/time.Second)
+	demand := make(map[string]bool, len(wanted))
+
+	for _, actorID := range wanted {
+		demand[actorID] = true
+	}
+
+	var after primitive.ObjectID
+	deleted := 0
+
+	for range collectionReaderIdlePages {
+
+		actorIDs, next, err := queries.CollectionMemberIdle(session.Context(), service.collection(session), cutoff, now, after, collectionReaderIdlePage)
+
+		if err != nil {
+			return deleted, derp.Wrap(err, location, "Finding idle rows")
+		}
+
+		after = next
+		unwanted := make([]string, 0, len(actorIDs))
+
+		for _, actorID := range actorIDs {
+			if !demand[actorID] {
+				unwanted = append(unwanted, actorID)
+			}
+		}
+
+		count, err := queries.CollectionMemberDeleteIdle(session.Context(), service.collection(session), unwanted, cutoff, now)
+		deleted += int(count)
+
+		if err != nil {
+			return deleted, derp.Wrap(err, location, "Deleting idle rows")
+		}
+
+		if len(actorIDs) < collectionReaderIdlePage {
+			break
+		}
+	}
+
+	return deleted, nil
 }
 
 // ensureRows makes the row for every account that has none yet, ready to be read at once
@@ -255,6 +338,12 @@ func (service *CollectionReader) loadRow(session data.Session, actorID string) (
 	}
 
 	return rows[0], true, nil
+}
+
+// collectionReconcileSignature names the one reconcile task that may wait for a Collection at a time.  Several
+// changes to one list in a row collapse into one run, which reads the list as it is by then.
+func collectionReconcileSignature(hostname string, collectionID string) string {
+	return TaskSavedCollectionReconcile + ":" + hostname + ":" + collectionID
 }
 
 // collectionMemberSignature names the one read task that may wait for an account at a time

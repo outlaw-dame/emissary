@@ -202,6 +202,9 @@ func (consumer Consumer) Run(task queue.Task) queue.Result {
 	case service.TaskSavedCollectionMember:
 		return WithFactory(consumer.serverFactory, args, SavedCollectionMember)
 
+	case service.TaskSavedCollectionReconcile:
+		return WithFactory(consumer.serverFactory, args, SavedCollectionReconcile)
+
 	case "ReconcileStripeSubscriptions":
 		return WithFactory(consumer.serverFactory, args, ReconcileStripeSubscriptions)
 
