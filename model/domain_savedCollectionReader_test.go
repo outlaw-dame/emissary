@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestDomain_SavedCollectionReader is off unless asked, and holds every limit between 1 and its ceiling
+// TestDomain_SavedCollectionReader is on unless the domain says off, and holds every limit between 1 and its ceiling
 func TestDomain_SavedCollectionReader(t *testing.T) {
 
 	domain := func(data mapof.String) Domain {
@@ -16,17 +16,44 @@ func TestDomain_SavedCollectionReader(t *testing.T) {
 		return result
 	}
 
-	t.Run("off and conservative by default", func(t *testing.T) {
-		settings := domain(nil).SavedCollectionReader()
-		require.False(t, settings.Enabled)
-		require.Equal(t, SavedCollectionReaderSettings{MaxMembers: 30, MaxPerHost: 5, MaxPages: 2, MaxItems: 20, MaxSaved: 10}, settings)
+	defaults := SavedCollectionReaderSettings{Enabled: true, MaxMembers: 30, MaxPerHost: 5, MaxPages: 2, MaxItems: 20, MaxSaved: 10}
+
+	t.Run("on by default, with conservative limits", func(t *testing.T) {
+		require.Equal(t, defaults, domain(nil).SavedCollectionReader())
+		require.Equal(t, defaults, domain(mapof.String{}).SavedCollectionReader())
+		require.Equal(t, defaults, NewDomain().SavedCollectionReader())
+		require.Equal(t, defaults, domain(mapof.String{DomainDataSavedCollectionReader: ""}).SavedCollectionReader())
+		require.Equal(t, defaults, domain(mapof.String{DomainDataSavedCollectionReader: "   "}).SavedCollectionReader())
 	})
 
-	t.Run("only the word on turns it on", func(t *testing.T) {
-		for value, want := range map[string]bool{"on": true, " ON ": true, "": false, "off": false, "true": false, "1": false, "none": false, "yes": false} {
-			settings := domain(mapof.String{DomainDataSavedCollectionReader: value}).SavedCollectionReader()
-			require.Equal(t, want, settings.Enabled, "value %q", value)
+	t.Run("explicit on stays on", func(t *testing.T) {
+		for _, value := range []string{"on", " ON ", "On", "true", "yes", "1", "enabled"} {
+			require.Equal(t, defaults, domain(mapof.String{DomainDataSavedCollectionReader: value}).SavedCollectionReader(), "value %q", value)
 		}
+	})
+
+	t.Run("only the off words turn it off", func(t *testing.T) {
+		for _, value := range []string{"off", "OFF", " Off ", "false", "False", "no", "NO", "0", "disabled", "\tDisabled\n"} {
+			settings := domain(mapof.String{DomainDataSavedCollectionReader: value}).SavedCollectionReader()
+			require.False(t, settings.Enabled, "value %q", value)
+
+			// Turning it off never changes a limit
+			settings.Enabled = true
+			require.Equal(t, defaults, settings, "value %q", value)
+		}
+	})
+
+	t.Run("a typo or an unknown word does not turn it off", func(t *testing.T) {
+		for _, value := range []string{"of", "offf", "nope", "00", "-1", "none", "disable", "off please"} {
+			require.True(t, domain(mapof.String{DomainDataSavedCollectionReader: value}).SavedCollectionReader().Enabled, "value %q", value)
+		}
+	})
+
+	t.Run("off keeps the limits it was given", func(t *testing.T) {
+		settings := domain(mapof.String{DomainDataSavedCollectionReader: "off", DomainDataSavedCollectionMaxMembers: "7", DomainDataSavedCollectionMaxPerHost: "999"}).SavedCollectionReader()
+		require.False(t, settings.Enabled)
+		require.Equal(t, 7, settings.MaxMembers)
+		require.Equal(t, 20, settings.MaxPerHost)
 	})
 
 	t.Run("overrides are clamped", func(t *testing.T) {

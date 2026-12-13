@@ -81,11 +81,12 @@ func (domain Domain) TagBackfillHosts() []string {
 	return result
 }
 
-// Settings for the saved Collection reader, all read from Domain.Data.  The reader is off unless
-// DomainDataSavedCollectionReader says "on"; the other keys are optional and an unreadable or out of range
-// value falls back to the default or the nearest bound, so a typo can never lift a limit.
+// Settings for the saved Collection reader, all read from Domain.Data.  The reader is on unless
+// DomainDataSavedCollectionReader says it is off ("off", "false", "no", "0" or "disabled", in any case); the other keys are optional and
+// an unreadable or out of range value falls back to the default or the nearest bound, so a typo can never lift
+// a limit.
 const (
-	DomainDataSavedCollectionReader     = "savedCollectionReader"     // "on" turns the reader on; anything else leaves it off
+	DomainDataSavedCollectionReader     = "savedCollectionReader"     // Missing means on; "off", "false", "no", "0" or "disabled" turns it off
 	DomainDataSavedCollectionMaxMembers = "savedCollectionMaxMembers" // Accounts read in one cycle, for the whole domain
 	DomainDataSavedCollectionMaxPerHost = "savedCollectionMaxPerHost" // Accounts read in one cycle from any one remote server
 	DomainDataSavedCollectionMaxPages   = "savedCollectionMaxPages"   // Outbox pages read per account
@@ -95,7 +96,7 @@ const (
 
 // Defaults and bounds of the saved Collection reader's limits
 const (
-	SavedCollectionReaderOn = "on"
+	SavedCollectionReaderOn = "on" // Accepted for clarity.  Any value that is not one of the off words also means on.
 
 	savedCollectionDefaultMaxMembers = 30
 	savedCollectionLimitMaxMembers   = 200
@@ -111,7 +112,7 @@ const (
 
 // SavedCollectionReaderSettings are the limits one domain runs the saved Collection reader under
 type SavedCollectionReaderSettings struct {
-	Enabled    bool // FALSE (the default) means the reader reads nothing and writes nothing
+	Enabled    bool // FALSE only when the domain turned the reader off: it then reads nothing and queues nothing
 	MaxMembers int  // Accounts read in one cycle
 	MaxPerHost int  // Accounts read in one cycle from any one remote server
 	MaxPages   int  // Outbox pages read per account
@@ -123,13 +124,25 @@ type SavedCollectionReaderSettings struct {
 func (domain Domain) SavedCollectionReader() SavedCollectionReaderSettings {
 
 	return SavedCollectionReaderSettings{
-		Enabled:    strings.EqualFold(strings.TrimSpace(domain.Data[DomainDataSavedCollectionReader]), SavedCollectionReaderOn),
+		Enabled:    !savedCollectionReaderIsOff(domain.Data[DomainDataSavedCollectionReader]),
 		MaxMembers: domainLimit(domain.Data[DomainDataSavedCollectionMaxMembers], savedCollectionDefaultMaxMembers, savedCollectionLimitMaxMembers),
 		MaxPerHost: domainLimit(domain.Data[DomainDataSavedCollectionMaxPerHost], savedCollectionDefaultMaxPerHost, savedCollectionLimitMaxPerHost),
 		MaxPages:   domainLimit(domain.Data[DomainDataSavedCollectionMaxPages], savedCollectionDefaultMaxPages, savedCollectionLimitMaxPages),
 		MaxItems:   domainLimit(domain.Data[DomainDataSavedCollectionMaxItems], savedCollectionDefaultMaxItems, savedCollectionLimitMaxItems),
 		MaxSaved:   domainLimit(domain.Data[DomainDataSavedCollectionMaxSaved], savedCollectionDefaultMaxSaved, savedCollectionLimitMaxSaved),
 	}
+}
+
+// savedCollectionReaderIsOff returns TRUE when a Domain.Data value is one of the words that turn the reader off,
+// compared without case or surrounding spaces.  A missing, empty or unrecognized value is not, so the reader stays on.
+func savedCollectionReaderIsOff(value string) bool {
+
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "off", "false", "no", "0", "disabled":
+		return true
+	}
+
+	return false
 }
 
 // domainLimit reads a whole number from a Domain.Data value and holds it between 1 and the ceiling.  A value that
