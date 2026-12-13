@@ -165,3 +165,34 @@ func TestSavedCollections_PerUser(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, found)
 }
+
+// TestSavedCollections_SavedAmong checks the batch lookup answers only for the named User's own saves
+func TestSavedCollections_SavedAmong(t *testing.T) {
+
+	test := newFollowTestServer(t)
+
+	session, cancel, err := test.domain.Session(30 * time.Second)
+	require.NoError(t, err)
+	defer cancel()
+
+	alice := test.newUser(t, "alice")
+	bob := test.newUser(t, "bob")
+	mine, theirs, neither := primitive.NewObjectID().Hex(), primitive.NewObjectID().Hex(), primitive.NewObjectID().Hex()
+
+	_, _, err = test.domain.SavedCollection().Save(session, alice.UserID, mine)
+	require.NoError(t, err)
+	_, _, err = test.domain.SavedCollection().Save(session, bob.UserID, theirs)
+	require.NoError(t, err)
+
+	found, err := test.domain.SavedCollection().SavedAmong(session, alice.UserID, []string{mine, theirs, neither, "not-an-id"})
+	require.NoError(t, err)
+	require.Equal(t, map[string]bool{mine: true}, found)
+
+	found, err = test.domain.SavedCollection().SavedAmong(session, alice.UserID, nil)
+	require.NoError(t, err)
+	require.Empty(t, found)
+
+	found, err = test.domain.SavedCollection().SavedAmong(session, primitive.NilObjectID, []string{mine})
+	require.NoError(t, err)
+	require.Empty(t, found)
+}

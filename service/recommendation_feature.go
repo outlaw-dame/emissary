@@ -8,10 +8,12 @@ import (
 	"github.com/EmissarySocial/emissary/queries"
 	"github.com/EmissarySocial/emissary/tools/postcommit"
 	"github.com/benpate/data"
+	"github.com/benpate/data/option"
 	"github.com/benpate/derp"
 	"github.com/benpate/exp"
 	"github.com/benpate/hannibal/streams"
 	"github.com/benpate/rosetta/mapof"
+	"github.com/benpate/turbine/queue"
 	"github.com/benpate/uri"
 	"github.com/rs/zerolog/log"
 	"go.mongodb.org/mongo-driver/bson/primitive"
@@ -128,19 +130,10 @@ func (service *Recommendation) FeaturedItems(session data.Session, owner *model.
 // featuredItems turns visible rows into FeaturedItems, keeping only the authorized ones
 func featuredItems(collectionURL string, rows []model.RecommendationItem) []model.FeaturedItem {
 
+	rows = authorizedMembers(rows)
 	result := make([]model.FeaturedItem, 0, len(rows))
 
 	for _, row := range rows {
-
-		// RULE: Never federate a row that anyone but the owner is kept from seeing
-		if row.IsHidden() {
-			continue
-		}
-
-		// RULE: Never federate a row whose account has not authorized this list
-		if !row.IsFeatureAuthorized() {
-			continue
-		}
 
 		result = append(result, model.FeaturedItem{
 			ID:                   collectionURL + "#" + row.RecommendationID.Hex(),
@@ -183,6 +176,97 @@ func (service *Recommendation) refreshOwner(session data.Session, ownerID primit
 
 	if err := service.userService.RefreshProfileFingerprint(session, ownerID); err != nil {
 		derp.Report(derp.Wrap(err, "service.Recommendation.refreshOwner", "Refreshing the owner's actor", ownerID))
+	}
+}
+
+// reconcileOwner queues, after the transaction commits, the removal of an account's posts from the feeds of
+// everyone who saved this owner's Collection.  Every path that takes an account off the list, or ends its consent,
+// calls it.  The task works from the list as it is when it runs and is signed per Collection, so a burst of
+// changes costs one run, and it does nothing at all when nobody saved the Collection.
+func (service *Recommendation) reconcileOwner(session data.Session, ownerID primitive.ObjectID) {
+
+	postcommit.Publish(session, service.queue, TaskSavedCollectionReconcile, mapof.Any{
+		"hostname":     service.hostname(),
+		"collectionId": ownerID.Hex(),
+	}, queue.WithSignature(collectionReconcileSignature(service.hostname(), ownerID.Hex())))
+}
+
+// recommendationReconcileMaxOwners bounds how many lists one change to an account fans out to.  An account
+// is on a handful of lists; a bound keeps one odd account from queueing without limit.
+const recommendationReconcileMaxOwners = 500
+
+// ReconcileOwnerIfSaved queues the removal of an account's posts from the feeds of everyone who saved this owner's
+// Collection, but only when someone did.  The owner went private, moved, or stopped being a publication, so
+// the Collection carries nobody.  The check is one indexed count, which is why the paths that run on every
+// profile save use this and not reconcileOwner.  A failure is reported and nothing is queued: the change that
+// called this must not fail for it, and the Index task's rotating check repairs what was missed.
+func (service *Recommendation) ReconcileOwnerIfSaved(session data.Session, ownerID primitive.ObjectID) {
+	service.reconcileSaved(session, []primitive.ObjectID{ownerID})
+}
+
+// ReconcileFeaturing does the same for every list that carries this account.  The account opted out, stopped
+// being eligible, moved, or went away, so it may no longer be carried.  It reads the lists whose row for the
+// account is AUTHORIZED (the only rows a Collection carries), and queues a reconcile for each one that someone saved.
+func (service *Recommendation) ReconcileFeaturing(session data.Session, actorID string) {
+
+	const location = "service.Recommendation.ReconcileFeaturing"
+
+	if actorID == "" {
+		return
+	}
+
+	rows, err := service.Query(session,
+		exp.Equal("actorId", actorID).AndEqual("featureState", model.FeatureStateAuthorized),
+		option.Fields("userId"), option.MaxRows(recommendationReconcileMaxOwners))
+
+	if err != nil {
+		derp.Report(derp.Wrap(err, location, "Querying the lists that carry the account"))
+		return
+	}
+
+	ownerIDs := make([]primitive.ObjectID, 0, len(rows))
+
+	for _, row := range rows {
+		ownerIDs = append(ownerIDs, row.UserID)
+	}
+
+	service.reconcileSaved(session, ownerIDs)
+}
+
+// reconcileSaved queues one reconcile for each of these owners whose Collection someone saved
+func (service *Recommendation) reconcileSaved(session data.Session, ownerIDs []primitive.ObjectID) {
+
+	const location = "service.Recommendation.reconcileSaved"
+
+	if len(ownerIDs) == 0 {
+		return
+	}
+
+	collectionIDs := make([]string, 0, len(ownerIDs))
+
+	for _, ownerID := range ownerIDs {
+		collectionIDs = append(collectionIDs, ownerID.Hex())
+	}
+
+	// Without the saved Collections service (a test wiring) nothing can say who saved, so queue them all
+	saved := collectionIDs
+
+	if service.savedCollectionService != nil {
+
+		var err error
+		saved, err = service.savedCollectionService.SavedAny(session, collectionIDs)
+
+		if err != nil {
+			derp.Report(derp.Wrap(err, location, "Checking who saved the lists"))
+			return
+		}
+	}
+
+	for _, collectionID := range saved {
+
+		if ownerID, err := primitive.ObjectIDFromHex(collectionID); err == nil {
+			service.reconcileOwner(session, ownerID)
+		}
 	}
 }
 
@@ -421,6 +505,7 @@ func (service *Recommendation) ReceiveFeatureRevocation(session data.Session, ow
 
 	if changed {
 		service.refreshOwner(session, owner.UserID)
+		service.reconcileOwner(session, owner.UserID)
 	}
 
 	return nil
@@ -444,6 +529,7 @@ func (service *Recommendation) RemoveFeaturedSelf(session data.Session, user *mo
 
 	if changed {
 		service.refreshOwner(session, ownerID)
+		service.reconcileOwner(session, ownerID)
 	}
 
 	return nil
@@ -462,6 +548,7 @@ func (service *Recommendation) ClearLocalFeature(session data.Session, user *mod
 
 	if changed {
 		service.refreshOwner(session, ownerID)
+		service.reconcileOwner(session, ownerID)
 	}
 
 	return nil

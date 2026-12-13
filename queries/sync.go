@@ -250,6 +250,10 @@ func SyncDomainIndexes(ctx context.Context, session *mongo.Database) { // NOSONA
 		derp.Report(err)
 	}
 
+	if err := sync.CollectionMember(ctx, session); err != nil {
+		derp.Report(err)
+	}
+
 	if err := sync.SavedCollection(ctx, session); err != nil {
 		derp.Report(err)
 	}

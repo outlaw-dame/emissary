@@ -97,6 +97,7 @@ type Factory struct {
 	featureAuthService       FeatureAuthorization
 	quoteAuthService         QuoteAuthorization
 	savedCollectionService   SavedCollection
+	collectionReaderService  CollectionReader
 	suggestionService        Suggestion
 	responseService          Response
 	webPushService           WebPush
@@ -198,6 +199,7 @@ func NewFactory(serverFactory ServerFactory, domain config.Domain, port string, 
 	factory.featureAuthService = NewFeatureAuthorization()
 	factory.quoteAuthService = NewQuoteAuthorization()
 	factory.savedCollectionService = NewSavedCollection()
+	factory.collectionReaderService = NewCollectionReader()
 	factory.suggestionService = NewSuggestion()
 	factory.webPushService = NewWebPush()
 	factory.mobilePushService = NewMobilePush()
@@ -292,6 +294,7 @@ func (factory *Factory) Refresh(newConfig config.Domain, attachmentOriginals afe
 	factory.featureAuthService.Refresh(factory)
 	factory.quoteAuthService.Refresh(factory)
 	factory.savedCollectionService.Refresh(factory)
+	factory.collectionReaderService.Refresh(factory)
 	factory.suggestionService.Refresh(factory)
 	factory.webPushService.Refresh(factory)
 	factory.mobilePushService.Refresh(factory)
@@ -1017,6 +1020,11 @@ func (factory *Factory) FeatureAuthorization() *FeatureAuthorization {
 // QuoteAuthorization returns a fully populated QuoteAuthorization service (FEP-044f stamps)
 func (factory *Factory) QuoteAuthorization() *QuoteAuthorization {
 	return &factory.quoteAuthService
+}
+
+// CollectionReader returns a fully populated CollectionReader service
+func (factory *Factory) CollectionReader() *CollectionReader {
+	return &factory.collectionReaderService
 }
 
 // SavedCollection returns a fully populated SavedCollection service

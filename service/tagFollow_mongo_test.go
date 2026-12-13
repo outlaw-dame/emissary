@@ -621,8 +621,8 @@ func TestTagFollow_UnfollowRemovesOnlyTheTagsItems(t *testing.T) {
 	require.Empty(t, remaining["https://remote.example.com/notes/followed"].MatchedTags)
 }
 
-// TestTagFollow_PurgeTagItems ages out only the old, unanswered items that only a tag brought
-func TestTagFollow_PurgeTagItems(t *testing.T) {
+// TestTagFollow_PurgeIndirectItems ages out only the old, unanswered items that only a tag brought
+func TestTagFollow_PurgeIndirectItems(t *testing.T) {
 
 	harness := newTagTestHarness(t)
 	session := harness.plainSession(t)
@@ -635,12 +635,12 @@ func TestTagFollow_PurgeTagItems(t *testing.T) {
 	require.NoError(t, err)
 
 	// Nothing is old enough yet
-	purged, err := harness.tagFollow.PurgeTagItems(session, time.Now())
+	purged, err := harness.tagFollow.PurgeIndirectItems(session, time.Now())
 	require.NoError(t, err)
 	require.Zero(t, purged)
 
 	// Fifteen days on, it goes
-	purged, err = harness.tagFollow.PurgeTagItems(session, time.Now().Add(15*24*time.Hour))
+	purged, err = harness.tagFollow.PurgeIndirectItems(session, time.Now().Add(15*24*time.Hour))
 	require.NoError(t, err)
 	require.Equal(t, int64(1), purged)
 	require.Empty(t, harness.newsItems(t, userID))

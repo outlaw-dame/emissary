@@ -2,6 +2,7 @@ package service
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -26,7 +27,9 @@ const (
 
 // SavedCollection manages the Collections (a publication's Recommends list) that Users saved
 type SavedCollection struct {
-	maxPerUser atomic.Int64 // overrides SavedCollectionMaxPerUser when above zero; set only by tests
+	recommendationService *Recommendation
+	userService           *User
+	maxPerUser            atomic.Int64 // overrides SavedCollectionMaxPerUser when above zero; set only by tests
 }
 
 // NewSavedCollection returns a fully initialized SavedCollection service
@@ -52,7 +55,8 @@ func (service *SavedCollection) maxSaves() int64 {
 
 // Refresh updates any stateful data that is cached inside this service.
 func (service *SavedCollection) Refresh(factory *Factory) {
-	// Nothing to do here.
+	service.recommendationService = factory.Recommendation()
+	service.userService = factory.User()
 }
 
 // Close stops any background processes controlled by this service
@@ -155,8 +159,10 @@ func errSavedCollectionLimit(location string, userID primitive.ObjectID) error {
 	return derp.Forbidden(location, "You have saved the most Collections allowed", derp.WithCode(http.StatusUnprocessableEntity), userID)
 }
 
-// Unsave removes a User's saved Collection.  It succeeds when there is nothing to remove, and only ever
-// touches the named User's row.
+// Unsave removes a User's saved Collection, and the posts it brought to that User's feed at once.  Posts that
+// something else also brought (a Following, a followed hashtag, another saved Collection) or that the User
+// responded to stay.  It succeeds when there is nothing to remove, and only ever touches the named User's row
+// and the named User's NewsItems.
 func (service *SavedCollection) Unsave(session data.Session, userID primitive.ObjectID, collectionID string) error {
 
 	const location = "service.SavedCollection.Unsave"
@@ -171,6 +177,11 @@ func (service *SavedCollection) Unsave(session data.Session, userID primitive.Ob
 
 	if err := service.collection(session).HardDelete(criteria); err != nil {
 		return derp.Wrap(err, location, "Removing saved Collection", userID, collectionID)
+	}
+
+	// Cleaning up even when there was no row is deliberate: it finishes a removal that stopped half way
+	if _, err := service.removeFromFeeds(session, []primitive.ObjectID{userID}, collectionID, nil); err != nil {
+		return derp.Wrap(err, location, "Removing the Collection's posts", userID, collectionID)
 	}
 
 	return nil
@@ -199,6 +210,44 @@ func (service *SavedCollection) Find(session data.Session, userID primitive.Obje
 	}
 
 	return rows[0], true, nil
+}
+
+// SavedAmong returns which of the provided Collection ids the User has saved.  It is one query, bounded by
+// the number of ids given, and only ever reads the named User's rows, so an id someone else saved is absent.
+func (service *SavedCollection) SavedAmong(session data.Session, userID primitive.ObjectID, collectionIDs []string) (map[string]bool, error) {
+
+	const location = "service.SavedCollection.SavedAmong"
+
+	result := make(map[string]bool, len(collectionIDs))
+
+	if userID.IsZero() || len(collectionIDs) == 0 {
+		return result, nil
+	}
+
+	ids := make([]string, 0, len(collectionIDs))
+
+	for _, collectionID := range collectionIDs {
+		if normal, ok := NormalizeCollectionID(collectionID); ok {
+			ids = append(ids, normal)
+		}
+	}
+
+	if len(ids) == 0 {
+		return result, nil
+	}
+
+	rows := make([]model.SavedCollection, 0, len(ids))
+	criteria := exp.Equal("userId", userID).And(exp.In("collectionId", ids))
+
+	if err := service.collection(session).Query(&rows, criteria, option.MaxRows(int64(len(ids)))); err != nil {
+		return nil, derp.Wrap(err, location, "Querying saved Collections", userID)
+	}
+
+	for _, row := range rows {
+		result[row.CollectionID] = true
+	}
+
+	return result, nil
 }
 
 // QueryPage returns one page of a User's saved Collections, newest first, starting after maxID when it is set.
@@ -260,6 +309,34 @@ func (service *SavedCollection) Counts(session data.Session, collectionIDs []str
 	return counts, nil
 }
 
+// SavedAny returns those of the provided Collection ids that at least one User saved, in the order given.  It asks
+// each id for one row, so the cost does not grow with how many Users saved a Collection, which Counts' tally does.
+func (service *SavedCollection) SavedAny(session data.Session, collectionIDs []string) ([]string, error) {
+
+	result := make([]string, 0, len(collectionIDs))
+
+	for _, collectionID := range collectionIDs {
+
+		collectionID, ok := NormalizeCollectionID(collectionID)
+
+		if !ok || slices.Contains(result, collectionID) {
+			continue
+		}
+
+		rows := make([]model.SavedCollection, 0, 1)
+
+		if err := service.collection(session).Query(&rows, exp.Equal("collectionId", collectionID), option.Fields("_id"), option.MaxRows(1)); err != nil {
+			return nil, derp.Wrap(err, "service.SavedCollection.SavedAny", "Querying saved Collections", collectionID)
+		}
+
+		if len(rows) > 0 {
+			result = append(result, collectionID)
+		}
+	}
+
+	return result, nil
+}
+
 // DeleteByUserID removes every Collection a deleted User saved
 func (service *SavedCollection) DeleteByUserID(session data.Session, userID primitive.ObjectID) error {
 
@@ -274,7 +351,9 @@ func (service *SavedCollection) DeleteByUserID(session data.Session, userID prim
 	return nil
 }
 
-// DeleteByCollectionID removes every save of a Collection, for when its owner is deleted
+// DeleteByCollectionID removes every save of a Collection, for when its owner is deleted, and the posts it
+// brought to the savers' feeds.  The savers are read before their rows go, because after that nothing names them.
+// It reaches at most savedMemberMaxSaves savers; any past that keep their posts until the retention purge.
 func (service *SavedCollection) DeleteByCollectionID(session data.Session, collectionID string) error {
 
 	const location = "service.SavedCollection.DeleteByCollectionID"
@@ -283,6 +362,16 @@ func (service *SavedCollection) DeleteByCollectionID(session data.Session, colle
 
 	if !ok {
 		return derp.BadRequest(location, "Invalid Collection", collectionID)
+	}
+
+	saverIDs, err := service.saversOf(session, collectionID)
+
+	if err != nil {
+		return derp.Wrap(err, location, "Reading savers", collectionID)
+	}
+
+	if _, err := service.removeFromFeeds(session, saverIDs, collectionID, nil); err != nil {
+		return derp.Wrap(err, location, "Removing the Collection's posts", collectionID)
 	}
 
 	if err := service.collection(session).HardDelete(exp.Equal("collectionId", collectionID)); err != nil {

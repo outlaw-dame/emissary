@@ -39,8 +39,18 @@ func noResponse() bson.M {
 	}}
 }
 
+// noCollections matches a NewsItem that no saved Collection brought.  The list is omitted when empty, and a
+// $pull can leave an empty one behind, so both shapes count.
+func noCollections() bson.M {
+	return bson.M{"$or": bson.A{
+		bson.M{"collectionIds": bson.M{"$exists": false}},
+		bson.M{"collectionIds": bson.M{"$size": 0}},
+	}}
+}
+
 // NewsFeedRemoveMatchedTag takes one followed hashtag off a User's NewsItems.  Items that only this
-// tag brought (origin TAG, no other matched tag, no response from the User) are soft-deleted; every
+// tag brought (origin TAG or COLLECTION, no other matched tag, no saved Collection, no response from the
+// User) are soft-deleted; every
 // other item just loses the tag.  It returns how many items were deleted.  Two plain update
 // statements, so it costs the same for ten items or ten thousand, and each is atomic per document.
 func NewsFeedRemoveMatchedTag(ctx context.Context, collection data.Collection, userID primitive.ObjectID, value string, now int64) (int64, error) {
@@ -57,9 +67,9 @@ func NewsFeedRemoveMatchedTag(ctx context.Context, collection data.Collection, u
 	onlyThisTag := bson.M{
 		"userId":      userID,
 		"deleteDate":  0,
-		"origin.type": "TAG",
+		"origin.type": bson.M{"$in": bson.A{"TAG", "COLLECTION"}}, // a Collection's item that lost its Collection is only this tag's now
 		"matchedTags": bson.A{value},
-		"$and":        bson.A{noResponse()},
+		"$and":        bson.A{noResponse(), noCollections()},
 	}
 
 	deleted, err := m.UpdateMany(ctx, onlyThisTag, bson.M{"$set": bson.M{"deleteDate": now, "updateDate": now}})
@@ -82,13 +92,20 @@ func NewsFeedRemoveMatchedTag(ctx context.Context, collection data.Collection, u
 	return deleted.ModifiedCount, nil
 }
 
-// NewsFeedPurgeTagItems soft-deletes the NewsItems that only a followed hashtag brought, created
-// before the cutoff (Unix milliseconds), that the User never responded to.  A busy tag can bring
-// thousands of posts a day, and nothing else ages a tag's items out: they belong to no Following,
-// so no PurgeDuration applies.  It returns how many items were deleted.
-func NewsFeedPurgeTagItems(ctx context.Context, collection data.Collection, cutoff int64, now int64) (int64, error) {
+// indirectOrigins are the origin types of a NewsItem that no Following delivered: a followed hashtag or a saved
+// Collection brought it.  Nothing else ages these out, because they belong to no Following and so no PurgeDuration applies.
+var indirectOrigins = []string{"TAG", "COLLECTION"}
 
-	const location = "queries.NewsFeedPurgeTagItems"
+// NewsFeedPurgeIndirectItems soft-deletes the NewsItems that only a followed hashtag or a saved Collection
+// brought, created before the cutoff (Unix milliseconds), that the User never responded to.  A busy tag can bring
+// thousands of posts a day and a saved Collection brings its members' posts to every User who saved it, so these
+// are the rows that grow without anyone asking.  It returns how many items were deleted.
+//
+// It is one statement for both origins, written as a rooted $or with one branch per origin type so each branch
+// is served by its own partial index (idx_NewsFeed_Tag_CreateDate, idx_NewsFeed_Collection_CreateDate).
+func NewsFeedPurgeIndirectItems(ctx context.Context, collection data.Collection, cutoff int64, now int64) (int64, error) {
+
+	const location = "queries.NewsFeedPurgeIndirectItems"
 
 	m := mongoCollection(collection)
 
@@ -96,17 +113,21 @@ func NewsFeedPurgeTagItems(ctx context.Context, collection data.Collection, cuto
 		return 0, derp.Internal(location, "Invalid collection")
 	}
 
-	criteria := bson.M{
-		"deleteDate":  0,
-		"origin.type": "TAG",
-		"createDate":  bson.M{"$lt": cutoff},
-		"$and":        bson.A{noResponse()},
+	branches := make(bson.A, 0, len(indirectOrigins))
+
+	for _, origin := range indirectOrigins {
+		branches = append(branches, bson.M{
+			"deleteDate":  0,
+			"origin.type": origin,
+			"createDate":  bson.M{"$lt": cutoff},
+			"$and":        bson.A{noResponse()},
+		})
 	}
 
-	result, err := m.UpdateMany(ctx, criteria, bson.M{"$set": bson.M{"deleteDate": now, "updateDate": now}})
+	result, err := m.UpdateMany(ctx, bson.M{"$or": branches}, bson.M{"$set": bson.M{"deleteDate": now, "updateDate": now}})
 
 	if err != nil {
-		return 0, derp.Wrap(err, location, "Purging tag items")
+		return 0, derp.Wrap(err, location, "Purging indirect items")
 	}
 
 	return result.ModifiedCount, nil

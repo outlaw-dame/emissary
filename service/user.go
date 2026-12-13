@@ -352,6 +352,9 @@ func (service *User) Save(session data.Session, user *model.User, note string) e
 		if err := service.revokeFeatureConsent(session, user); err != nil {
 			return derp.Wrap(err, location, "Revoking feature authorizations", user.UserID)
 		}
+
+		// RULE: What a saved Collection stored from or about this User goes when the User stops being carried
+		service.reconcileSavedCollections(session, user)
 	}
 
 	// Handle Bluesky bridging opt-in/out

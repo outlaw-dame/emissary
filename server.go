@@ -877,6 +877,11 @@ func makeApplicationRoutes(factory *server.Factory, e *echo.Echo) {
 	e.GET("/api/v1/emissary/saved_collections", handler.MastodonSavedCollections(factory))
 	e.HEAD("/api/v1/emissary/saved_collections", handler.MastodonSavedCollections(factory))
 
+	// Not in Mastodon: the home timeline with the saved Collection that brought each post, which toot's Status
+	// has no field for (handler/mastodon/home_collections.go)
+	e.GET("/api/v1/emissary/timelines/home", handler.MastodonEmissaryHomeTimeline(factory))
+	e.HEAD("/api/v1/emissary/timelines/home", handler.MastodonEmissaryHomeTimeline(factory))
+
 	// Not in Mastodon: the languages a User reads and the regions they chose, which Mastodon's API cannot set
 	// (its chosen_languages is web-only).  The path is Emissary's own (handler/mastodon/emissary_preferences.go)
 	e.GET("/api/v1/emissary/preferences", handler.MastodonEmissaryPreferences(factory))

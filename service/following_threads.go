@@ -38,6 +38,9 @@ const (
 
 	// newsItemTagsAdded means the NewsItem existed, and a followed hashtag added itself to MatchedTags
 	newsItemTagsAdded
+
+	// newsItemCollectionsAdded means the NewsItem existed, and a saved Collection added its id to CollectionIDs
+	newsItemCollectionsAdded
 )
 
 // primaryPostWalk carries the state of a single provenance traversal: the rule check it applies at
@@ -441,14 +444,24 @@ func mergeNewsItem(previous *model.NewsItem, message model.NewsItem) newsItemSav
 	// A followed hashtag adds its name to the item, whatever brought it first
 	tagsAdded := previous.AddMatchedTags(message.MatchedTags...)
 
-	// RULE: A followed source outranks a followed hashtag.  The first Following to deliver an item
-	// that only a tag brought becomes its origin, so the item no longer goes when the tag is unfollowed.
-	if previous.IsFromTag() && (message.Origin.Type != model.OriginTypeTag) && message.Origin.NotEmpty() {
+	// A saved Collection adds its id only while no Following owns the item.  Once a Following does, the item is
+	// no longer "via a Collection", so the id is not kept.
+	collectionsAdded := false
+
+	if previous.IsIndirect() {
+		collectionsAdded = previous.AddCollectionIDs(message.CollectionIDs...)
+	}
+
+	// RULE: A followed source outranks a followed hashtag or a saved Collection.  The first Following to deliver
+	// an item that only those brought becomes its origin, so the item no longer goes when the tag is unfollowed
+	// or the Collection is unsaved.
+	if previous.IsIndirect() && !model.IsIndirectOrigin(message.Origin.Type) && message.Origin.NotEmpty() {
 
 		previous.Origin = message.Origin
 		previous.FollowingID = message.FollowingID
 		previous.FolderID = message.FolderID
 		previous.References = append(previous.References, message.Origin)
+		previous.CollectionIDs = nil
 
 		if message.Origin.Type == model.OriginTypeReply {
 			previous.MarkNewReplies()
@@ -457,12 +470,17 @@ func mergeNewsItem(previous *model.NewsItem, message model.NewsItem) newsItemSav
 		return newsItemOriginAdded
 	}
 
-	// RULE: A followed hashtag never adds itself as a reference, and never marks new replies.  The
-	// item already names its author, and a relay is not a source the User follows.
-	if message.Origin.Type == model.OriginTypeTag {
+	// RULE: A followed hashtag or a saved Collection never adds itself as a reference, and never marks new
+	// replies.  The item already names its author, and neither a relay nor a Collection's owner is a source the
+	// User follows.
+	if model.IsIndirectOrigin(message.Origin.Type) {
 
 		if tagsAdded {
 			return newsItemTagsAdded
+		}
+
+		if collectionsAdded {
+			return newsItemCollectionsAdded
 		}
 
 		return newsItemUnchanged

@@ -107,6 +107,13 @@ func ActorTypeOfAccountType(accountType string) string {
 	return vocab.ActorTypePerson
 }
 
+// PublishesCollection returns TRUE when this User's Recommends list is a Collection that others may read: a
+// public publication that has not moved away and has not been deleted.  Whether the list holds anything
+// anyone may see is a separate question.
+func (user User) PublishesCollection() bool {
+	return user.IsPublic && user.IsPublication() && (user.MovedTo == "") && !user.IsDeleted()
+}
+
 // IsPublication returns TRUE when this User's account type is a publication's (writer, journalist,
 // creator, or organization).  Only a publication keeps a Recommends list, or may appear on one.
 func (user User) IsPublication() bool {

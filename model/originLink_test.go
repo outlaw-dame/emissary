@@ -23,3 +23,19 @@ func TestOriginLink(t *testing.T) {
 
 	tableTest_Schema(t, &s, &origin, table)
 }
+
+// TestOriginLink_CollectionIcon gives a Collection origin its own icon, apart from the generic fallback
+func TestOriginLink_CollectionIcon(t *testing.T) {
+
+	origin := OriginLink{Type: OriginTypeCollection}
+
+	if origin.Icon() != "bookmark" {
+		t.Fatalf("unexpected icon %q", origin.Icon())
+	}
+
+	s := schema.New(OriginLinkSchema())
+
+	if err := s.Set(&origin, "type", OriginTypeCollection); err != nil {
+		t.Fatalf("the schema should accept COLLECTION: %v", err)
+	}
+}
