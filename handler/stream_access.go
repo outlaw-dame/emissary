@@ -35,16 +35,8 @@ func GetAccessStream(ctx *steranko.Context, factory *service.Factory, session da
 	log := accessLogReader{session: session, identityID: authorization.IdentityID}
 	waker := brokerWaker{broker: factory.RealtimeBroker(), request: ctx.Request(), objectID: authorization.IdentityID, topic: realtime.TopicAccessLog}
 
-	release, refused := holdLiveStream(ctx.Response(), ctx.Request(), "access", authorization.IdentityID)
-
-	if refused {
-		return nil
-	}
-
-	defer release()
-
 	// ctx.Response() (not its Writer) so echo knows the response is committed, and can flush SSE events
-	if err := durablestream.Serve(ctx.Response(), ctx.Request(), log, waker, durablestream.Options{StreamID: "access"}); err != nil {
+	if err := serveLiveStream(ctx.Response(), ctx.Request(), streamReaders, "access", authorization.IdentityID, log, waker); err != nil {
 		return derp.Wrap(err, location, "Serving access stream", authorization.IdentityID)
 	}
 

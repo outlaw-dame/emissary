@@ -27,16 +27,8 @@ func GetNotificationStream(ctx *steranko.Context, factory *service.Factory, sess
 	log := notificationLogReader{service: factory.Notification(), session: session, userID: user.UserID}
 	waker := brokerWaker{broker: factory.RealtimeBroker(), request: ctx.Request(), objectID: user.UserID, topic: realtime.TopicNotificationLog}
 
-	release, refused := holdLiveStream(ctx.Response(), ctx.Request(), "notifications", user.UserID)
-
-	if refused {
-		return nil
-	}
-
-	defer release()
-
 	// ctx.Response() (not its Writer) so echo knows the response is committed, and can flush SSE events
-	if err := durablestream.Serve(ctx.Response(), ctx.Request(), log, waker, durablestream.Options{StreamID: "notifications"}); err != nil {
+	if err := serveLiveStream(ctx.Response(), ctx.Request(), streamReaders, "notifications", user.UserID, log, waker); err != nil {
 		return derp.Wrap(err, location, "Serving notification stream", user.UserID)
 	}
 

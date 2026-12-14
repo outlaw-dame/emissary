@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"sync"
 
+	"github.com/EmissarySocial/emissary/tools/durablestream"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
@@ -70,23 +71,26 @@ func (streams *liveStreams) acquire(stream string, ownerID primitive.ObjectID) (
 // streamReaders holds the open reads of every Durable Stream this process serves
 var streamReaders = newLiveStreams(maxLiveStreamsPerOwner)
 
-// holdLiveStream takes a place for a read that waits (long-poll or SSE).  A catch-up read or HEAD answers at
-// once, so it takes no place.  When the owner is at the cap it answers 429 itself and returns refused = TRUE.
-func holdLiveStream(writer http.ResponseWriter, request *http.Request, stream string, ownerID primitive.ObjectID) (release func(), refused bool) {
+// serveLiveStream serves one Durable Stream read for one owner, under the per-owner cap.  A read that waits
+// (long-poll or SSE) holds a place for as long as it is served, and gives it back however serving ends: a normal
+// return, an error, or a panic.  A catch-up read or HEAD answers at once, so it takes no place.  When the owner
+// is at the cap it answers 429 itself and returns nil.  Every stream handler goes through here, so the release
+// is written, and tested, once.
+func serveLiveStream(writer http.ResponseWriter, request *http.Request, streams *liveStreams, stream string, ownerID primitive.ObjectID, log durablestream.Log, waker durablestream.Waker) error {
 
-	if request.URL.Query().Get("live") == "" || request.Method == http.MethodHead {
-		return func() {}, false
+	if request.URL.Query().Get("live") != "" && request.Method != http.MethodHead {
+
+		release, ok := streams.acquire(stream, ownerID)
+
+		if !ok {
+			writer.Header().Set("Cache-Control", "no-store")
+			writer.Header().Set("Retry-After", strconv.Itoa(liveStreamRetryAfter))
+			http.Error(writer, "too many open reads of this stream", http.StatusTooManyRequests)
+			return nil
+		}
+
+		defer release()
 	}
 
-	release, ok := streamReaders.acquire(stream, ownerID)
-
-	if ok {
-		return release, false
-	}
-
-	writer.Header().Set("Cache-Control", "no-store")
-	writer.Header().Set("Retry-After", strconv.Itoa(liveStreamRetryAfter))
-	http.Error(writer, "too many open reads of this stream", http.StatusTooManyRequests)
-
-	return func() {}, true
+	return durablestream.Serve(writer, request, log, waker, durablestream.Options{StreamID: stream})
 }
