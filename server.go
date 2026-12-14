@@ -1192,8 +1192,6 @@ func apiErrorMessage(err error) string {
 	return derp.RootMessage(err)
 }
 
-// handleActivityPubError displays a simple JSON error message for ActivityPub requests
-// (instead of an HTML result)
 // hasActivityPubBody returns TRUE if the request's Content-Type names an ActivityPub body:
 // application/activity+json, or application/ld+json with or without a profile.
 func hasActivityPubBody(request *http.Request) bool {
@@ -1207,6 +1205,8 @@ func hasActivityPubBody(request *http.Request) bool {
 	return (mediaType == vocab.ContentTypeActivityPub) || (mediaType == vocab.ContentTypeJSONLD)
 }
 
+// handleActivityPubError displays a simple JSON error message for ActivityPub requests
+// (instead of an HTML result)
 func handleActivityPubError(ctx echo.Context, err error) bool {
 
 	// If this is not an ActivityPub request, then don't handle it here.

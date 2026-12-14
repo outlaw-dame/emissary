@@ -83,6 +83,13 @@ func TestClient_CreateWithBareObjectKeepsAudience(t *testing.T) {
 		return note
 	}
 
+	// A remote author can put any key on a raw note.  With no to/cc, a literal "visibility" must not make it public.
+	forged := func(id string) map[string]any {
+		note := addressed(id)
+		note[propertyVisibility] = "public"
+		return note
+	}
+
 	_, root, _ := newTestStack(map[string]map[string]any{
 		"https://example.com/create/public":    create("https://example.com/create/public", "https://example.com/note/public"),
 		"https://example.com/note/public":      addressed("https://example.com/note/public", "Public"),
@@ -90,6 +97,8 @@ func TestClient_CreateWithBareObjectKeepsAudience(t *testing.T) {
 		"https://example.com/note/followers":   addressed("https://example.com/note/followers", "https://example.com/alice/followers"),
 		"https://example.com/create/nobody":    create("https://example.com/create/nobody", "https://example.com/note/nobody"),
 		"https://example.com/note/nobody":      addressed("https://example.com/note/nobody"),
+		"https://example.com/create/forged":    create("https://example.com/create/forged", "https://example.com/note/forged"),
+		"https://example.com/note/forged":      forged("https://example.com/note/forged"),
 		"https://example.com/alice":            testActor("https://example.com/alice"),
 	})
 
@@ -104,6 +113,9 @@ func TestClient_CreateWithBareObjectKeepsAudience(t *testing.T) {
 
 	// The object's own addressing decides, never the Create's, so an object that names nobody stays unnamed
 	require.Nil(t, load("https://example.com/create/nobody"))
+
+	// A raw note carrying its own "visibility" key and no addressing is not trusted
+	require.NotEqual(t, "public", load("https://example.com/create/forged"))
 }
 
 // TestClient_SelfAttributedNote confirms that a Note whose author is the Note itself is loaded once,
