@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/EmissarySocial/emissary/model"
 	"github.com/benpate/derp"
 	"github.com/benpate/hannibal/streams"
 	"github.com/benpate/remote"
@@ -326,4 +327,23 @@ func TestTargetClaimsActor(t *testing.T) {
 	require.False(t, claim("https://old.example/users/b"))
 	require.False(t, claim(nil))
 	require.False(t, TargetClaimsActor(streams.NewDocument(mapof.Any{}), old))
+}
+
+// TestTargetClaimsActor_LocalUser pins a known gap.  A local User's actor document has no `alsoKnownAs` (the User
+// model has no alias field) and no `movedTo`, even after the User is moved, so a Move whose target is a local User
+// is never verified, and the Recommends list swap is refused as "not agreed yet".  If the model gains aliases,
+// this test should change with it and FEDERATION.md should be updated.
+func TestTargetClaimsActor_LocalUser(t *testing.T) {
+
+	const old = "https://old.example/users/a"
+
+	user := model.NewUser()
+	user.ProfileURL = "https://new.example/@b"
+	user.Username = "b"
+	user.MovedTo = "https://third.example/users/c"
+
+	document := user.GetJSONLD()
+	require.NotContains(t, document, "alsoKnownAs")
+	require.NotContains(t, document, "movedTo")
+	require.False(t, TargetClaimsActor(streams.NewDocument(document), old))
 }

@@ -129,8 +129,9 @@ type SavedCollectionReaderSettings struct {
 //
 // The accepted "off" values are "off", "false", "no", "0" and "disabled", in any case and with spaces around them.
 // "on", "true", "yes", "1", "enabled", an empty value, or no key at all leave it on.  Any other value (for example
-// "disable" or "none") also leaves it on and logs one warning (see SavedCollectionReaderUnrecognized).  The server
-// reads the record at start and when it changes, so restart the server after the edit to be sure it is used.
+// "disable" or "none") also leaves it on and logs one warning (see SavedCollectionReaderUnrecognized).  A running server
+// watches the Domain record and picks up the edit within moments, so no restart is needed.  The reader looks at the switch at
+// the start of each cycle, so it takes effect on the next cycle.
 func (domain Domain) SavedCollectionReader() SavedCollectionReaderSettings {
 
 	return SavedCollectionReaderSettings{

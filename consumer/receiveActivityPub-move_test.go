@@ -57,4 +57,18 @@ func TestAcceptMoveTarget(t *testing.T) {
 		require.True(t, derp.IsBadRequest(err), "%v", err)
 		require.Empty(t, queuer.queued)
 	})
+
+	t.Run("DestinationThatAnswersUnderAnotherIDQueuesNothing", func(t *testing.T) {
+		queuer := &recordingQueuer{}
+		err := acceptMoveTarget(nil, queuer, target(mapof.Any{"id": "https://new.example/users/other", "type": "Person", "alsoKnownAs": []string{oldURL}}), oldURL, newURL)
+		require.True(t, derp.IsBadRequest(err), "%v", err)
+		require.Empty(t, queuer.queued)
+	})
+
+	t.Run("MoveToItselfQueuesNothing", func(t *testing.T) {
+		queuer := &recordingQueuer{}
+		err := acceptMoveTarget(nil, queuer, target(mapof.Any{"id": oldURL, "type": "Person", "alsoKnownAs": []string{oldURL}}), oldURL, oldURL)
+		require.True(t, derp.IsBadRequest(err), "%v", err)
+		require.Empty(t, queuer.queued)
+	})
 }

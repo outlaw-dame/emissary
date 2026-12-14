@@ -141,6 +141,10 @@ func TestSuggestion_IsLocal(t *testing.T) {
 	require.True(t, service.isLocal("https://LOCAL.example/@writer"))
 	require.False(t, service.isLocal("https://remote.example/users/writer"))
 	require.False(t, service.isLocal(""))
+
+	dev := Suggestion{host: "http://localhost:8080"}
+	require.True(t, dev.isLocal("http://localhost:8080/@writer"))
+	require.False(t, dev.isLocal("http://localhost:8081/@writer"))
 }
 
 // TestRemoteProfilePopularRank reads only FediDB's popular entry

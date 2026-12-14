@@ -210,3 +210,29 @@ func TestActorHost(t *testing.T) {
 	require.Equal(t, "127.0.0.1:8080", actorHost("http://127.0.0.1:8080/x"))
 	require.NotEqual(t, actorHost("http://127.0.0.1:8080/x"), actorHost("http://127.0.0.1:8081/x"))
 }
+
+// TestActorWithdrew_LocalUserIndexable pins how the reader treats a User on this server.  The reader reads a local
+// member through the same public actor document as any other, and that document publishes `indexable` from the
+// User's search setting, which is off by default.  The reader reads `indexable: false` as a refusal, the same as
+// for a remote account, so a local member who is public and discoverable but not indexable is listed on the
+// Collection and is still not read.  Adding such a User to a list is not blocked (checkRecommendable looks at
+// public, publication and noRecommend only), which is the difference this test documents.
+func TestActorWithdrew_LocalUserIndexable(t *testing.T) {
+
+	newUser := func(indexable bool) model.User {
+		user := model.NewUser()
+		user.ProfileURL = "https://local.example/@pub"
+		user.Username = "pub"
+		user.IsPublic = true
+		user.IsDiscoverable = true
+		user.IsIndexable = indexable
+		return user
+	}
+
+	actorOf := func(user model.User) streams.Document {
+		return streams.NewDocument(user.GetJSONLD())
+	}
+
+	require.False(t, actorWithdrew(actorOf(newUser(true))), "indexable: read")
+	require.True(t, actorWithdrew(actorOf(newUser(false))), "not indexable: treated as withdrawn")
+}

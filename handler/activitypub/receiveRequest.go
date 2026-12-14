@@ -31,8 +31,9 @@ func ReceiveRequest(request *http.Request, client streams.Client, keys PublicKey
 	// router.WithPublicKeyFinder does) would be discarded if a later option replaced the chain.
 	options = append([]router.Option{InboxValidators(keys, checker, session, userID)}, options...)
 
-	// Receive and parse the activity
-	activity, err := router.ReceiveRequest(request, client, options...)
+	// Receive and parse the activity.  The router sees a copy without credentials, because at debug level it
+	// prints every request it receives.
+	activity, err := router.ReceiveRequest(WithoutCredentials(request), client, options...)
 
 	if err != nil {
 		return activity, derp.Wrap(err, location, "Receiving ActivityPub request")

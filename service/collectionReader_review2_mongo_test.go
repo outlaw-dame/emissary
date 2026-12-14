@@ -208,6 +208,54 @@ func TestCollectionReader_ACreateForAnotherOriginIsNotFetched(t *testing.T) {
 	require.Empty(t, harness.newsItems(harness.savers["reader"]))
 }
 
+// TestCollectionReader_ACreateWithABareObjectURLIsDropped pins that the object's own addressing decides.  When a
+// Create names its object by URL (Emissary's outbox does), the object is loaded alone, and the Create's `to` is
+// not carried over to it.  An object that names no audience of its own is dropped; the same post embedded with
+// its audience is kept.  Nothing is stored and nothing is fetched for the dropped one beyond the object itself.
+// asnormalizer's TestClient_CreateWithBareObjectKeepsAudience covers a bare object that does name its audience.
+func TestCollectionReader_ACreateWithABareObjectURLIsDropped(t *testing.T) {
+
+	harness := newReaderHarness(t)
+	fed := newFedServer(t)
+	alice := fed.actorID("alice")
+
+	harness.owner("paper")
+	harness.saver("reader")
+	harness.save("reader", "paper")
+	harness.feature("paper", alice)
+
+	published := harness.clock.Add(-time.Hour).UTC().Format(time.RFC3339)
+	post := func(name string) mapof.Any {
+		return mapof.Any{
+			"id": alice + "/posts/" + name, "type": "Note", "attributedTo": map[string]any{"id": alice, "type": "Person"},
+			"published": published, "content": "A post",
+		}
+	}
+
+	bare := alice + "/posts/bare"
+	embedded := alice + "/posts/embedded"
+	harness.publish(fed, "alice", 10,
+		readerPostSpec{name: "bare", age: time.Hour, itemID: bare},
+		readerPostSpec{name: "embedded", age: time.Hour, itemID: embedded},
+	)
+
+	// The object of the first is only a URL, and the document at that URL says nothing of its audience
+	fed.serve("/users/alice/posts/bare", mapof.Any{"id": bare, "type": "Create", "actor": alice, "to": []string{"https://www.w3.org/ns/activitystreams#Public"}, "object": bare + "-note"})
+	fed.serve("/users/alice/posts/bare-note", post("bare-note"))
+
+	// The second carries its object, with the audience word the client stack would give it
+	object := post("embedded")
+	object["visibility"] = "public"
+	fed.serve("/users/alice/posts/embedded", mapof.Any{"id": embedded, "type": "Create", "actor": alice, "to": []string{"https://www.w3.org/ns/activitystreams#Public"}, "object": object})
+
+	_, reads := harness.runAll()
+	require.Len(t, reads, 1)
+	require.False(t, reads[0].Failed)
+
+	require.Equal(t, []string{alice + "/posts/embedded"}, harness.newsURLs(harness.savers["reader"]), "only the embedded post is kept")
+	require.Equal(t, 1, fed.hitsFor("/users/alice/posts/bare-note"), "the bare object was looked at, once, and refused")
+}
+
 /******************************************
  * Stored posts that went away
  ******************************************/
