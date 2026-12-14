@@ -253,6 +253,17 @@ func makeSetupRoutes(factory *server.SetupFactory, e *echo.Echo) {
 	e.GET("/.themes/:themeId/resources/:filename", handler.GetThemeResource(factory))
 }
 
+// corsConfig is the CORS policy for every route
+func corsConfig() middleware.CORSConfig {
+	return middleware.CORSConfig{
+		Skipper:          middleware.DefaultSkipper, // Default skipper DOES NOT skip this middleware
+		AllowOrigins:     []string{"*"},             // Allow all origins
+		AllowMethods:     []string{http.MethodGet},  // But only allow GET requests
+		AllowCredentials: false,                     // And DO NOT allow credentials to be sent to remote servers. (this is a default, but it's here to be explicit)
+		ExposeHeaders:    []string{"Link"},          // Browsers hide every other response header, and the paged timelines send their next and previous page in this one
+	}
+}
+
 // makeStandardRoutes configures the middleware and routes for the primary server behavior
 func makeStandardRoutes(factory *server.Factory, e *echo.Echo) {
 
@@ -272,13 +283,17 @@ func makeStandardRoutes(factory *server.Factory, e *echo.Echo) {
 	// Remove trailing slashes
 	e.Pre(middleware.RemoveTrailingSlash())
 
+	makeStandardMiddleware(factory, e)
+
+	makeApplicationRoutes(factory, e)
+}
+
+// makeStandardMiddleware adds the middleware that runs after routing (CORS, CSRF, and the Mastodon response
+// additions).  It is split from makeStandardRoutes so a test can build it without a running Dome.
+func makeStandardMiddleware(factory *server.Factory, e *echo.Echo) {
+
 	// CORS Middleware
-	e.Use(middleware.CORSWithConfig(middleware.CORSConfig{
-		Skipper:          middleware.DefaultSkipper, // Default skipper DOES NOT skip this middleware
-		AllowOrigins:     []string{"*"},             // Allow all origins
-		AllowMethods:     []string{http.MethodGet},  // But only allow GET requests
-		AllowCredentials: false,                     // And DO NOT allow credentials to be sent to remote servers. (this is a default, but it's here to be explicit)
-	}))
+	e.Use(middleware.CORSWithConfig(corsConfig()))
 
 	// CSRF protection: reject state-changing requests from other web origins.
 	// This backstops the SameSite=Lax cookie policy, which is enforced only by the browser.
@@ -296,8 +311,6 @@ func makeStandardRoutes(factory *server.Factory, e *echo.Echo) {
 
 	// Restore Steranko in the future
 	// e.Use(steranko.Middleware(factory))
-
-	makeApplicationRoutes(factory, e)
 }
 
 // makeApplicationRoutes registers every application route on the provided Echo instance

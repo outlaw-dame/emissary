@@ -258,7 +258,11 @@ func CollectionMemberTake(ctx context.Context, collection data.Collection, actor
 // holds the lease it took under its `owner` token.  It returns FALSE when another task has taken the row since,
 // in which case nothing is written and the caller drops its result.  With no changes it only lets go of the
 // lease, so the row stays as it was and is due again.
-func CollectionMemberFinish(ctx context.Context, collection data.Collection, actorID string, owner string, changes bson.M) (bool, error) {
+//
+// `rewoundAt` is the row's RewoundAt as the read saw it when it started.  The stop point (newestPublished and
+// newestId) in `changes` is written only if a rewind has not touched the row since, so a read that began before a
+// new save cannot put back the stop point the save cleared.  Everything else in `changes` is written regardless.
+func CollectionMemberFinish(ctx context.Context, collection data.Collection, actorID string, owner string, rewoundAt int64, changes bson.M) (bool, error) {
 
 	const location = "queries.CollectionMemberFinish"
 
@@ -274,6 +278,37 @@ func CollectionMemberFinish(ctx context.Context, collection data.Collection, act
 	}
 
 	filter := bson.M{"actorId": actorID, "leaseOwner": owner}
+
+	// The stop point goes first, as its own atomic check-and-set on the rewind counter.  A rewind that lands
+	// after it clears what it wrote, which is right, and one that landed before makes the filter miss.  The lease
+	// is part of the filter, so a task that lost the row writes nothing here either.
+	stop := bson.M{}
+
+	for _, key := range []string{"newestPublished", "newestId"} {
+		if value, found := changes[key]; found {
+			stop[key] = value
+		}
+	}
+
+	if len(stop) > 0 {
+
+		stopFilter := bson.M{"actorId": actorID, "leaseOwner": owner, "rewoundAt": rewoundAtIs(rewoundAt)}
+
+		if _, err := m.UpdateOne(ctx, stopFilter, bson.M{"$set": stop}); err != nil {
+			return false, derp.Wrap(err, location, "Writing stop point")
+		}
+
+		rest := make(bson.M, len(changes))
+
+		for key, value := range changes {
+			if _, isStop := stop[key]; !isStop {
+				rest[key] = value
+			}
+		}
+
+		changes = rest
+	}
+
 	update := bson.M{"$unset": bson.M{"leaseUntil": "", "leaseOwner": ""}}
 
 	// An empty change set lets go of the lease and writes nothing else, and some servers refuse an empty $set
@@ -288,6 +323,16 @@ func CollectionMemberFinish(ctx context.Context, collection data.Collection, act
 	}
 
 	return result.MatchedCount == 1, nil
+}
+
+// rewoundAtIs matches a row whose RewoundAt is the given value, where a row that was never rewound has none
+func rewoundAtIs(rewoundAt int64) any {
+
+	if rewoundAt == 0 {
+		return bson.M{"$in": bson.A{nil, int64(0)}} // null matches a missing field
+	}
+
+	return rewoundAt
 }
 
 // CollectionMemberDelete removes the row for an account, whatever its state.  The row is bookkeeping only, and the
@@ -307,6 +352,53 @@ func CollectionMemberDelete(ctx context.Context, collection data.Collection, act
 	}
 
 	return nil
+}
+
+// collectionMemberRewindChunk is how many accounts one rewind update names, so a long list never makes one huge filter
+const collectionMemberRewindChunk = 500
+
+// CollectionMemberRewind clears the stop point of each named account's row, so the next read of the account starts
+// from its newest post again, and stamps the row with `now` (Unix seconds) in RewoundAt.  A read that started
+// before the stamp will not write its own stop point over the cleared one (see CollectionMemberFinish).  It touches
+// nothing else: not the lease, not the wait before the next read, and not the failure count, so a host that is
+// failing keeps its backoff.  Accounts without a row are skipped, because a new row has no stop point to begin with.
+//
+// A row that was rewound less than `cooldown` seconds ago is skipped, so saving and unsaving over and over cannot
+// keep every read of the account a full one.  It returns how many rows it changed.
+func CollectionMemberRewind(ctx context.Context, collection data.Collection, actorIDs []string, now int64, cooldown int64) (int64, error) {
+
+	const location = "queries.CollectionMemberRewind"
+
+	m := mongoCollection(collection)
+
+	if m == nil {
+		return 0, derp.Internal(location, "Invalid collection")
+	}
+
+	var changed int64
+
+	for start := 0; start < len(actorIDs); start += collectionMemberRewindChunk {
+
+		chunk := actorIDs[start:min(start+collectionMemberRewindChunk, len(actorIDs))]
+		filter := bson.M{
+			"actorId": bson.M{"$in": chunk},
+			"$or": bson.A{
+				bson.M{"rewoundAt": bson.M{"$exists": false}},
+				bson.M{"rewoundAt": bson.M{"$lte": now - cooldown}},
+			},
+		}
+		update := bson.M{"$unset": bson.M{"newestPublished": "", "newestId": ""}, "$set": bson.M{"rewoundAt": now}}
+
+		result, err := m.UpdateMany(ctx, filter, update)
+
+		if err != nil {
+			return changed, derp.Wrap(err, location, "Clearing stop points")
+		}
+
+		changed += result.ModifiedCount
+	}
+
+	return changed, nil
 }
 
 // idleRows matches the rows that nothing has used since the cutoff (Unix seconds): made before it, last read
