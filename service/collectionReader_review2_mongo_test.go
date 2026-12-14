@@ -208,11 +208,11 @@ func TestCollectionReader_ACreateForAnotherOriginIsNotFetched(t *testing.T) {
 	require.Empty(t, harness.newsItems(harness.savers["reader"]))
 }
 
-// TestCollectionReader_ACreateWithABareObjectURLIsDropped pins a fail-closed gap.  When a Create names its object
-// by URL, the object is loaded alone and reaches the reader without the audience word that the activity's `to`
-// would have given it, so nothing says it is public and the post is dropped.  The same post embedded in the
-// Create, which is what Mastodon and Emissary send, is kept.  Nothing is stored and nothing is fetched for the
-// dropped one beyond the object itself.
+// TestCollectionReader_ACreateWithABareObjectURLIsDropped pins that the object's own addressing decides.  When a
+// Create names its object by URL (Emissary's outbox does), the object is loaded alone, and the Create's `to` is
+// not carried over to it.  An object that names no audience of its own is dropped; the same post embedded with
+// its audience is kept.  Nothing is stored and nothing is fetched for the dropped one beyond the object itself.
+// asnormalizer's TestClient_CreateWithBareObjectKeepsAudience covers a bare object that does name its audience.
 func TestCollectionReader_ACreateWithABareObjectURLIsDropped(t *testing.T) {
 
 	harness := newReaderHarness(t)

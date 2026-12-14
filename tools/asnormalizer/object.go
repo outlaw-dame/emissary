@@ -81,7 +81,17 @@ func Object(rootClient streams.Client, document streams.Document) map[string]any
 	}
 
 	// Keep who the post is for, as one word, so the recipients themselves are not stored
-	if visibility := Visibility(actual, followersURL); visibility != "" {
+	visibility := Visibility(actual, followersURL)
+
+	// RULE: An activity that names its object by URL (Emissary's own outbox does) has that object loaded through
+	// the top of the stack, so it arrives here already normalized: no `to` or `cc`, only the word this function
+	// gave it.  Keep that word, or the post is stored as addressed to nobody under the object's own id.  It is
+	// the object's word and never the activity's addressing, and only the words written above are accepted.
+	if (visibility == "") && document.IsActivity() && document.Object().IsString() {
+		visibility = normalizedVisibility(actual)
+	}
+
+	if visibility != "" {
 		result[propertyVisibility] = visibility
 	}
 

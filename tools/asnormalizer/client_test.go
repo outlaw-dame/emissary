@@ -59,6 +59,53 @@ func TestClient_HiddenLoadCarriesHistory(t *testing.T) {
 	require.Positive(t, inner.loads("https://example.com/note"))
 }
 
+// TestClient_CreateWithBareObjectKeepsAudience covers the shape Emissary's own outbox serves: a Create whose
+// object is only a URL.  The object is loaded through the top of the stack, so it arrives already normalized,
+// with its `to` and `cc` replaced by the audience word.  That word must survive into the Create's result,
+// because the cache files the result under the object's id and the reader decides from it alone.
+func TestClient_CreateWithBareObjectKeepsAudience(t *testing.T) {
+
+	create := func(id string, object string) map[string]any {
+		return map[string]any{
+			vocab.PropertyID:     id,
+			vocab.PropertyType:   vocab.ActivityTypeCreate,
+			vocab.PropertyActor:  "https://example.com/alice",
+			vocab.PropertyObject: object,
+			vocab.PropertyTo:     []any{vocab.NamespaceActivityStreamsPublic},
+		}
+	}
+
+	addressed := func(id string, to ...any) map[string]any {
+		note := testNote(id, "https://example.com/alice")
+		if len(to) > 0 {
+			note[vocab.PropertyTo] = to
+		}
+		return note
+	}
+
+	_, root, _ := newTestStack(map[string]map[string]any{
+		"https://example.com/create/public":    create("https://example.com/create/public", "https://example.com/note/public"),
+		"https://example.com/note/public":      addressed("https://example.com/note/public", "Public"),
+		"https://example.com/create/followers": create("https://example.com/create/followers", "https://example.com/note/followers"),
+		"https://example.com/note/followers":   addressed("https://example.com/note/followers", "https://example.com/alice/followers"),
+		"https://example.com/create/nobody":    create("https://example.com/create/nobody", "https://example.com/note/nobody"),
+		"https://example.com/note/nobody":      addressed("https://example.com/note/nobody"),
+		"https://example.com/alice":            testActor("https://example.com/alice"),
+	})
+
+	load := func(url string) any {
+		result, err := root.Load(url)
+		require.NoError(t, err)
+		return result.Value().(map[string]any)[propertyVisibility]
+	}
+
+	require.Equal(t, "public", load("https://example.com/create/public"))
+	require.Equal(t, "private", load("https://example.com/create/followers"))
+
+	// The object's own addressing decides, never the Create's, so an object that names nobody stays unnamed
+	require.Nil(t, load("https://example.com/create/nobody"))
+}
+
 // TestClient_SelfAttributedNote confirms that a Note whose author is the Note itself is loaded once,
 // and its author is recorded by id.
 func TestClient_SelfAttributedNote(t *testing.T) {
