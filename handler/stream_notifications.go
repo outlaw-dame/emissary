@@ -129,9 +129,15 @@ type brokerWaker struct {
 func (waker brokerWaker) Subscribe(ctx context.Context) (<-chan struct{}, func()) {
 
 	client := realtime.NewClient(waker.request, waker.objectID, waker.topic)
-	waker.broker.AddClient <- client
 
 	wake := make(chan struct{}, 1)
+
+	// A closed broker or an ended request leaves the reader with no wake-ups, so it falls back
+	// to re-reading the log on its own timer
+	if !waker.broker.Subscribe(ctx, client) {
+		return wake, func() {}
+	}
+
 	done := make(chan struct{})
 
 	// Turn broker messages into wake-ups. Several messages before the reader looks collapse into one.
@@ -159,7 +165,7 @@ func (waker brokerWaker) Subscribe(ctx context.Context) (<-chan struct{}, func()
 	return wake, func() {
 		once.Do(func() {
 			close(done)
-			waker.broker.RemoveClient <- client
+			waker.broker.Unsubscribe(client)
 		})
 	}
 }

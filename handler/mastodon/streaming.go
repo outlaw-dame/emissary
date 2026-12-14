@@ -86,11 +86,12 @@ func serveStream(factory *service.Factory, auth model.Authorization, ws *websock
 	// Attach to this Domain's realtime broker
 	broker := factory.RealtimeBroker()
 	client := realtime.NewClient(ws.Request(), auth.UserID, realtime.TopicAll)
-	broker.AddClient <- client
 
-	defer func() {
-		broker.RemoveClient <- client
-	}()
+	if !broker.Subscribe(streamContext, client) {
+		return
+	}
+
+	defer broker.Unsubscribe(client)
 
 	// Read subscribe/unsubscribe commands until the client goes away
 	go readStreamCommands(ws, subs, cancel)
@@ -104,6 +105,9 @@ func serveStream(factory *service.Factory, auth model.Authorization, ws *websock
 		select {
 
 		case <-streamContext.Done():
+			return
+
+		case <-broker.Done():
 			return
 
 		case message := <-client.WriteChannel:

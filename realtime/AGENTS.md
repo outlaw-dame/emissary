@@ -42,6 +42,22 @@ Each domain factory owns one `Broker`, and it only knows about sockets attached 
 
 **The durable notification stream is the exception, because it does not ride the broker's messages.** `/@me/streams/notifications` ([../handler/stream_notifications.go](../handler/stream_notifications.go)) reads each User's `NotificationLog` from MongoDB, so a reader on any server sees an entry written on any other, and a reader that missed entries asks for them by offset. The broker only wakes its readers: every server's `queries.WatchNotificationLog` sends `TopicNotificationLog` (13) when any server appends, and a lost wake-up costs at most the stream's 10-second re-read. Its `Event` is `notification-log`, never empty, because `/@me/sse` subscribes with `TopicAll` and an empty event would fire every `sse:message` trigger on that connection.
 
+## Attach and detach through `Subscribe` and `Unsubscribe`, never the raw channels
+
+`AddClient` and `RemoveClient` are unbuffered, so a send on either blocks forever once the broker's loop has stopped (`Close`), which leaks the calling goroutine. `Broker.Subscribe(ctx, client)` gives up and returns false when the broker is closed or `ctx` ends, and `Broker.Unsubscribe(client)` gives up when the broker is closed. `Broker.Done()` is closed on shutdown, so long-lived readers select on it and end with the broker. `handler/sse.go`, `brokerWaker` and the Mastodon streaming socket all use these. `Close` is safe to call twice.
+
 ## Live Durable Stream reads are capped per User, per server
 
-`handler/stream_limit.go` lets one User (or Identity, for the access stream) hold at most 20 long-poll or SSE reads of one stream open at once on one server, and answers 429 with `Retry-After` past that. Catch-up reads and HEAD take no place. The count is in memory, so the cap is per server, like the broker. The browser SSE routes in `handler/sse.go` (`/@me/sse...` and the per-Stream ones) are not capped: they live up to 30 days and a page holds several, so a cap there needs a design of its own.
+`handler/stream_limit.go` lets one User (or Identity, for the access stream) hold at most 20 long-poll or SSE reads of one stream open at once on one server, and answers 429 with `Retry-After` past that. Catch-up reads and HEAD take no place. The count is in memory, so the cap is per server, like the broker.
+
+## Browser SSE routes are capped, time-limited and kept alive
+
+Every route in `handler/sse.go` goes through `serveEventStream`, which holds one place under a `liveStreams` limiter for as long as the connection lives and gives it back from one deferred call, however the connection ends.
+
+- **Who is counted.** A signed-in User is counted by the User ID in their authorization, across all of `/@me/sse...`, the `/@:userId/sse` alias and import-progress (64 at once, 10,000 across all Users). Anyone else is counted by `factory.ClientIP` (20 per address, 2,000 across all visitors). The visitor ceiling is deliberately lower than the user one so anonymous traffic cannot crowd out signed-in Users. The key is never read from the URL. Public and private Stream routes pick the limiter from the visitor's authorization, with no database lookup.
+- **Refusal.** Over a cap the server answers `429` with `Retry-After: 15` and `Cache-Control: no-store`, before any stream headers. The htmx SSE extension sees the closed `EventSource` and reconnects with its own exponential backoff. HEAD returns the stream headers and takes no place.
+- **Lifetime.** A connection ends after 4 hours plus up to 30 minutes of jitter taken from a hash of the client's random ID, so a fleet restart does not bring every browser back in the same second. The response simply ends, and the browser's `EventSource` reconnects by itself (the htmx extension does nothing in that state). There is no `Last-Event-ID` replay on purpose: messages are droppable nudges, and a page load or the next nudge brings the client current. The Durable Streams are the resumable ones.
+- **Heartbeat and write deadline.** A `: keepalive` comment goes out every 25 seconds, and every write sets a 10 second write deadline first (`http.ResponseController`). A peer that stops reading hits the deadline and is dropped. The broker is never held up by it, because delivery into the 16-slot buffer is non-blocking.
+- **Shutdown.** The loop also selects on `Broker.Done()`, so open connections end when the server closes the broker.
+
+The durations live in `sseTiming` so tests can shorten them. The counts are in memory, so every cap is per server, like the broker.
