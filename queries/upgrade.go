@@ -60,6 +60,7 @@ func UpgradeMongoDB(ctx context.Context, session *mongo.Database, databaseVersio
 		upgrades.Version40,
 		upgrades.Version41,
 		upgrades.Version42,
+		upgrades.Version43,
 	}
 
 	// If we're already at the target database version or higher, then skip any other work.
