@@ -170,7 +170,7 @@ func (service *CollectionReader) Close() {
 
 // collection returns the CollectionMember collection for the provided database session
 func (service *CollectionReader) collection(session data.Session) data.Collection {
-	return session.Collection("CollectionMember")
+	return session.Collection(collectionMembersCollection)
 }
 
 // Enabled returns TRUE when this domain has turned the reader on

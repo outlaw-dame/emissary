@@ -629,6 +629,8 @@ Every Stream publishes `interactionPolicy.canQuote.automaticApproval` beside `ca
 
 **No robots check.** `build/robots.go` only writes this server's own response headers. There is no reusable check for a remote URL, and ActivityPub outbox reads (`PollFollowing`) do not consult robots, so none is made here.
 
+**A new save rewinds the stop points.** The stop point is kept per account for everyone, so `SavedCollection.Save` clears it (`queries.CollectionMemberRewind`) for the Collection's current members when it creates a save row. Without that, a User who saves late, or saves again after unsaving, sees only posts made after the last read. Other Users' copies are saved again as no change. Nothing is made due sooner, so the backlog arrives with the next scheduled read and a failing host keeps its backoff. It is best effort, and a read already under way writes its own stop point when it ends, so a save in that moment can miss the backlog.
+
 **Per-saver cap.** One read stores at most `savedCollectionMaxSaved` posts of an account for any one User (default 10, ceiling 20), the newest. The fan-out is Users times posts, so this is what keeps a spammy account, or a Collection saved by thousands, from flooding feeds. The older posts are dropped for good: the stop point moves past them. The saver count itself is bounded only by the 10,000 saves one pass reads (`savedMemberMaxSaves`), so a read for a very popular Collection can run long; it is idempotent, and the stop point does not move until the read finishes, so a task that times out is repeated whole.
 
 ## What a saved Collection brought goes when its reason goes

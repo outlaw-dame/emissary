@@ -253,6 +253,17 @@ func makeSetupRoutes(factory *server.SetupFactory, e *echo.Echo) {
 	e.GET("/.themes/:themeId/resources/:filename", handler.GetThemeResource(factory))
 }
 
+// corsConfig is the CORS policy for every route
+func corsConfig() middleware.CORSConfig {
+	return middleware.CORSConfig{
+		Skipper:          middleware.DefaultSkipper, // Default skipper DOES NOT skip this middleware
+		AllowOrigins:     []string{"*"},             // Allow all origins
+		AllowMethods:     []string{http.MethodGet},  // But only allow GET requests
+		AllowCredentials: false,                     // And DO NOT allow credentials to be sent to remote servers. (this is a default, but it's here to be explicit)
+		ExposeHeaders:    []string{"Link"},          // Browsers hide every other response header, and the paged timelines send their next and previous page in this one
+	}
+}
+
 // makeStandardRoutes configures the middleware and routes for the primary server behavior
 func makeStandardRoutes(factory *server.Factory, e *echo.Echo) {
 
@@ -273,12 +284,7 @@ func makeStandardRoutes(factory *server.Factory, e *echo.Echo) {
 	e.Pre(middleware.RemoveTrailingSlash())
 
 	// CORS Middleware
-	e.Use(middleware.CORSWithConfig(middleware.CORSConfig{
-		Skipper:          middleware.DefaultSkipper, // Default skipper DOES NOT skip this middleware
-		AllowOrigins:     []string{"*"},             // Allow all origins
-		AllowMethods:     []string{http.MethodGet},  // But only allow GET requests
-		AllowCredentials: false,                     // And DO NOT allow credentials to be sent to remote servers. (this is a default, but it's here to be explicit)
-	}))
+	e.Use(middleware.CORSWithConfig(corsConfig()))
 
 	// CSRF protection: reject state-changing requests from other web origins.
 	// This backstops the SameSite=Lax cookie policy, which is enforced only by the browser.

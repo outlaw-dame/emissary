@@ -389,3 +389,63 @@ func TestSavedCollectionAny(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, found)
 }
+
+// TestCollectionMember_RewindClearsOnlyTheStopPoint checks that a rewind touches the named accounts' stop points
+// and nothing else, skips accounts without a row or a stop point, and works across more than one chunk
+func TestCollectionMember_RewindClearsOnlyTheStopPoint(t *testing.T) {
+
+	database := newWatchTestDatabase(t)
+	require.NoError(t, indexsync.CollectionMember(context.Background(), database))
+	collection := mongodb.NewSession(database).Collection("CollectionMember")
+	ctx := context.Background()
+
+	rows := database.Collection("CollectionMember")
+	named := make([]string, 0, collectionMemberRewindChunk+20)
+
+	// More accounts than one chunk holds
+	for index := range collectionMemberRewindChunk + 10 {
+		actorID := fmt.Sprintf("https://remote.example/users/%04d", index)
+		named = append(named, actorID)
+		_, err := rows.InsertOne(ctx, bson.M{"actorId": actorID, "status": "OK", "nextFetch": int64(500), "failures": 2, "newestPublished": int64(900), "newestId": "x", "leaseUntil": int64(700), "leaseOwner": "t"})
+		require.NoError(t, err)
+	}
+
+	// Not named, so left alone
+	_, err := rows.InsertOne(ctx, bson.M{"actorId": "https://remote.example/users/bystander", "status": "OK", "newestPublished": int64(900), "newestId": "x"})
+	require.NoError(t, err)
+
+	// Named, but it has never been read
+	_, err = rows.InsertOne(ctx, bson.M{"actorId": "https://remote.example/users/fresh", "status": "OK", "nextFetch": int64(0)})
+	require.NoError(t, err)
+	named = append(named, "https://remote.example/users/fresh", "https://remote.example/users/no-row")
+
+	changed, err := CollectionMemberRewind(ctx, collection, named)
+	require.NoError(t, err)
+	require.EqualValues(t, collectionMemberRewindChunk+10, changed)
+
+	var first model.CollectionMember
+	require.NoError(t, rows.FindOne(ctx, bson.M{"actorId": named[0]}).Decode(&first))
+	require.Zero(t, first.NewestPublished)
+	require.Empty(t, first.NewestID)
+	require.EqualValues(t, 500, first.NextFetch)
+	require.Equal(t, 2, first.Failures)
+	require.EqualValues(t, 700, first.LeaseUntil)
+	require.Equal(t, "t", first.LeaseOwner)
+
+	var last model.CollectionMember
+	require.NoError(t, rows.FindOne(ctx, bson.M{"actorId": named[collectionMemberRewindChunk+9]}).Decode(&last))
+	require.Zero(t, last.NewestPublished)
+
+	var bystander model.CollectionMember
+	require.NoError(t, rows.FindOne(ctx, bson.M{"actorId": "https://remote.example/users/bystander"}).Decode(&bystander))
+	require.EqualValues(t, 900, bystander.NewestPublished)
+
+	// Nothing named is nothing done, and a second rewind changes nothing
+	changed, err = CollectionMemberRewind(ctx, collection, nil)
+	require.NoError(t, err)
+	require.Zero(t, changed)
+
+	changed, err = CollectionMemberRewind(ctx, collection, named)
+	require.NoError(t, err)
+	require.Zero(t, changed)
+}

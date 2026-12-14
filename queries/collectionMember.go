@@ -309,6 +309,43 @@ func CollectionMemberDelete(ctx context.Context, collection data.Collection, act
 	return nil
 }
 
+// collectionMemberRewindChunk is how many accounts one rewind update names, so a long list never makes one huge filter
+const collectionMemberRewindChunk = 500
+
+// CollectionMemberRewind clears the stop point of each named account's row, so the next read of the account starts
+// from its newest post again.  It touches nothing else: not the lease, not the wait before the next read, and not
+// the failure count, so a host that is failing keeps its backoff.  Accounts without a row are skipped, because a
+// new row has no stop point to begin with.  It returns how many rows it changed.
+func CollectionMemberRewind(ctx context.Context, collection data.Collection, actorIDs []string) (int64, error) {
+
+	const location = "queries.CollectionMemberRewind"
+
+	m := mongoCollection(collection)
+
+	if m == nil {
+		return 0, derp.Internal(location, "Invalid collection")
+	}
+
+	var changed int64
+
+	for start := 0; start < len(actorIDs); start += collectionMemberRewindChunk {
+
+		chunk := actorIDs[start:min(start+collectionMemberRewindChunk, len(actorIDs))]
+		filter := bson.M{"actorId": bson.M{"$in": chunk}, "newestPublished": bson.M{"$exists": true}}
+		update := bson.M{"$unset": bson.M{"newestPublished": "", "newestId": ""}}
+
+		result, err := m.UpdateMany(ctx, filter, update)
+
+		if err != nil {
+			return changed, derp.Wrap(err, location, "Clearing stop points")
+		}
+
+		changed += result.ModifiedCount
+	}
+
+	return changed, nil
+}
+
 // idleRows matches the rows that nothing has used since the cutoff (Unix seconds): made before it, last read
 // before it (or never), and not held by a server right now.  Whether anyone still wants the account is the
 // caller's question.

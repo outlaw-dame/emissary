@@ -22,7 +22,8 @@ const (
 	SavedCollectionPageDefault = 20   // Rows in a page when the caller does not say
 	SavedCollectionPageMax     = 40   // Most rows a caller may ask for in one page
 
-	savedCollectionsCollection = "SavedCollection"
+	savedCollectionsCollection  = "SavedCollection"
+	collectionMembersCollection = "CollectionMember"
 )
 
 // SavedCollection manages the Collections (a publication's Recommends list) that Users saved
@@ -140,6 +141,7 @@ func (service *SavedCollection) Save(session data.Session, userID primitive.Obje
 	count, err = service.collection(session).Count(exp.Equal("userId", userID))
 
 	if err == nil && count <= service.maxSaves() {
+		service.rewindMembers(session, userID, collectionID)
 		return saved, true, nil
 	}
 
@@ -152,6 +154,42 @@ func (service *SavedCollection) Save(session data.Session, userID primitive.Obje
 	}
 
 	return model.SavedCollection{}, false, errSavedCollectionLimit(location, userID)
+}
+
+// rewindMembers makes the next read of each account in a Collection start from the account's newest post again.
+// The reader keeps one stop point per account for everyone, so without this a User who saves a Collection (or
+// saves it again after unsaving) would see only what the accounts post from then on, and an empty feed until
+// they do.  Posts that other Users already have are saved again as no change.  It does not make any account due
+// sooner, so the posts arrive with the next scheduled read and a failing server keeps its backoff.
+//
+// It is best effort: the save has already worked, so a failure here is reported and the save still succeeds.
+// A read already under way when the save lands writes its own stop point when it finishes, so a save made in
+// that moment can miss the backlog until the account posts something new.
+func (service *SavedCollection) rewindMembers(session data.Session, userID primitive.ObjectID, collectionID string) {
+
+	const location = "service.SavedCollection.rewindMembers"
+
+	ownerID, err := primitive.ObjectIDFromHex(collectionID)
+
+	// A service that was never given the services that read members has nothing to rewind
+	if (err != nil) || (service.userService == nil) || (service.recommendationService == nil) {
+		return
+	}
+
+	actorIDs, err := service.currentMembers(session, ownerID)
+
+	if err != nil {
+		derp.Report(derp.Wrap(err, location, "Reading Collection members", userID, collectionID))
+		return
+	}
+
+	if len(actorIDs) == 0 {
+		return
+	}
+
+	if _, err := queries.CollectionMemberRewind(session.Context(), session.Collection(collectionMembersCollection), actorIDs); err != nil {
+		derp.Report(derp.Wrap(err, location, "Rewinding members", userID, collectionID))
+	}
 }
 
 // errSavedCollectionLimit is the refusal a client can show: 422, as Mastodon answers a limit
