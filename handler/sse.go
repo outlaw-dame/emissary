@@ -7,6 +7,9 @@ import (
 	"hash/fnv"
 	"io"
 	"net/http"
+	"net/netip"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/EmissarySocial/emissary/model"
@@ -113,7 +116,7 @@ func ServerSentEvent_Me_Updated(ctx *steranko.Context, factory *service.Factory,
 
 // Limits on the browser SSE routes.  Every open connection holds a file descriptor, a goroutine and a
 // broker client, so each is capped per owner and across the whole server.  The counts are in memory, like
-// the broker, so they are per server.
+// the broker, so they are per server, and per Domain (see sseLimits).
 const (
 
 	// maxSSEPerUser is how many SSE connections one signed-in User may hold open at once, across every
@@ -126,9 +129,9 @@ const (
 	// well under its file descriptor limit even if many accounts are open at once.
 	maxSSEUsers = 10000
 
-	// maxSSEPerVisitor is how many SSE connections one anonymous client IP may hold open at once on public
-	// Streams.  Several people can share an address (an office or a mobile carrier), so it is more than one
-	// page needs, but far below what one script could open.
+	// maxSSEPerVisitor is how many SSE connections one anonymous client may hold open at once on public
+	// Streams.  A client is one IPv4 address, or one IPv6 /64 block (see visitorKey).
+	// Several people can share one (an office or a mobile carrier), so it is more than one page needs, but far below what one script could open.
 	maxSSEPerVisitor = 20
 
 	// maxSSEVisitors is the most SSE connections anonymous visitors may hold together.  It is lower than
@@ -144,13 +147,40 @@ const (
 	sseOwnerName = "sse"
 )
 
-var (
-	// sseUsers counts open SSE connections for signed-in Users, keyed by User ID
-	sseUsers = newLiveStreams(maxSSEPerUser, maxSSEUsers)
+// sseLimits are the two limiters of one Domain.  Every Domain on a server has its own broker, so each has
+// its own counts too, and a busy Domain cannot use up the places of the others.  The per-owner caps and
+// ceilings above are therefore per Domain, per server.
+type sseLimits struct {
 
-	// sseVisitors counts open SSE connections for anonymous visitors, keyed by client IP
-	sseVisitors = newLiveStreams(maxSSEPerVisitor, maxSSEVisitors)
-)
+	// users counts open SSE connections for signed-in Users, keyed by User ID
+	users *liveStreams
+
+	// visitors counts open SSE connections for anonymous visitors, keyed by client network (see visitorKey)
+	visitors *liveStreams
+}
+
+// sseDomains holds the limits of each Domain, by hostname.  The hostname comes from the server's own
+// configuration and never from a request, so this cannot grow past the number of Domains.
+var sseDomains sync.Map
+
+// newSSELimits makes the limits for one Domain
+func newSSELimits() *sseLimits {
+	return &sseLimits{
+		users:    newLiveStreams(maxSSEPerUser, maxSSEUsers),
+		visitors: newLiveStreams(maxSSEPerVisitor, maxSSEVisitors),
+	}
+}
+
+// sseLimitsFor returns the limits for the Domain with this hostname, creating them on first use
+func sseLimitsFor(hostname string) *sseLimits {
+
+	if existing, ok := sseDomains.Load(hostname); ok {
+		return existing.(*sseLimits)
+	}
+
+	result, _ := sseDomains.LoadOrStore(hostname, newSSELimits())
+	return result.(*sseLimits)
+}
 
 // sseTiming holds the durations that govern one SSE connection.  They are a struct so tests can shorten them.
 type sseTiming struct {
@@ -202,16 +232,65 @@ func (timing sseTiming) lifetime(client *realtime.Client) time.Duration {
 	return timing.maxLifetime + time.Duration(int64(hash.Sum32())%int64(timing.maxJitter))
 }
 
-// sseLimitFor picks the limiter and the owner key for one request.  A signed-in User is counted by their
-// User ID, taken from their authorization and never from the URL, so one User cannot spend another's
-// places.  Anyone else is counted by client IP, as resolved by the server's trusted-proxy strategy.
-func sseLimitFor(authorization model.Authorization, request *http.Request, clientIP func(*http.Request) string) (*liveStreams, string) {
+// visitorKey turns a client IP into the key an anonymous visitor is counted under.  An IPv4 address is
+// counted as it is.  An IPv6 address is counted by its /64, because that is the smallest block a network
+// hands to one subscriber, and a client holding one can use any address in it: counting each address on
+// its own would give that client a fresh allowance for every address it tried.  An IPv4-mapped IPv6 address
+// (::ffff:203.0.113.9) is the same client as its IPv4 form, so it is converted first.  It returns false for
+// anything that is not an IP address, including the empty string.
+func visitorKey(clientIP string) (string, bool) {
 
-	if authorization.IsAuthenticated() {
-		return sseUsers, authorization.UserID.Hex()
+	address, err := netip.ParseAddr(clientIP)
+
+	if err != nil {
+		return "", false
 	}
 
-	return sseVisitors, clientIP(request)
+	address = address.Unmap()
+
+	if address.Is4() {
+		return address.String(), true
+	}
+
+	return netip.PrefixFrom(address, 64).Masked().String(), true
+}
+
+// sseLimitFor picks the limiter and the owner key for one request.  A signed-in User is counted by their
+// User ID, taken from their authorization and never from the URL, so one User cannot spend another's
+// places.  Anyone else is counted by client network, as resolved by the server's trusted-proxy strategy.
+// It returns false when there is no usable client IP: the caller must refuse, because every such
+// visitor would otherwise share one bucket.
+func sseLimitFor(limits *sseLimits, authorization model.Authorization, request *http.Request, clientIP func(*http.Request) string) (*liveStreams, string, bool) {
+
+	if authorization.IsAuthenticated() {
+		return limits.users, authorization.UserID.Hex(), true
+	}
+
+	key, ok := visitorKey(clientIP(request))
+	return limits.visitors, key, ok
+}
+
+// sseUnidentifiedLogInterval is the least time between two log lines about visitors that could not be
+// identified, so a flood of them cannot flood the log
+const sseUnidentifiedLogInterval = time.Minute
+
+// sseUnidentifiedLogged is when the last such line was written, in unix nanoseconds
+var sseUnidentifiedLogged atomic.Int64
+
+// refuseUnidentified answers a visitor whose client IP could not be resolved.  Counting them under one
+// shared key would let any few of them lock out all the rest, so they are turned away, and the log says
+// why: the usual cause is a client-IP strategy that does not match the proxy in front of the server.
+func refuseUnidentified(writer http.ResponseWriter, request *http.Request) {
+
+	now := time.Now().UnixNano()
+	last := sseUnidentifiedLogged.Load()
+
+	if now-last >= int64(sseUnidentifiedLogInterval) && sseUnidentifiedLogged.CompareAndSwap(last, now) {
+		derp.Report(derp.Internal("handler.serveEventStream", "Refusing an anonymous event stream: the client IP could not be resolved.  Check that the server's client IP strategy matches its proxy", request.URL.Path))
+	}
+
+	writer.Header().Set("Cache-Control", "no-store")
+	http.Error(writer, "cannot identify client", http.StatusForbidden)
 }
 
 // setEventStreamHeaders sets the headers of an event stream response
@@ -233,9 +312,21 @@ func serverSentEvent(ctx *steranko.Context, factory *service.Factory, objectID p
 		return ctx.NoContent(http.StatusOK)
 	}
 
-	limiter, owner := sseLimitFor(getAuthorization(ctx), ctx.Request(), factory.ClientIP)
+	return serveSSE(ctx.Response().Writer, ctx.Request(), sseLimitsFor(factory.Hostname()), getAuthorization(ctx), factory.ClientIP, factory.RealtimeBroker(), objectID, topic, sseDefaults)
+}
 
-	return serveEventStream(ctx.Response().Writer, ctx.Request(), factory.RealtimeBroker(), limiter, owner, objectID, topic, sseDefaults)
+// serveSSE counts one connection under its owner's limits, and serves it.  A visitor whose client IP cannot
+// be resolved is refused before anything else happens.
+func serveSSE(w http.ResponseWriter, request *http.Request, limits *sseLimits, authorization model.Authorization, clientIP func(*http.Request) string, broker *realtime.Broker, objectID primitive.ObjectID, topic int, timing sseTiming) error {
+
+	limiter, owner, ok := sseLimitFor(limits, authorization, request, clientIP)
+
+	if !ok {
+		refuseUnidentified(w, request)
+		return nil
+	}
+
+	return serveEventStream(w, request, broker, limiter, owner, objectID, topic, timing)
 }
 
 // serveEventStream relays one object's realtime messages to one browser until the browser leaves, the
@@ -282,11 +373,16 @@ func serveEventStream(w http.ResponseWriter, request *http.Request, broker *real
 
 	// write sends one chunk and flushes it, under a fresh write deadline each time.  A peer that has
 	// stopped reading hits the deadline and the connection is dropped, instead of waiting on it forever.
+	// The deadline is cleared again when the write is done: the heartbeat is longer than the write timeout,
+	// so a deadline left in place would have passed by the time the stream ends, and net/http's closing
+	// chunk would fail, leaving the client with an "unexpected EOF" instead of a clean end.
 	write := func(text string) error {
 
 		if err := controller.SetWriteDeadline(time.Now().Add(timing.writeTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 			return err
 		}
+
+		defer func() { _ = controller.SetWriteDeadline(time.Time{}) }()
 
 		if _, err := io.WriteString(w, text); err != nil {
 			return err

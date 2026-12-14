@@ -3,6 +3,7 @@ package handler
 import (
 	"bufio"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -260,6 +261,12 @@ func (w *stuckWriter) WriteHeader(int)     {}
 func (w *stuckWriter) Flush()              {}
 func (w *stuckWriter) SetWriteDeadline(t time.Time) error {
 	w.deadlines.Add(1)
+
+	if t.IsZero() {
+		w.deadline.Store(0) // cleared
+		return nil
+	}
+
 	w.deadline.Store(t.UnixNano())
 	return nil
 }
@@ -432,6 +439,7 @@ func TestServeEventStream_ConnectCyclesDoNotLeakGoroutines(t *testing.T) {
 
 func TestSSELimitFor(t *testing.T) {
 
+	limits := newSSELimits()
 	request := httptest.NewRequest(http.MethodGet, "/@me/sse", nil)
 	request.Header.Set("X-Forwarded-For", "6.6.6.6") // must never be consulted directly
 	clientIP := func(*http.Request) string { return "203.0.113.9" }
@@ -440,26 +448,287 @@ func TestSSELimitFor(t *testing.T) {
 	signedIn := model.NewAuthorization()
 	signedIn.UserID = userID
 
-	limiter, owner := sseLimitFor(signedIn, request, clientIP)
-	require.Same(t, sseUsers, limiter)
+	limiter, owner, ok := sseLimitFor(limits, signedIn, request, clientIP)
+	require.True(t, ok)
+	require.Same(t, limits.users, limiter)
 	require.Equal(t, userID.Hex(), owner, "a signed-in user is counted by user ID, not by address")
 
 	otherUser := model.NewAuthorization()
 	otherUser.UserID = primitive.NewObjectID()
-	_, otherOwner := sseLimitFor(otherUser, request, clientIP)
+	_, otherOwner, _ := sseLimitFor(limits, otherUser, request, clientIP)
 	require.NotEqual(t, owner, otherOwner, "users do not share a bucket")
 
-	limiter, owner = sseLimitFor(model.NewAuthorization(), request, clientIP)
-	require.Same(t, sseVisitors, limiter)
+	limiter, owner, ok = sseLimitFor(limits, model.NewAuthorization(), request, clientIP)
+	require.True(t, ok)
+	require.Same(t, limits.visitors, limiter)
 	require.Equal(t, "203.0.113.9", owner, "visitors are counted by the resolved client IP")
 
 	// Taking a place as a signed-in user leaves the anonymous count alone
-	before := sseVisitors.held()
-	userLimiter, userOwner := sseLimitFor(signedIn, request, clientIP)
+	before := limits.visitors.held()
+	userLimiter, userOwner, _ := sseLimitFor(limits, signedIn, request, clientIP)
 	release, ok := userLimiter.acquire(sseOwnerName, userOwner)
 	require.True(t, ok)
-	require.Equal(t, before, sseVisitors.held())
+	require.Equal(t, before, limits.visitors.held())
 	release()
+}
+
+func TestVisitorKey(t *testing.T) {
+
+	key := func(ip string) string {
+		result, ok := visitorKey(ip)
+		require.True(t, ok, ip)
+		return result
+	}
+
+	// IPv4 is counted address by address
+	require.Equal(t, "203.0.113.9", key("203.0.113.9"))
+	require.NotEqual(t, key("203.0.113.9"), key("203.0.113.10"))
+
+	// An IPv4-mapped IPv6 address is the same client as its IPv4 form
+	require.Equal(t, key("203.0.113.9"), key("::ffff:203.0.113.9"))
+
+	// Every address in one /64 is one client
+	require.Equal(t, key("2001:db8:1:2::1"), key("2001:db8:1:2:ffff:ffff:ffff:ffff"))
+	require.Equal(t, key("2001:db8:1:2::1"), key("2001:DB8:1:2:0:0:0:1"), "spelling does not matter")
+	require.Equal(t, key("2001:db8:1:2::1"), key("2001:db8:1:2::1%eth0"), "a zone is not a different client")
+
+	// A different /64 is a different client
+	require.NotEqual(t, key("2001:db8:1:2::1"), key("2001:db8:1:3::1"))
+	require.NotEqual(t, key("2001:db8:1:2::1"), key("2001:db8:2:2::1"))
+
+	// Nothing that is not an address gets a bucket
+	for _, bad := range []string{"", " ", "not-an-ip", "203.0.113.9:443", "203.0.113.999", "203.0.113.9, 6.6.6.6"} {
+		_, ok := visitorKey(bad)
+		require.False(t, ok, bad)
+	}
+}
+
+func TestSSELimitFor_UnidentifiedVisitorsAreRefused(t *testing.T) {
+
+	limits := newSSELimits()
+	request := httptest.NewRequest(http.MethodGet, "/sse", nil)
+
+	_, _, ok := sseLimitFor(limits, model.NewAuthorization(), request, func(*http.Request) string { return "" })
+	require.False(t, ok)
+
+	// A signed-in user needs no client IP
+	signedIn := model.NewAuthorization()
+	signedIn.UserID = primitive.NewObjectID()
+	_, _, ok = sseLimitFor(limits, signedIn, request, func(*http.Request) string { return "" })
+	require.True(t, ok)
+}
+
+func TestServeSSE_RefusesAnUnidentifiedVisitorAndServesTheRest(t *testing.T) {
+
+	sseUnidentifiedLogged.Store(time.Now().UnixNano()) // keep the report out of the test output
+
+	broker := realtime.NewBroker(make(chan realtime.Message))
+	defer broker.Close()
+
+	limits := newSSELimits()
+	object := primitive.NewObjectID()
+	request := httptest.NewRequest(http.MethodGet, "/sse", nil)
+
+	// No client IP: refused, with no stream and no place taken
+	recorder := httptest.NewRecorder()
+	err := serveSSE(recorder, request, limits, model.NewAuthorization(), func(*http.Request) string { return "" }, broker, object, realtime.TopicAll, fastSSE)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusForbidden, recorder.Code)
+	require.NotEqual(t, model.MimeTypeEventStream, recorder.Header().Get("Content-Type"))
+	require.Zero(t, limits.visitors.held())
+
+	// A resolvable client IP is served, and counted as a visitor
+	ctx, cancel := context.WithCancel(context.Background())
+	served := make(chan error, 1)
+	recorder = httptest.NewRecorder()
+
+	go func() {
+		served <- serveSSE(recorder, request.WithContext(ctx), limits, model.NewAuthorization(), func(*http.Request) string { return "203.0.113.9" }, broker, object, realtime.TopicAll, fastSSE)
+	}()
+
+	eventually(t, "visitor counted", func() bool { return limits.visitors.held() == 1 })
+	require.Zero(t, limits.users.held())
+	cancel()
+	require.NoError(t, <-served)
+	require.Zero(t, limits.visitors.held())
+}
+
+func TestRefuseUnidentified(t *testing.T) {
+
+	sseUnidentifiedLogged.Store(time.Now().UnixNano()) // keep the report out of the test output
+
+	recorder := httptest.NewRecorder()
+	refuseUnidentified(recorder, httptest.NewRequest(http.MethodGet, "/sse", nil))
+
+	require.Equal(t, http.StatusForbidden, recorder.Code)
+	require.Equal(t, "no-store", recorder.Header().Get("Cache-Control"))
+}
+
+func TestVisitorCap_AppliesAcrossAnIPv6Block(t *testing.T) {
+
+	limits := &sseLimits{users: newLiveStreams(1, 0), visitors: newLiveStreams(2, 0)}
+	request := httptest.NewRequest(http.MethodGet, "/sse", nil)
+	var releases []func()
+
+	// Rotate through addresses of one /64: after two connections, the rest are refused
+	for index, ip := range []string{"2001:db8:1:2::1", "2001:db8:1:2::2", "2001:db8:1:2:aaaa::3"} {
+		ip := ip
+		limiter, owner, ok := sseLimitFor(limits, model.NewAuthorization(), request, func(*http.Request) string { return ip })
+		require.True(t, ok)
+
+		release, granted := limiter.acquire(sseOwnerName, owner)
+		require.Equal(t, index < 2, granted, ip)
+
+		if granted {
+			releases = append(releases, release)
+		}
+	}
+
+	// Another /64 has its own allowance
+	limiter, owner, _ := sseLimitFor(limits, model.NewAuthorization(), request, func(*http.Request) string { return "2001:db8:1:3::1" })
+	release, granted := limiter.acquire(sseOwnerName, owner)
+	require.True(t, granted)
+	releases = append(releases, release)
+
+	for _, release := range releases {
+		release()
+	}
+
+	require.Zero(t, limits.visitors.held())
+}
+
+func TestSSELimitsFor_AreSeparatePerDomain(t *testing.T) {
+
+	one, two := sseLimitsFor("one.sse.test"), sseLimitsFor("two.sse.test")
+
+	require.Same(t, one, sseLimitsFor("one.sse.test"), "a Domain keeps its limits")
+	require.NotSame(t, one, two)
+	require.NotSame(t, one.users, two.users)
+	require.NotSame(t, one.visitors, two.visitors)
+
+	// One Domain filling its places leaves the other's untouched
+	var releases []func()
+
+	for range maxSSEPerVisitor {
+		release, ok := one.visitors.acquire(sseOwnerName, "203.0.113.9")
+		require.True(t, ok)
+		releases = append(releases, release)
+	}
+
+	_, ok := one.visitors.acquire(sseOwnerName, "203.0.113.9")
+	require.False(t, ok)
+
+	release, ok := two.visitors.acquire(sseOwnerName, "203.0.113.9")
+	require.True(t, ok, "the same address on another Domain has its own allowance")
+	release()
+
+	for _, release := range releases {
+		release()
+	}
+}
+
+func TestServeEventStream_EndsCleanlyAfterTheWriteTimeout(t *testing.T) {
+
+	// The write timeout (50ms) is far shorter than the lifetime (300ms), as the real heartbeat is
+	// longer than the real write timeout.  A deadline left armed would have passed when the stream
+	// ends, and net/http's closing chunk would fail with "unexpected EOF" at the client.
+	timing := fastSSE
+	timing.maxLifetime = 300 * time.Millisecond
+	timing.writeTimeout = 50 * time.Millisecond
+
+	server := newSSETestServer(t, newLiveStreams(1, 0), timing)
+	response, _ := server.connect(t, "alice")
+
+	body, err := io.ReadAll(response.Body)
+	require.NoError(t, err, "the stream ended with a clean closing chunk")
+	require.True(t, strings.HasPrefix(string(body), "retry:"), string(body))
+}
+
+func TestServeEventStream_ClearsTheWriteDeadlineAfterEachWrite(t *testing.T) {
+
+	broker := realtime.NewBroker(make(chan realtime.Message))
+	defer broker.Close()
+
+	writer := newStuckWriter(100)
+	timing := fastSSE
+	timing.maxLifetime = 50 * time.Millisecond
+
+	require.NoError(t, serveEventStream(writer, httptest.NewRequest(http.MethodGet, "/sse", nil), broker, newLiveStreams(1, 0), "alice", primitive.NewObjectID(), realtime.TopicAll, timing))
+
+	require.Zero(t, writer.deadline.Load(), "no deadline is left set when the stream ends")
+	require.GreaterOrEqual(t, writer.deadlines.Load(), int32(2), "set, then cleared")
+}
+
+// plainWriter is a response that cannot flush
+type plainWriter struct{ header http.Header }
+
+func (w plainWriter) Header() http.Header         { return w.header }
+func (w plainWriter) Write(p []byte) (int, error) { return len(p), nil }
+func (w plainWriter) WriteHeader(int)             {}
+
+func TestServeEventStream_RefusesAWriterThatCannotFlush(t *testing.T) {
+
+	broker := realtime.NewBroker(make(chan realtime.Message))
+	defer broker.Close()
+
+	limiter := newLiveStreams(1, 0)
+	writer := plainWriter{header: http.Header{}}
+
+	err := serveEventStream(writer, httptest.NewRequest(http.MethodGet, "/sse", nil), broker, limiter, "alice", primitive.NewObjectID(), realtime.TopicAll, fastSSE)
+
+	require.Error(t, err)
+	require.Empty(t, writer.header.Get("Content-Type"), "no stream was started")
+	require.Zero(t, limiter.held())
+}
+
+func TestServeEventStream_ClosedBrokerStartsNoStream(t *testing.T) {
+
+	broker := realtime.NewBroker(make(chan realtime.Message))
+	broker.Close()
+
+	limiter := newLiveStreams(1, 0)
+	recorder := httptest.NewRecorder()
+
+	err := serveEventStream(recorder, httptest.NewRequest(http.MethodGet, "/sse", nil), broker, limiter, "alice", primitive.NewObjectID(), realtime.TopicAll, fastSSE)
+
+	require.NoError(t, err)
+	require.Empty(t, recorder.Header().Get("Content-Type"), "no stream headers on a refused attach")
+	require.Empty(t, recorder.Body.String(), "nothing is written when the broker is closed")
+	require.Zero(t, limiter.held())
+}
+
+func TestServeEventStream_SetsStreamHeaders(t *testing.T) {
+
+	server := newSSETestServer(t, newLiveStreams(1, 0), fastSSE)
+	response, _ := server.connect(t, "alice")
+
+	require.Equal(t, http.StatusOK, response.StatusCode)
+	require.Equal(t, model.MimeTypeEventStream, response.Header.Get("Content-Type"))
+	require.Equal(t, "no-store", response.Header.Get("Cache-Control"))
+	require.Equal(t, "*", response.Header.Get("Access-Control-Allow-Origin"))
+}
+
+func TestBrokerWaker_ClosedBrokerLeavesNothingRunning(t *testing.T) {
+
+	broker := realtime.NewBroker(make(chan realtime.Message))
+	broker.Close()
+
+	waker := brokerWaker{broker: broker, request: httptest.NewRequest(http.MethodGet, "/stream", nil), objectID: primitive.NewObjectID(), topic: realtime.TopicNotificationLog}
+
+	// Warm up, then count: a failed attach must not leave a goroutine behind, even if the
+	// caller's context never ends and the cleanup is never called
+	_, stop := waker.Subscribe(context.Background())
+	stop()
+	baseline := runtime.NumGoroutine()
+
+	for range 20 {
+		wake, _ := waker.Subscribe(context.Background())
+		require.NotNil(t, wake)
+	}
+
+	eventually(t, "a failed attach starts no relay goroutine", func() bool {
+		return runtime.NumGoroutine() <= baseline+3
+	})
 }
 
 func TestSSELimits_VisitorsAreTighterThanUsers(t *testing.T) {

@@ -58,7 +58,7 @@ func GetStreaming(serverFactory *server.Factory) echo.HandlerFunc {
 		streamServer := websocket.Server{
 			Handshake: func(*websocket.Config, *http.Request) error { return nil },
 			Handler: func(ws *websocket.Conn) {
-				serveStream(factory, auth, ws)
+				serveStream(factory, factory.RealtimeBroker(), auth, ws)
 			},
 		}
 
@@ -67,8 +67,9 @@ func GetStreaming(serverFactory *server.Factory) echo.HandlerFunc {
 	}
 }
 
-// serveStream relays realtime messages for one User to one websocket until either side closes it
-func serveStream(factory *service.Factory, auth model.Authorization, ws *websocket.Conn) {
+// serveStream relays realtime messages for one User to one websocket until either side closes it, or the
+// broker shuts down.  The broker is passed in (it is this Domain's) so the lifecycle can be tested without a Domain.
+func serveStream(factory *service.Factory, broker *realtime.Broker, auth model.Authorization, ws *websocket.Conn) {
 
 	// A close error only means the socket is already gone, and there is nobody left to tell
 	defer func() { _ = ws.Close() }()
@@ -83,8 +84,7 @@ func serveStream(factory *service.Factory, auth model.Authorization, ws *websock
 		subs.set(stream, true)
 	}
 
-	// Attach to this Domain's realtime broker
-	broker := factory.RealtimeBroker()
+	// Attach to the realtime broker
 	client := realtime.NewClient(ws.Request(), auth.UserID, realtime.TopicAll)
 
 	if !broker.Subscribe(streamContext, client) {
