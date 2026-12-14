@@ -131,11 +131,11 @@ func TestCollectionMember_ClaimIsExclusive(t *testing.T) {
 	require.True(t, taken)
 
 	// The first holder, slow, finishes late: its write is refused
-	written, err := CollectionMemberFinish(ctx, collection, actor, "first", bson.M{"failures": 9})
+	written, err := CollectionMemberFinish(ctx, collection, actor, "first", 0, bson.M{"failures": 9})
 	require.NoError(t, err)
 	require.False(t, written)
 
-	written, err = CollectionMemberFinish(ctx, collection, actor, "second", bson.M{"failures": 2, "nextFetch": 5000})
+	written, err = CollectionMemberFinish(ctx, collection, actor, "second", 0, bson.M{"failures": 2, "nextFetch": 5000})
 	require.NoError(t, err)
 	require.True(t, written)
 
@@ -160,7 +160,7 @@ func TestCollectionMember_ClaimIsExclusive(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, taken)
 
-	written, err = CollectionMemberFinish(ctx, collection, actor, "third", bson.M{"status": model.CollectionMemberStatusGone})
+	written, err = CollectionMemberFinish(ctx, collection, actor, "third", 0, bson.M{"status": model.CollectionMemberStatusGone})
 	require.NoError(t, err)
 	require.True(t, written)
 
@@ -217,15 +217,15 @@ func TestCollectionMember_TakeFollowsTheLease(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, taken, "a lease that ran out frees the row")
 
-	written, err := CollectionMemberFinish(ctx, collection, actor, "first", bson.M{"nextFetch": 4000})
+	written, err := CollectionMemberFinish(ctx, collection, actor, "first", 0, bson.M{"nextFetch": 4000})
 	require.NoError(t, err)
 	require.False(t, written, "the first task no longer holds the row")
 
-	written, err = CollectionMemberFinish(ctx, collection, actor, "", bson.M{"nextFetch": 4000})
+	written, err = CollectionMemberFinish(ctx, collection, actor, "", 0, bson.M{"nextFetch": 4000})
 	require.NoError(t, err)
 	require.False(t, written, "no token finishes nothing")
 
-	written, err = CollectionMemberFinish(ctx, collection, actor, "second", bson.M{"nextFetch": 5000})
+	written, err = CollectionMemberFinish(ctx, collection, actor, "second", 0, bson.M{"nextFetch": 5000})
 	require.NoError(t, err)
 	require.True(t, written)
 
@@ -342,7 +342,7 @@ func TestCollectionMember_FinishNeverMatchesARowWithNoOwner(t *testing.T) {
 	_, err := database.Collection("CollectionMember").InsertOne(ctx, bson.M{"_id": primitive.NewObjectID(), "actorId": actor, "leaseOwner": "", "leaseUntil": 9000, "failures": 1, "nextFetch": 1})
 	require.NoError(t, err)
 
-	written, err := CollectionMemberFinish(ctx, collection, actor, "", bson.M{"failures": 7})
+	written, err := CollectionMemberFinish(ctx, collection, actor, "", 0, bson.M{"failures": 7})
 	require.NoError(t, err)
 	require.False(t, written)
 
@@ -419,9 +419,9 @@ func TestCollectionMember_RewindClearsOnlyTheStopPoint(t *testing.T) {
 	require.NoError(t, err)
 	named = append(named, "https://remote.example/users/fresh", "https://remote.example/users/no-row")
 
-	changed, err := CollectionMemberRewind(ctx, collection, named)
+	changed, err := CollectionMemberRewind(ctx, collection, named, 10000, 1800)
 	require.NoError(t, err)
-	require.EqualValues(t, collectionMemberRewindChunk+10, changed)
+	require.EqualValues(t, collectionMemberRewindChunk+11, changed, "every named row with a row is stamped, read or not")
 
 	var first model.CollectionMember
 	require.NoError(t, rows.FindOne(ctx, bson.M{"actorId": named[0]}).Decode(&first))
@@ -431,6 +431,7 @@ func TestCollectionMember_RewindClearsOnlyTheStopPoint(t *testing.T) {
 	require.Equal(t, 2, first.Failures)
 	require.EqualValues(t, 700, first.LeaseUntil)
 	require.Equal(t, "t", first.LeaseOwner)
+	require.EqualValues(t, 10000, first.RewoundAt)
 
 	var last model.CollectionMember
 	require.NoError(t, rows.FindOne(ctx, bson.M{"actorId": named[collectionMemberRewindChunk+9]}).Decode(&last))
@@ -440,12 +441,106 @@ func TestCollectionMember_RewindClearsOnlyTheStopPoint(t *testing.T) {
 	require.NoError(t, rows.FindOne(ctx, bson.M{"actorId": "https://remote.example/users/bystander"}).Decode(&bystander))
 	require.EqualValues(t, 900, bystander.NewestPublished)
 
-	// Nothing named is nothing done, and a second rewind changes nothing
-	changed, err = CollectionMemberRewind(ctx, collection, nil)
+	var untouched model.CollectionMember
+	require.NoError(t, rows.FindOne(ctx, bson.M{"actorId": "https://remote.example/users/bystander"}).Decode(&untouched))
+	require.Zero(t, untouched.RewoundAt)
+
+	// Nothing named is nothing done
+	changed, err = CollectionMemberRewind(ctx, collection, nil, 10000, 1800)
 	require.NoError(t, err)
 	require.Zero(t, changed)
 
-	changed, err = CollectionMemberRewind(ctx, collection, named)
+	// Inside the cooldown a second rewind changes nothing, even though the accounts were read again meanwhile
+	_, err = rows.UpdateOne(ctx, bson.M{"actorId": named[0]}, bson.M{"$set": bson.M{"newestPublished": int64(950), "newestId": "y"}})
+	require.NoError(t, err)
+
+	changed, err = CollectionMemberRewind(ctx, collection, named, 10000+1800-1, 1800)
 	require.NoError(t, err)
 	require.Zero(t, changed)
+
+	require.NoError(t, rows.FindOne(ctx, bson.M{"actorId": named[0]}).Decode(&first))
+	require.EqualValues(t, 950, first.NewestPublished, "the cooldown keeps the stop point")
+	require.EqualValues(t, 10000, first.RewoundAt)
+
+	// Once it has passed, the rewind works again
+	changed, err = CollectionMemberRewind(ctx, collection, named, 10000+1800, 1800)
+	require.NoError(t, err)
+	require.EqualValues(t, collectionMemberRewindChunk+11, changed)
+
+	var again model.CollectionMember
+	require.NoError(t, rows.FindOne(ctx, bson.M{"actorId": named[0]}).Decode(&again))
+	require.Zero(t, again.NewestPublished)
+	require.EqualValues(t, 11800, again.RewoundAt)
+}
+
+// TestCollectionMemberFinish_ARewindStopsAStalePointOnly checks that a read which started before a rewind
+// cannot write its own stop point, while the rest of its outcome and the release of its lease still go through
+func TestCollectionMemberFinish_ARewindStopsAStalePointOnly(t *testing.T) {
+
+	database := newWatchTestDatabase(t)
+	require.NoError(t, indexsync.CollectionMember(context.Background(), database))
+	collection := mongodb.NewSession(database).Collection("CollectionMember")
+	ctx := context.Background()
+	rows := database.Collection("CollectionMember")
+
+	const actor = "https://remote.example/users/a"
+	require.NoError(t, CollectionMemberEnsure(ctx, collection, actor, 100))
+
+	load := func() model.CollectionMember {
+		var row model.CollectionMember
+		require.NoError(t, rows.FindOne(ctx, bson.M{"actorId": actor}).Decode(&row))
+		return row
+	}
+
+	take := func(now int64, owner string) {
+		taken, err := CollectionMemberTake(ctx, collection, actor, now, now+600, owner)
+		require.NoError(t, err)
+		require.True(t, taken)
+	}
+
+	stop := func(published int64) bson.M {
+		return bson.M{"failures": 0, "nextFetch": int64(9000), "newestPublished": published, "newestId": "post"}
+	}
+
+	// A read of a row that was never rewound writes its stop point
+	take(1000, "one")
+	written, err := CollectionMemberFinish(ctx, collection, actor, "one", 0, stop(500))
+	require.NoError(t, err)
+	require.True(t, written)
+	require.EqualValues(t, 500, load().NewestPublished)
+
+	// A second read starts, and a save rewinds the row while it runs
+	row := load()
+	take(10000, "two")
+	changed, err := CollectionMemberRewind(ctx, collection, []string{actor}, 10100, 1800)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, changed)
+
+	// The read finishes with the snapshot it started from: the stop point stays cleared, the rest is written
+	written, err = CollectionMemberFinish(ctx, collection, actor, "two", row.RewoundAt, stop(800))
+	require.NoError(t, err)
+	require.True(t, written, "the lease is let go and the outcome recorded")
+
+	after := load()
+	require.Zero(t, after.NewestPublished, "a stale stop point never replaces the rewind")
+	require.Empty(t, after.NewestID)
+	require.EqualValues(t, 9000, after.NextFetch)
+	require.Zero(t, after.LeaseUntil)
+	require.Empty(t, after.LeaseOwner)
+	require.EqualValues(t, 10100, after.RewoundAt)
+
+	// A read that began after the rewind writes its stop point
+	take(20000, "three")
+	written, err = CollectionMemberFinish(ctx, collection, actor, "three", after.RewoundAt, stop(900))
+	require.NoError(t, err)
+	require.True(t, written)
+	require.EqualValues(t, 900, load().NewestPublished)
+
+	// A task that lost the lease writes nothing, not even a current stop point
+	take(30000, "four")
+	take(40000, "five")
+	written, err = CollectionMemberFinish(ctx, collection, actor, "four", after.RewoundAt, stop(999))
+	require.NoError(t, err)
+	require.False(t, written)
+	require.EqualValues(t, 900, load().NewestPublished)
 }

@@ -62,7 +62,7 @@ func (service *CollectionReader) ReadMember(session data.Session, actorID string
 		delay := service.jitter(backoffDelay(failures))
 		changes := bson.M{"failures": failures, "nextFetch": service.now().Add(delay).Unix()}
 
-		if _, releaseErr := queries.CollectionMemberFinish(ctx, service.collection(session), actorID, held.owner, changes); releaseErr != nil {
+		if _, releaseErr := queries.CollectionMemberFinish(ctx, service.collection(session), actorID, held.owner, 0, changes); releaseErr != nil {
 			derp.Report(derp.Wrap(releaseErr, "service.CollectionReader.ReadMember", "Letting go of the lease", actorID))
 		}
 	}
@@ -392,7 +392,7 @@ func (service *CollectionReader) markMissing(session data.Session, actorID strin
 // taken the row since, nothing is written and that is fine: that task's read is the one that counts.
 func (service *CollectionReader) finish(session data.Session, row model.CollectionMember, changes bson.M) error {
 
-	if _, err := queries.CollectionMemberFinish(session.Context(), service.collection(session), row.ActorID, row.LeaseOwner, changes); err != nil {
+	if _, err := queries.CollectionMemberFinish(session.Context(), service.collection(session), row.ActorID, row.LeaseOwner, row.RewoundAt, changes); err != nil {
 		return derp.Wrap(err, "service.CollectionReader.finish", "Writing row", row.ActorID)
 	}
 

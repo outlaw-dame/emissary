@@ -283,6 +283,15 @@ func makeStandardRoutes(factory *server.Factory, e *echo.Echo) {
 	// Remove trailing slashes
 	e.Pre(middleware.RemoveTrailingSlash())
 
+	makeStandardMiddleware(factory, e)
+
+	makeApplicationRoutes(factory, e)
+}
+
+// makeStandardMiddleware adds the middleware that runs after routing (CORS, CSRF, and the Mastodon response
+// additions).  It is split from makeStandardRoutes so a test can build it without a running Dome.
+func makeStandardMiddleware(factory *server.Factory, e *echo.Echo) {
+
 	// CORS Middleware
 	e.Use(middleware.CORSWithConfig(corsConfig()))
 
@@ -302,8 +311,6 @@ func makeStandardRoutes(factory *server.Factory, e *echo.Echo) {
 
 	// Restore Steranko in the future
 	// e.Use(steranko.Middleware(factory))
-
-	makeApplicationRoutes(factory, e)
 }
 
 // makeApplicationRoutes registers every application route on the provided Echo instance

@@ -1321,6 +1321,103 @@ func TestCollectionReader_AnUnsaveDuringTheReadLeavesNothingBehind(t *testing.T)
 	require.Equal(t, []string{harness.owners["other"].Hex()}, []string(items[0].CollectionIDs))
 }
 
+// TestCollectionReader_ANewSaverGetsTheBacklogAfterARewind runs the reader end to end: one User saves and is served,
+// a second saves later, and the next scheduled read gives the second User the posts the first already has, without
+// duplicating or disturbing the first User's items
+func TestCollectionReader_ANewSaverGetsTheBacklogAfterARewind(t *testing.T) {
+
+	harness := newReaderHarness(t)
+	fed := newFedServer(t)
+	alice := fed.actorID("alice")
+
+	harness.owner("paper")
+	harness.saver("early")
+	harness.saver("late")
+	harness.save("early", "paper")
+	harness.feature("paper", alice)
+
+	harness.publish(fed, "alice", 10,
+		readerPostSpec{name: "p2", age: time.Hour},
+		readerPostSpec{name: "p1", age: 2 * time.Hour},
+	)
+
+	_, reads := harness.runAll()
+	require.Equal(t, 2, reads[0].Saved)
+	require.NotZero(t, harness.row(alice).NewestPublished, "the stop point is set")
+
+	before := harness.newsItems(harness.savers["early"])
+	require.Len(t, before, 2)
+
+	// The late saver saves through the service, so the rewind is the real one
+	_, created, err := harness.reader.savedCollectionService.Save(harness.plainSession(), harness.savers["late"], harness.owners["paper"].Hex())
+	require.NoError(t, err)
+	require.True(t, created)
+	require.Zero(t, harness.row(alice).NewestPublished, "the save cleared the stop point")
+	require.Empty(t, harness.newsItems(harness.savers["late"]), "nothing arrives until the next read")
+
+	// The next scheduled read, with nothing new posted
+	harness.clock = harness.clock.Add(collectionReaderCadence + time.Minute)
+	_, reads = harness.runAll()
+	require.Len(t, reads, 1)
+	require.False(t, reads[0].Failed)
+
+	require.Equal(t, []string{alice + "/posts/p1", alice + "/posts/p2"}, harness.newsURLs(harness.savers["late"]), "the new saver has the backlog")
+
+	after := harness.newsItems(harness.savers["early"])
+	require.Len(t, after, 2, "the first saver gets no copies")
+
+	for index := range before {
+		require.Equal(t, before[index].NewsItemID, after[index].NewsItemID)
+		require.Equal(t, before[index].URL, after[index].URL)
+	}
+
+	// And the stop point is back, so the read after that is the short one again
+	require.NotZero(t, harness.row(alice).NewestPublished)
+}
+
+// TestCollectionReader_ASaveDuringTheReadIsNotUndone checks the race the rewind guards: a read that is already
+// running when a User saves must not write its older stop point over the rewind, or the new saver would miss
+// the backlog until the account posted again
+func TestCollectionReader_ASaveDuringTheReadIsNotUndone(t *testing.T) {
+
+	harness := newReaderHarness(t)
+	fed := newFedServer(t)
+	alice := fed.actorID("alice")
+
+	harness.owner("paper")
+	harness.saver("early")
+	harness.saver("late")
+	harness.save("early", "paper")
+	harness.feature("paper", alice)
+	harness.publish(fed, "alice", 10, onePost("a"))
+
+	// The read has worked out who it serves and is about to save, and the late User saves now
+	harness.reader.afterAudiences = func() {
+		_, created, err := harness.reader.savedCollectionService.Save(harness.plainSession(), harness.savers["late"], harness.owners["paper"].Hex())
+		require.NoError(t, err)
+		require.True(t, created)
+	}
+
+	_, reads := harness.runAll()
+	require.Len(t, reads, 1)
+	require.Len(t, harness.newsItems(harness.savers["early"]), 1)
+	require.Empty(t, harness.newsItems(harness.savers["late"]), "this read did not know about the new saver")
+
+	row := harness.row(alice)
+	require.Zero(t, row.NewestPublished, "the read did not put its stop point back over the rewind")
+	require.Zero(t, row.LeaseUntil, "the lease is let go and the rest of the outcome is recorded")
+	require.Equal(t, harness.clock.Add(collectionReaderCadence).Unix(), row.NextFetch)
+
+	harness.reader.afterAudiences = nil
+
+	// The next read gives the late saver the post
+	harness.clock = harness.clock.Add(collectionReaderCadence + time.Minute)
+	_, reads = harness.runAll()
+	require.Len(t, reads, 1)
+	require.Len(t, harness.newsItems(harness.savers["late"]), 1)
+	require.Len(t, harness.newsItems(harness.savers["early"]), 1)
+}
+
 // TestCollectionReader_ABlockedSaverIsNotServed checks that a Collection's owner blocking a User keeps that User's
 // feed from being filled by the owner's publication, as the Collection API refuses them
 func TestCollectionReader_ABlockedSaverIsNotServed(t *testing.T) {

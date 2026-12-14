@@ -2,10 +2,15 @@ package service
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"testing"
+	"time"
 
 	"github.com/EmissarySocial/emissary/model"
 	indexsync "github.com/EmissarySocial/emissary/queries/sync"
+	"github.com/benpate/data"
+	"github.com/benpate/derp"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
@@ -257,9 +262,11 @@ func TestSavedCollection_SaveRewindsMembers(t *testing.T) {
 	require.NoError(t, indexsync.CollectionMember(context.Background(), database))
 
 	userService := &User{}
+	clock := time.Unix(1_800_000_000, 0)
 	service := &SavedCollection{
 		userService:           userService,
 		recommendationService: &Recommendation{userService: userService, remoteProfileService: &RemoteProfile{}, host: "https://local.example"},
+		now:                   func() time.Time { return clock },
 	}
 
 	fixture := membershipFixture{t: t, database: database}
@@ -328,7 +335,9 @@ func TestSavedCollection_SaveRewindsMembers(t *testing.T) {
 	require.False(t, created)
 	require.EqualValues(t, 7000, read(member).NewestPublished)
 
-	// A second User saving it, and the same User saving it again after unsaving, each get their posts too
+	// A second User saving it, and the same User saving it again after unsaving, each get their posts too, once
+	// the cooldown since the last rewind has passed
+	clock = clock.Add(SavedCollectionRewindCooldown)
 	_, created, err = service.Save(session, bob, paper.Hex())
 	require.NoError(t, err)
 	require.True(t, created)
@@ -338,8 +347,165 @@ func TestSavedCollection_SaveRewindsMembers(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, service.Unsave(session, alice, paper.Hex()))
 	require.EqualValues(t, 8000, read(member).NewestPublished, "unsaving does not touch the stop point")
+
+	// Saving again inside the cooldown still works, and leaves the stop point alone: toggling cannot force a full read
+	clock = clock.Add(SavedCollectionRewindCooldown - time.Second)
+	_, created, err = service.Save(session, alice, paper.Hex())
+	require.NoError(t, err)
+	require.True(t, created, "the save itself is not held back")
+	require.EqualValues(t, 8000, read(member).NewestPublished)
+
+	require.NoError(t, service.Unsave(session, alice, paper.Hex()))
+	clock = clock.Add(time.Second)
 	_, created, err = service.Save(session, alice, paper.Hex())
 	require.NoError(t, err)
 	require.True(t, created)
 	require.Zero(t, read(member).NewestPublished)
+}
+
+// rewindTestService returns a SavedCollection wired to read members, with a rewind that counts its calls and
+// returns the given error
+func rewindTestService(calls *int, rewindErr error) *SavedCollection {
+
+	userService := &User{}
+
+	return &SavedCollection{
+		userService:           userService,
+		recommendationService: &Recommendation{userService: userService, remoteProfileService: &RemoteProfile{}, host: "https://local.example"},
+		rewind: func(context.Context, data.Collection, []string, int64, int64) (int64, error) {
+			*calls++
+			return 0, rewindErr
+		},
+	}
+}
+
+// TestSavedCollection_ARewindFailureDoesNotFailTheSave checks that a database fault while rewinding is reported
+// and the save still stands
+func TestSavedCollection_ARewindFailureDoesNotFailTheSave(t *testing.T) {
+
+	database := newDomainTestDatabase(t)
+	require.NoError(t, indexsync.SavedCollection(context.Background(), database))
+
+	fixture := membershipFixture{t: t, database: database}
+	session := newStreamTokenSession(t, database)
+
+	const member = "https://remote.example/users/member"
+	fixture.profile(member, nil)
+	paper := fixture.owner("paper", nil)
+	fixture.member(paper, member, model.FeatureStateAuthorized, nil)
+
+	calls := 0
+	service := rewindTestService(&calls, errors.New("the database went away"))
+	alice := primitive.NewObjectID()
+
+	saved, created, err := service.Save(session, alice, paper.Hex())
+	require.NoError(t, err)
+	require.True(t, created)
+	require.Equal(t, paper.Hex(), saved.CollectionID)
+	require.Equal(t, 1, calls, "the rewind was tried")
+
+	found, ok, err := service.Find(session, alice, paper.Hex())
+	require.NoError(t, err)
+	require.True(t, ok, "the row is kept")
+	require.Equal(t, saved.SavedCollectionID, found.SavedCollectionID)
+}
+
+// TestSavedCollection_NoRewindWithoutTheMemberServices checks that a service that was never given what it needs
+// to list members saves, and does not try to rewind
+func TestSavedCollection_NoRewindWithoutTheMemberServices(t *testing.T) {
+
+	database := newDomainTestDatabase(t)
+	require.NoError(t, indexsync.SavedCollection(context.Background(), database))
+	session := newStreamTokenSession(t, database)
+
+	// A Collection with a consenting member, so a rewind would be attempted if the guard let it
+	fixture := membershipFixture{t: t, database: database}
+	const member = "https://remote.example/users/member"
+	fixture.profile(member, nil)
+	paper := fixture.owner("paper", nil)
+	fixture.member(paper, member, model.FeatureStateAuthorized, nil)
+
+	for name, build := range map[string]func(calls *int) *SavedCollection{
+		"no user service": func(calls *int) *SavedCollection {
+			service := rewindTestService(calls, nil)
+			service.userService = nil
+			return service
+		},
+		"no recommendation service": func(calls *int) *SavedCollection {
+			service := rewindTestService(calls, nil)
+			service.recommendationService = nil
+			return service
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			_, created, err := build(&calls).Save(session, primitive.NewObjectID(), paper.Hex())
+			require.NoError(t, err)
+			require.True(t, created)
+			require.Zero(t, calls)
+		})
+	}
+}
+
+// TestSavedCollection_NoRewindForASaveThatIsBackedOut checks that a save refused at the limit, and one removed
+// after racing past it, leave every stop point alone
+func TestSavedCollection_NoRewindForASaveThatIsBackedOut(t *testing.T) {
+
+	database := newDomainTestDatabase(t)
+	require.NoError(t, indexsync.SavedCollection(context.Background(), database))
+
+	fixture := membershipFixture{t: t, database: database}
+	session := newStreamTokenSession(t, database)
+
+	const member = "https://remote.example/users/member"
+	fixture.profile(member, nil)
+	paper := fixture.owner("paper", nil)
+	fixture.member(paper, member, model.FeatureStateAuthorized, nil)
+
+	calls := 0
+	service := rewindTestService(&calls, nil)
+	service.SetMaxPerUser(2)
+
+	alice := primitive.NewObjectID()
+	saved := database.Collection("SavedCollection")
+
+	insertSave := func() {
+		_, err := saved.InsertOne(context.Background(), bson.M{"_id": primitive.NewObjectID(), "userId": alice, "collectionId": primitive.NewObjectID().Hex(), "createDate": 1})
+		require.NoError(t, err)
+	}
+
+	// Already at the limit: refused before anything is written
+	insertSave()
+	insertSave()
+
+	_, created, err := service.Save(session, alice, paper.Hex())
+	require.Error(t, err)
+	require.False(t, created)
+	require.Zero(t, calls)
+
+	// One slot free, but a competing save takes it between the write and the check, so this one is removed again
+	_, err = saved.DeleteOne(context.Background(), bson.M{"userId": alice})
+	require.NoError(t, err)
+
+	service.afterUpsert = insertSave
+
+	_, created, err = service.Save(session, alice, paper.Hex())
+	require.Error(t, err)
+	require.Equal(t, http.StatusUnprocessableEntity, derp.ErrorCode(err))
+	require.False(t, created)
+	require.Zero(t, calls, "a save that was backed out rewinds nothing")
+
+	count, err := saved.CountDocuments(context.Background(), bson.M{"userId": alice, "collectionId": paper.Hex()})
+	require.NoError(t, err)
+	require.Zero(t, count)
+
+	// With room, the same save does rewind
+	service.afterUpsert = nil
+	_, err = saved.DeleteOne(context.Background(), bson.M{"userId": alice})
+	require.NoError(t, err)
+
+	_, created, err = service.Save(session, alice, paper.Hex())
+	require.NoError(t, err)
+	require.True(t, created)
+	require.Equal(t, 1, calls)
 }

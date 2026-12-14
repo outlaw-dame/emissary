@@ -29,6 +29,7 @@ type CollectionMember struct {
 	NewestID           string             `json:"newestId"           bson:"newestId,omitempty"`        // Id of the newest post seen, to break a tie on NewestPublished
 	LeaseUntil         int64              `json:"leaseUntil"         bson:"leaseUntil,omitempty"`      // Unix epoch SECONDS until which one server holds this row for a read
 	LeaseOwner         string             `json:"leaseOwner"         bson:"leaseOwner,omitempty"`      // Token of the task that is reading the account; empty while the lease is only Index's claim to queue the task
+	RewoundAt          int64              `json:"rewoundAt"          bson:"rewoundAt,omitempty"`       // Unix epoch SECONDS of the last rewind of the stop point.  A read finishes only if this is what it started with
 	CreateDate         int64              `json:"createDate"         bson:"createDate"`                // Unix epoch SECONDS when the row was first made
 }
 
@@ -43,7 +44,7 @@ func NewCollectionMember(actorID string) CollectionMember {
 
 // CollectionMemberFields returns the database fields required to populate a CollectionMember
 func CollectionMemberFields() []string {
-	return []string{"_id", "actorId", "status", "nextFetch", "failures", "lastFetched", "newestPublished", "newestId", "leaseUntil", "leaseOwner", "createDate"}
+	return []string{"_id", "actorId", "status", "nextFetch", "failures", "lastFetched", "newestPublished", "newestId", "leaseUntil", "leaseOwner", "rewoundAt", "createDate"}
 }
 
 // Fields returns the database fields required to populate a CollectionMember

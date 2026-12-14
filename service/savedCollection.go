@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"strings"
@@ -26,11 +27,20 @@ const (
 	collectionMembersCollection = "CollectionMember"
 )
 
+// SavedCollectionRewindCooldown is how long an account's stop point is left alone after a new save rewound it.  A
+// save inside that time still succeeds, and the account is already due to be read in full if nothing has read it
+// since.  It exists so saving and unsaving in a loop cannot keep every read of an account a full one.
+const SavedCollectionRewindCooldown = 30 * time.Minute
+
 // SavedCollection manages the Collections (a publication's Recommends list) that Users saved
 type SavedCollection struct {
 	recommendationService *Recommendation
 	userService           *User
 	maxPerUser            atomic.Int64 // overrides SavedCollectionMaxPerUser when above zero; set only by tests
+
+	now         func() time.Time // the clock the rewind cooldown reads; nil means time.Now.  Set only by tests
+	afterUpsert func()           // runs between the write and the limit check; nil in production.  Set only by tests
+	rewind      func(ctx context.Context, collection data.Collection, actorIDs []string, now int64, cooldown int64) (int64, error)
 }
 
 // NewSavedCollection returns a fully initialized SavedCollection service
@@ -135,6 +145,10 @@ func (service *SavedCollection) Save(session data.Session, userID primitive.Obje
 		return saved, false, nil
 	}
 
+	if service.afterUpsert != nil {
+		service.afterUpsert()
+	}
+
 	// Writers that raced past the early check each see the others' rows here, so when they overshoot together
 	// they all back out.  A refused save can be repeated, and a limit that is never exceeded is the better
 	// failure than one that is exceeded by the number of requests in flight.
@@ -187,7 +201,19 @@ func (service *SavedCollection) rewindMembers(session data.Session, userID primi
 		return
 	}
 
-	if _, err := queries.CollectionMemberRewind(session.Context(), session.Collection(collectionMembersCollection), actorIDs); err != nil {
+	rewind := service.rewind
+
+	if rewind == nil {
+		rewind = queries.CollectionMemberRewind
+	}
+
+	now := time.Now()
+
+	if service.now != nil {
+		now = service.now()
+	}
+
+	if _, err := rewind(session.Context(), session.Collection(collectionMembersCollection), actorIDs, now.Unix(), int64(SavedCollectionRewindCooldown/time.Second)); err != nil {
 		derp.Report(derp.Wrap(err, location, "Rewinding members", userID, collectionID))
 	}
 }
