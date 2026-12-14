@@ -16,6 +16,7 @@ jobs:
     env:
       # Makes the Mongo-backed tests fail, rather than skip, when the database is missing.
       REQUIRE_MONGO: "1"
+      MONGO_CI_IMAGE: mongo:7.0.14@sha256:0032d2ca20db5fa34926f196c8a43b74e34ed239a7f2453ff1505b6f12ba8ea6
     steps:
     - name: Checkout repository
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,9 +32,25 @@ jobs:
     # published on the loopback interface only, and the throwaway database has no data worth protecting.
     - name: Start MongoDB replica set
       run: |
-        docker run -d --name mongo-ci --pull=missing -p 127.0.0.1:27017:27017 \
-          mongo:7.0.14@sha256:0032d2ca20db5fa34926f196c8a43b74e34ed239a7f2453ff1505b6f12ba8ea6 \
-          --replSet rs0 --bind_ip_all
+        # Registry authentication and transport can fail transiently. Retry only
+        # acquisition of the same immutable image, never the database tests.
+        if ! docker image inspect "$MONGO_CI_IMAGE" >/dev/null 2>&1; then
+          delay=2
+          for attempt in 1 2 3 4; do
+            if timeout --kill-after=5s 120s docker pull "$MONGO_CI_IMAGE"; then
+              break
+            fi
+            if [ "$attempt" -eq 4 ]; then
+              echo "Unable to retrieve pinned MongoDB image after four attempts" >&2
+              exit 1
+            fi
+            echo "MongoDB image pull attempt $attempt failed; retrying in ${delay}s" >&2
+            sleep "$delay"
+            delay=$((delay * 2))
+          done
+        fi
+        docker run -d --name mongo-ci --pull=never -p 127.0.0.1:27017:27017 \
+          "$MONGO_CI_IMAGE" --replSet rs0 --bind_ip_all
 
         delay=1
         for attempt in 1 2 3 4 5 6 7 8; do
