@@ -774,6 +774,13 @@ func (factory *factoryCore) ClientIP(request *http.Request) string {
 	return strategy.ClientIP(request.Header, request.RemoteAddr)
 }
 
+// ClientIPIsDirect returns TRUE when the published strategy reads the connecting address (REMOTE-ADDR,
+// which is also the fallback for a strategy that cannot be built), and so ignores proxy headers.
+func (factory *factoryCore) ClientIPIsDirect() bool {
+	_, direct := factory.currentWiring().clientIPStrategy.(realclientip.RemoteAddrStrategy)
+	return direct
+}
+
 // Hostname returns the hostname for the request.
 func (factory *factoryCore) Hostname(request *http.Request) string {
 

@@ -115,29 +115,40 @@ func ServerSentEvent_Me_Updated(ctx *steranko.Context, factory *service.Factory,
 }
 
 // Limits on the browser SSE routes.  Every open connection holds a file descriptor, a goroutine and a
-// broker client, so each is capped per owner and across the whole server.  The counts are in memory, like
-// the broker, so they are per server, and per Domain (see sseLimits).
+// broker client, so each is capped per owner, across a Domain, and across the whole process.  The counts
+// are in memory, like the broker, so they are per process.  Everything except maxSSEProcess is counted
+// separately for each Domain (see sseLimits).
 const (
 
-	// maxSSEPerUser is how many SSE connections one signed-in User may hold open at once, across every
-	// /@me/sse route and import-progress.  A page opens a handful of them (the navigation, inbox and
-	// notification widgets each connect on their own), and a person may have a few tabs open, so 64 is
-	// several tabs of several connections each, with room to spare.
+	// maxSSEPerUser is how many SSE connections one signed-in User may hold open at once on one Domain,
+	// across every /@me/sse route and import-progress.  A page opens a handful of them (the navigation,
+	// inbox and notification widgets each connect on their own), and a person may have a few tabs open, so
+	// 64 is several tabs of several connections each, with room to spare.
 	maxSSEPerUser = 64
 
-	// maxSSEUsers is the most SSE connections signed-in Users may hold together.  It keeps the process
-	// well under its file descriptor limit even if many accounts are open at once.
+	// maxSSEUsers is the most SSE connections signed-in Users may hold together on one Domain.  Together
+	// with maxSSEVisitors it bounds one Domain at 12,000 connections.
 	maxSSEUsers = 10000
 
-	// maxSSEPerVisitor is how many SSE connections one anonymous client may hold open at once on public
-	// Streams.  A client is one IPv4 address, or one IPv6 /64 block (see visitorKey).
-	// Several people can share one (an office or a mobile carrier), so it is more than one page needs, but far below what one script could open.
+	// maxSSEPerVisitor is how many SSE connections one anonymous client may hold open at once on one
+	// Domain's public Streams.  A client is one IPv4 address, or one IPv6 /64 block (see visitorKey), as
+	// resolved by the server's client IP strategy.  Everyone behind one address shares the allowance: an
+	// office, a mobile carrier, a SLAAC network without NAT66, or (when the strategy is not set up for the
+	// proxy in front of the server) every visitor at once.  It is more than one page needs, but far below
+	// what one script could open.
 	maxSSEPerVisitor = 20
 
-	// maxSSEVisitors is the most SSE connections anonymous visitors may hold together.  It is lower than
-	// maxSSEUsers so that a crowd of anonymous visitors, or one spread over many addresses, cannot use up
-	// the room that signed-in Users need.
+	// maxSSEVisitors is the most SSE connections anonymous visitors may hold together on one Domain.  It
+	// is lower than maxSSEUsers so that a crowd of anonymous visitors, or one spread over many addresses,
+	// cannot use up the room that signed-in Users need.
 	maxSSEVisitors = 2000
+
+	// maxSSEProcess is the most SSE connections the whole process holds, across every Domain, users and
+	// visitors together.  Each Domain's own ceilings add up to 12,000, so with several Domains they could
+	// pass the process's file descriptor limit; this one cannot.  It is sized for the common limit of
+	// 65,536 descriptors, leaving room for database connections, files and outgoing requests.  A host with
+	// a lower limit should raise it (ulimit -n) rather than rely on this number.
+	maxSSEProcess = 20000
 
 	// sseRetryAfter is the number of seconds a refused connection is told to wait.  The htmx SSE extension
 	// also backs off by itself, so this only needs to be long enough not to invite a tight loop.
@@ -147,9 +158,12 @@ const (
 	sseOwnerName = "sse"
 )
 
+// sseProcess counts open SSE connections across every Domain in the process
+var sseProcess = &sharedCeiling{limit: maxSSEProcess}
+
 // sseLimits are the two limiters of one Domain.  Every Domain on a server has its own broker, so each has
 // its own counts too, and a busy Domain cannot use up the places of the others.  The per-owner caps and
-// ceilings above are therefore per Domain, per server.
+// per-Domain ceilings above are therefore per Domain; both limiters also count against sseProcess.
 type sseLimits struct {
 
 	// users counts open SSE connections for signed-in Users, keyed by User ID
@@ -165,10 +179,19 @@ var sseDomains sync.Map
 
 // newSSELimits makes the limits for one Domain
 func newSSELimits() *sseLimits {
-	return &sseLimits{
-		users:    newLiveStreams(maxSSEPerUser, maxSSEUsers),
-		visitors: newLiveStreams(maxSSEPerVisitor, maxSSEVisitors),
-	}
+	return newSSELimitsUnder(sseProcess)
+}
+
+// newSSELimitsUnder makes the limits for one Domain, counting against this process-wide ceiling
+func newSSELimitsUnder(process *sharedCeiling) *sseLimits {
+
+	users := newLiveStreams(maxSSEPerUser, maxSSEUsers)
+	users.shared = process
+
+	visitors := newLiveStreams(maxSSEPerVisitor, maxSSEVisitors)
+	visitors.shared = process
+
+	return &sseLimits{users: users, visitors: visitors}
 }
 
 // sseLimitsFor returns the limits for the Domain with this hostname, creating them on first use
@@ -270,27 +293,63 @@ func sseLimitFor(limits *sseLimits, authorization model.Authorization, request *
 	return limits.visitors, key, ok
 }
 
-// sseUnidentifiedLogInterval is the least time between two log lines about visitors that could not be
-// identified, so a flood of them cannot flood the log
-const sseUnidentifiedLogInterval = time.Minute
+// sseLogInterval is the least time between two log lines of one kind about visitors, so a flood of
+// them cannot flood the log
+const sseLogInterval = time.Minute
 
-// sseUnidentifiedLogged is when the last such line was written, in unix nanoseconds
-var sseUnidentifiedLogged atomic.Int64
+// sseLogGate lets one log line through per interval
+type sseLogGate struct {
+	last atomic.Int64 // unix nanoseconds of the last line let through
+}
+
+// allow returns true for the first call in each interval, and false for the rest
+func (gate *sseLogGate) allow(now time.Time) bool {
+	stamp := now.UnixNano()
+	last := gate.last.Load()
+	return stamp-last >= int64(sseLogInterval) && gate.last.CompareAndSwap(last, stamp)
+}
+
+var (
+	// sseUnidentifiedLog limits the log about visitors that could not be identified
+	sseUnidentifiedLog sseLogGate
+
+	// sseProxyHeadersLog limits the log about proxy headers that the client IP strategy ignores
+	sseProxyHeadersLog sseLogGate
+)
 
 // refuseUnidentified answers a visitor whose client IP could not be resolved.  Counting them under one
 // shared key would let any few of them lock out all the rest, so they are turned away, and the log says
-// why: the usual cause is a client-IP strategy that does not match the proxy in front of the server.
+// why: the usual cause is a client IP strategy that does not match the proxy in front of the server.
 func refuseUnidentified(writer http.ResponseWriter, request *http.Request) {
 
-	now := time.Now().UnixNano()
-	last := sseUnidentifiedLogged.Load()
-
-	if now-last >= int64(sseUnidentifiedLogInterval) && sseUnidentifiedLogged.CompareAndSwap(last, now) {
-		derp.Report(derp.Internal("handler.serveEventStream", "Refusing an anonymous event stream: the client IP could not be resolved.  Check that the server's client IP strategy matches its proxy", request.URL.Path))
+	if sseUnidentifiedLog.allow(time.Now()) {
+		derp.Report(derp.Internal("handler.serveEventStream", "Refusing an anonymous event stream: the client IP could not be resolved.  Check that the server's clientIpStrategy matches its proxy (for example SINGLE-IP-HEADER, or RIGHTMOST-TRUSTED-COUNT)", request.URL.Path))
 	}
 
 	writer.Header().Set("Cache-Control", "no-store")
 	http.Error(writer, "cannot identify client", http.StatusForbidden)
+}
+
+// sseClientIP wraps the server's client IP resolver for the anonymous SSE routes.  It never changes the
+// answer.  When the strategy is the direct REMOTE-ADDR one but the request carries proxy headers, the
+// server is probably behind a proxy it was not told about: every visitor then resolves to the proxy's
+// address and shares one allowance of maxSSEPerVisitor.  The headers are not used for keying, because a
+// client could set them itself.  The warning is logged at most once a minute.
+func sseClientIP(resolve func(*http.Request) string, isDirect func() bool) func(*http.Request) string {
+
+	return func(request *http.Request) string {
+
+		if isDirect() && hasProxyHeaders(request) && sseProxyHeadersLog.allow(time.Now()) {
+			derp.Report(derp.Internal("handler.serveSSE", "Anonymous event streams are keyed by the connecting address, but this request has proxy headers (X-Forwarded-For or Forwarded).  If the server is behind a proxy, every visitor shares one allowance: set clientIpStrategy to read the proxy's header", request.URL.Path))
+		}
+
+		return resolve(request)
+	}
+}
+
+// hasProxyHeaders returns true when the request names a forwarding proxy
+func hasProxyHeaders(request *http.Request) bool {
+	return request.Header.Get("X-Forwarded-For") != "" || request.Header.Get("Forwarded") != ""
 }
 
 // setEventStreamHeaders sets the headers of an event stream response
@@ -312,7 +371,21 @@ func serverSentEvent(ctx *steranko.Context, factory *service.Factory, objectID p
 		return ctx.NoContent(http.StatusOK)
 	}
 
-	return serveSSE(ctx.Response().Writer, ctx.Request(), sseLimitsFor(factory.Hostname()), getAuthorization(ctx), factory.ClientIP, factory.RealtimeBroker(), objectID, topic, sseDefaults)
+	return serveDomainSSE(ctx.Response().Writer, ctx.Request(), factory, getAuthorization(ctx), objectID, topic, sseDefaults)
+}
+
+// sseDomain is the part of a Domain's Factory that serving an event stream needs
+type sseDomain interface {
+	Hostname() string
+	ClientIP(request *http.Request) string
+	ClientIPIsDirect() bool
+	RealtimeBroker() *realtime.Broker
+}
+
+// serveDomainSSE serves one event stream for one Domain, under that Domain's limits.  The limits are keyed
+// by the hostname in the Domain's own configuration, never by anything the request says.
+func serveDomainSSE(w http.ResponseWriter, request *http.Request, domain sseDomain, authorization model.Authorization, objectID primitive.ObjectID, topic int, timing sseTiming) error {
+	return serveSSE(w, request, sseLimitsFor(domain.Hostname()), authorization, sseClientIP(domain.ClientIP, domain.ClientIPIsDirect), domain.RealtimeBroker(), objectID, topic, timing)
 }
 
 // serveSSE counts one connection under its owner's limits, and serves it.  A visitor whose client IP cannot

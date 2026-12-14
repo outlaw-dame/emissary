@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+	"sync/atomic"
 
 	"github.com/EmissarySocial/emissary/tools/durablestream"
 	"go.mongodb.org/mongo-driver/bson/primitive"
@@ -28,6 +29,37 @@ type liveStreams struct {
 	total   int // places held right now, across every owner
 	limit   int // most places one owner may hold on one stream
 	ceiling int // most places held across all owners together; 0 means no ceiling
+
+	// shared is an optional ceiling that several limiters count against together, so places held under
+	// different limiters add up toward one bound.  nil means none.
+	shared *sharedCeiling
+}
+
+// sharedCeiling is one counter that many limiters draw from, to bound a total none of them can see on its
+// own, such as the connections of every Domain in one process.
+type sharedCeiling struct {
+	limit int64
+	held  atomic.Int64
+}
+
+// take claims one place, and returns false (claiming nothing) when the ceiling is full
+func (ceiling *sharedCeiling) take() bool {
+	for {
+		current := ceiling.held.Load()
+
+		if current >= ceiling.limit {
+			return false
+		}
+
+		if ceiling.held.CompareAndSwap(current, current+1) {
+			return true
+		}
+	}
+}
+
+// give returns one place claimed by take
+func (ceiling *sharedCeiling) give() {
+	ceiling.held.Add(-1)
 }
 
 // liveStreamKey names one owner's reads of one stream
@@ -58,6 +90,11 @@ func (streams *liveStreams) acquire(stream string, owner string) (func(), bool) 
 		return nil, false
 	}
 
+	// The shared ceiling is claimed last, so a refusal above never leaves a place claimed
+	if streams.shared != nil && !streams.shared.take() {
+		return nil, false
+	}
+
 	streams.open[key]++
 	streams.total++
 
@@ -69,6 +106,10 @@ func (streams *liveStreams) acquire(stream string, owner string) (func(), bool) 
 			defer streams.mutex.Unlock()
 
 			streams.total--
+
+			if streams.shared != nil {
+				streams.shared.give()
+			}
 
 			if streams.open[key] <= 1 {
 				delete(streams.open, key)

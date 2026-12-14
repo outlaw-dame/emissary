@@ -9,12 +9,15 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/realtime"
+	derpconsole "github.com/EmissarySocial/emissary/tools/derp-console"
+	"github.com/benpate/derp"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
@@ -520,7 +523,7 @@ func TestSSELimitFor_UnidentifiedVisitorsAreRefused(t *testing.T) {
 
 func TestServeSSE_RefusesAnUnidentifiedVisitorAndServesTheRest(t *testing.T) {
 
-	sseUnidentifiedLogged.Store(time.Now().UnixNano()) // keep the report out of the test output
+	sseUnidentifiedLog.last.Store(time.Now().UnixNano()) // keep the report out of the test output
 
 	broker := realtime.NewBroker(make(chan realtime.Message))
 	defer broker.Close()
@@ -555,7 +558,7 @@ func TestServeSSE_RefusesAnUnidentifiedVisitorAndServesTheRest(t *testing.T) {
 
 func TestRefuseUnidentified(t *testing.T) {
 
-	sseUnidentifiedLogged.Store(time.Now().UnixNano()) // keep the report out of the test output
+	sseUnidentifiedLog.last.Store(time.Now().UnixNano()) // keep the report out of the test output
 
 	recorder := httptest.NewRecorder()
 	refuseUnidentified(recorder, httptest.NewRequest(http.MethodGet, "/sse", nil))
@@ -734,4 +737,270 @@ func TestBrokerWaker_ClosedBrokerLeavesNothingRunning(t *testing.T) {
 func TestSSELimits_VisitorsAreTighterThanUsers(t *testing.T) {
 	require.Less(t, maxSSEVisitors, maxSSEUsers, "anonymous visitors must not be able to crowd out signed-in users")
 	require.Less(t, maxSSEPerVisitor, maxSSEPerUser)
+}
+
+// reportRecorder is a derp.Reporter that keeps every error reported to it
+type reportRecorder struct {
+	lock   sync.Mutex
+	errors []error
+}
+
+func (recorder *reportRecorder) Report(err error) {
+	recorder.lock.Lock()
+	defer recorder.lock.Unlock()
+	recorder.errors = append(recorder.errors, err)
+}
+
+func (recorder *reportRecorder) count() int {
+	recorder.lock.Lock()
+	defer recorder.lock.Unlock()
+	return len(recorder.errors)
+}
+
+// recordReports routes every derp.Report to a recorder until the test ends
+func recordReports(t *testing.T) *reportRecorder {
+	t.Helper()
+
+	recorder := &reportRecorder{}
+	derp.SetPlugins(recorder)
+	t.Cleanup(func() { derp.SetPlugins(derpconsole.New()) })
+	return recorder
+}
+
+func TestSSELogGate_LetsOneLineThroughPerInterval(t *testing.T) {
+
+	var gate sseLogGate
+	start := time.Now()
+
+	require.True(t, gate.allow(start))
+	require.False(t, gate.allow(start.Add(time.Second)))
+	require.False(t, gate.allow(start.Add(sseLogInterval-time.Second)))
+	require.True(t, gate.allow(start.Add(sseLogInterval)))
+	require.False(t, gate.allow(start.Add(sseLogInterval+time.Second)))
+}
+
+func TestRefuseUnidentified_LogsOncePerInterval(t *testing.T) {
+
+	recorder := recordReports(t)
+	sseUnidentifiedLog.last.Store(0)
+	t.Cleanup(func() { sseUnidentifiedLog.last.Store(time.Now().UnixNano()) })
+
+	for range 5 {
+		recorder := httptest.NewRecorder()
+		refuseUnidentified(recorder, httptest.NewRequest(http.MethodGet, "/sse", nil))
+		require.Equal(t, http.StatusForbidden, recorder.Code, "every visitor is refused, however often the log is written")
+	}
+
+	require.Equal(t, 1, recorder.count(), "a flood of unidentified visitors writes one log line")
+
+	// Once the interval has passed, the next one is logged again
+	sseUnidentifiedLog.last.Store(time.Now().Add(-2 * sseLogInterval).UnixNano())
+	refuseUnidentified(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/sse", nil))
+	require.Equal(t, 2, recorder.count())
+}
+
+func TestSSEClientIP_WarnsWhenProxyHeadersAreIgnored(t *testing.T) {
+
+	resolve := func(*http.Request) string { return "10.0.0.1" }
+
+	forwarded := httptest.NewRequest(http.MethodGet, "/sse", nil)
+	forwarded.Header.Set("X-Forwarded-For", "203.0.113.9")
+
+	standard := httptest.NewRequest(http.MethodGet, "/sse", nil)
+	standard.Header.Set("Forwarded", "for=203.0.113.9")
+
+	plain := httptest.NewRequest(http.MethodGet, "/sse", nil)
+
+	reset := func() { sseProxyHeadersLog.last.Store(0) }
+	t.Cleanup(func() { sseProxyHeadersLog.last.Store(time.Now().UnixNano()) })
+
+	// Direct strategy plus proxy headers: warned once, and the answer is still the connecting address
+	recorder := recordReports(t)
+	reset()
+	wrapped := sseClientIP(resolve, func() bool { return true })
+
+	for range 4 {
+		require.Equal(t, "10.0.0.1", wrapped(forwarded), "the header is never used for keying")
+	}
+
+	require.Equal(t, 1, recorder.count())
+
+	// The standard Forwarded header counts too
+	reset()
+	require.Equal(t, "10.0.0.1", wrapped(standard))
+	require.Equal(t, 2, recorder.count())
+
+	// No proxy headers: nothing to warn about
+	reset()
+	require.Equal(t, "10.0.0.1", wrapped(plain))
+	require.Equal(t, 2, recorder.count())
+
+	// A header strategy is not the direct one: no warning
+	reset()
+	require.Equal(t, "10.0.0.1", sseClientIP(resolve, func() bool { return false })(forwarded))
+	require.Equal(t, 2, recorder.count())
+}
+
+// stubDomain is a Domain with a fixed name, address and broker
+type stubDomain struct {
+	hostname string
+	broker   *realtime.Broker
+}
+
+func (domain stubDomain) Hostname() string                 { return domain.hostname }
+func (domain stubDomain) ClientIP(*http.Request) string    { return "203.0.113.9" }
+func (domain stubDomain) ClientIPIsDirect() bool           { return false }
+func (domain stubDomain) RealtimeBroker() *realtime.Broker { return domain.broker }
+
+func TestServeDomainSSE_CountsUnderTheDomainsOwnLimits(t *testing.T) {
+
+	broker := realtime.NewBroker(make(chan realtime.Message))
+	defer broker.Close()
+
+	one := stubDomain{hostname: "wired-one.sse.test", broker: broker}
+	two := stubDomain{hostname: "wired-two.sse.test", broker: broker}
+	object := primitive.NewObjectID()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var group sync.WaitGroup
+
+	open := func(domain stubDomain) {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			request := httptest.NewRequest(http.MethodGet, "/sse", nil).WithContext(ctx)
+			_ = serveDomainSSE(httptest.NewRecorder(), request, domain, model.NewAuthorization(), object, realtime.TopicAll, fastSSE)
+		}()
+	}
+
+	// Fill the visitor's allowance on Domain one
+	for range maxSSEPerVisitor {
+		open(one)
+	}
+
+	eventually(t, "domain one holds its places", func() bool { return sseLimitsFor(one.hostname).visitors.held() == maxSSEPerVisitor })
+	require.Zero(t, sseLimitsFor(two.hostname).visitors.held())
+
+	// Domain one refuses the next one, with a 429
+	recorder := httptest.NewRecorder()
+	require.NoError(t, serveDomainSSE(recorder, httptest.NewRequest(http.MethodGet, "/sse", nil), one, model.NewAuthorization(), object, realtime.TopicAll, fastSSE))
+	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
+
+	// The same address on Domain two is still served, under Domain two's own limits
+	open(two)
+	eventually(t, "domain two counts separately", func() bool { return sseLimitsFor(two.hostname).visitors.held() == 1 })
+	require.Equal(t, maxSSEPerVisitor, sseLimitsFor(one.hostname).visitors.held())
+
+	cancel()
+	group.Wait()
+	require.Zero(t, sseLimitsFor(one.hostname).visitors.held())
+	require.Zero(t, sseLimitsFor(two.hostname).visitors.held())
+}
+
+func TestSSEProcessCeiling_BoundsEveryDomainTogether(t *testing.T) {
+
+	process := &sharedCeiling{limit: 3}
+	one, two := newSSELimitsUnder(process), newSSELimitsUnder(process)
+
+	first, ok := one.visitors.acquire(sseOwnerName, "a")
+	require.True(t, ok)
+	second, ok := two.users.acquire(sseOwnerName, "b")
+	require.True(t, ok)
+	third, ok := two.visitors.acquire(sseOwnerName, "c")
+	require.True(t, ok)
+
+	// Each Domain is far under its own ceilings, but the process is full
+	_, ok = one.users.acquire(sseOwnerName, "d")
+	require.False(t, ok)
+	_, ok = two.visitors.acquire(sseOwnerName, "e")
+	require.False(t, ok)
+	require.EqualValues(t, 3, process.held.Load())
+
+	// Releasing makes room, and releasing twice gives back only one place
+	first()
+	first()
+	require.EqualValues(t, 2, process.held.Load())
+
+	fourth, ok := two.visitors.acquire(sseOwnerName, "e")
+	require.True(t, ok)
+
+	for _, release := range []func(){second, third, fourth} {
+		release()
+	}
+
+	require.Zero(t, process.held.Load())
+	require.Zero(t, one.visitors.held()+one.users.held()+two.visitors.held()+two.users.held())
+}
+
+func TestSSEProcessCeiling_RefusalAtADomainCapTakesNoProcessPlace(t *testing.T) {
+
+	process := &sharedCeiling{limit: 100}
+	limits := newSSELimitsUnder(process)
+	var releases []func()
+
+	for range maxSSEPerVisitor {
+		release, ok := limits.visitors.acquire(sseOwnerName, "same")
+		require.True(t, ok)
+		releases = append(releases, release)
+	}
+
+	for range 10 {
+		_, ok := limits.visitors.acquire(sseOwnerName, "same")
+		require.False(t, ok)
+	}
+
+	require.EqualValues(t, maxSSEPerVisitor, process.held.Load(), "refused connections must not leak process places")
+
+	for _, release := range releases {
+		release()
+	}
+
+	require.Zero(t, process.held.Load())
+}
+
+func TestSSEProcessCeiling_HoldsUnderConcurrency(t *testing.T) {
+
+	process := &sharedCeiling{limit: 50}
+	limits := newSSELimitsUnder(process)
+
+	var granted, peak atomic.Int64
+	var group sync.WaitGroup
+
+	for worker := range 200 {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+
+			release, ok := limits.users.acquire(sseOwnerName, strings.Repeat("x", worker%7+1))
+
+			if !ok {
+				return
+			}
+
+			now := granted.Add(1)
+			for {
+				old := peak.Load()
+				if now <= old || peak.CompareAndSwap(old, now) {
+					break
+				}
+			}
+
+			time.Sleep(time.Millisecond)
+			granted.Add(-1)
+			release()
+		}()
+	}
+
+	group.Wait()
+	require.LessOrEqual(t, peak.Load(), int64(50))
+	require.Zero(t, process.held.Load())
+}
+
+func TestSSEProcessCeiling_IsSizedAboveOneDomainAndSharedByAll(t *testing.T) {
+
+	require.Greater(t, maxSSEProcess, maxSSEUsers+maxSSEVisitors, "one busy Domain must be able to reach its own ceilings")
+	require.Same(t, sseProcess, sseLimitsFor("sized.sse.test").users.shared)
+	require.Same(t, sseProcess, sseLimitsFor("sized.sse.test").visitors.shared)
 }
