@@ -121,8 +121,9 @@ func PostOutbox(ctx *steranko.Context, factory *service.Factory, session data.Se
 		validator.NewMatchActor(user.ActivityPubURL()),
 	)
 
-	// Retrieve the activity from the request body
-	activity, err := router.ReceiveRequest(ctx.Request(), client, matchActor)
+	// Retrieve the activity from the request body.  The User is already signed in, and at debug level the router
+	// prints the request it receives, so it is given a copy without the session cookie or bearer token.
+	activity, err := router.ReceiveRequest(activitypub.WithoutCredentials(ctx.Request()), client, matchActor)
 
 	if err != nil {
 		return derp.Wrap(err, location, "Receiving ActivityPub request")
