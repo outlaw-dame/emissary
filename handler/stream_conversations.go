@@ -33,7 +33,7 @@ func GetConversationStream(ctx *steranko.Context, factory *service.Factory, sess
 	log, waker := newConversationStream(ctx.Request(), factory.RealtimeBroker(), user, load)
 
 	// ctx.Response() (not its Writer) so echo knows the response is committed, and can flush SSE events
-	if err := durablestream.Serve(ctx.Response(), ctx.Request(), log, waker, durablestream.Options{StreamID: "conversations"}); err != nil {
+	if err := serveLiveStream(ctx.Response(), ctx.Request(), streamReaders, "conversations", user.UserID, log, waker); err != nil {
 		return derp.Wrap(err, location, "Serving conversation stream", user.UserID)
 	}
 

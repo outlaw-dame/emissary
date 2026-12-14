@@ -54,7 +54,7 @@ type Recommendation struct {
 type RecommendationItem struct {
 	Recommendation
 	IsOptedOut   bool   // The recommended account refuses to be recommended (by anyone): a local User who turned off "Let publications recommend me" or is no longer public, or a remote account whose stored profile refuses
-	IsIneligible bool   // The recommended account can no longer be recommended: a local User who is no longer a publication, or who no longer exists
+	IsIneligible bool   // The recommended account can no longer be recommended: a local User who is no longer a publication, has moved, or no longer exists, or a remote account that is gone or has moved
 	IsUnverified bool   // A remote account whose own actor document has not been read yet, so its refusal, if any, is not known
 	ActorName    string // The recommended account's display name, as stored here; empty when unknown
 	ActorIconURL string // The recommended account's avatar, as stored here; empty when unknown

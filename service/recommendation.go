@@ -18,6 +18,7 @@ import (
 	"github.com/benpate/rosetta/schema"
 	"github.com/benpate/turbine/queue"
 	"github.com/benpate/uri"
+	"github.com/rs/zerolog/log"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
@@ -30,13 +31,22 @@ const RecommendationMaxPerOwner = 100
 type Recommendation struct {
 	userService                 *User
 	remoteProfileService        *RemoteProfile
-	notificationService         *Notification
+	savedCollectionService      *SavedCollection
+	notificationService         recommendNotifier
 	featureAuthorizationService *FeatureAuthorization
 	outboxService               *Outbox
 	actorLoader                 actorLoader                                                // Reads a recommended actor's canFeature policy when its RemoteProfile has none
 	loadDocument                func(primitive.ObjectID, string) (streams.Document, error) // Dereferences a FeatureAuthorization through the owner's client stack
+	appClient                   func() streams.Client                                      // Reads an account's own document, fresh, to verify that it moved
 	queue                       *queue.Queue
 	host                        string
+	beforeMoveInsert            func() // Test seam: runs between a move's "already there?" check and its insert, so a test can lose the race.  Nil outside tests.
+}
+
+// recommendNotifier is the part of Notification that a Recommends list uses, so a test can make the notification fail
+type recommendNotifier interface {
+	NotifyRecommend(session data.Session, recipient *model.User, owner *model.User) error
+	RetractRecommend(session data.Session, ownerID primitive.ObjectID, recipientID primitive.ObjectID) error
 }
 
 // NewRecommendation returns a fully initialized Recommendation service
@@ -52,6 +62,7 @@ func NewRecommendation() Recommendation {
 func (service *Recommendation) Refresh(factory *Factory) {
 	service.userService = factory.User()
 	service.remoteProfileService = factory.RemoteProfile()
+	service.savedCollectionService = factory.SavedCollection()
 	service.notificationService = factory.Notification()
 	service.featureAuthorizationService = factory.FeatureAuthorization()
 	service.outboxService = factory.Outbox()
@@ -60,6 +71,7 @@ func (service *Recommendation) Refresh(factory *Factory) {
 
 	activityService := factory.ActivityStream()
 	service.actorLoader = activityService
+	service.appClient = activityService.AppClient
 	service.loadDocument = func(ownerID primitive.ObjectID, url string) (streams.Document, error) {
 		return activityService.UserClient(ownerID).Load(url)
 	}
@@ -204,7 +216,7 @@ type recommendedActor struct {
 // one query per kind of account and nothing read from the network.
 //
 // A local User refuses when they set NoRecommend or made their profile private, and is ineligible when they are
-// no longer a publication or no longer exist.  A remote account refuses when its stored profile does
+// no longer a publication, have moved, or no longer exist.  A remote account refuses when its stored profile does
 // (model.RemoteProfile.RefusesRecommendation), and is unverified until its own actor document has been read
 // at least once (FetchedDate), because until then its refusal, if it published one, is not known.
 func (service *Recommendation) recommendedActors(session data.Session, rows []model.Recommendation) (map[string]recommendedActor, error) {
@@ -228,7 +240,7 @@ func (service *Recommendation) recommendedActors(session data.Session, rows []mo
 	if len(localIDs) > 0 {
 
 		users, err := service.userService.Query(session, exp.In("profileUrl", localIDs),
-			option.Fields("_id", "profileUrl", "noRecommend", "isPublic", "accountType", "displayName", "iconId"),
+			option.Fields("_id", "profileUrl", "noRecommend", "isPublic", "accountType", "movedTo", "displayName", "iconId"),
 		)
 
 		if err != nil {
@@ -259,14 +271,14 @@ func (service *Recommendation) recommendedActors(session data.Session, rows []mo
 // recommendedProfileFields returns the RemoteProfile fields recommendedActors reads: what remoteRecommendedActor
 // and RefusesRecommendation look at, and the name and avatar a list draws
 func recommendedProfileFields() []string {
-	return []string{"_id", "actorId", "name", "iconUrl", "fetchedDate", "discoverable", "indexable", "canFeature", "isBot", "isOptedOut", "optOutMarkers"}
+	return []string{"_id", "actorId", "name", "iconUrl", "fetchedDate", "discoverable", "indexable", "canFeature", "isBot", "isOptedOut", "optOutMarkers", "isUnavailable", "unavailableCode", "unavailableCount", "movedTo"}
 }
 
 // localRecommendedActor describes a local User on a Recommends list
 func localRecommendedActor(user *model.User) recommendedActor {
 	return recommendedActor{
 		IsOptedOut:   user.NoRecommend || !user.IsPublic,
-		IsIneligible: !user.IsPublication(),
+		IsIneligible: !user.IsPublication() || (user.MovedTo != ""), // RULE: A moved account is no longer who the list pointed at
 		Name:         user.DisplayName,
 		IconURL:      user.ActivityPubIconURL(),
 	}
@@ -276,6 +288,7 @@ func localRecommendedActor(user *model.User) recommendedActor {
 func remoteRecommendedActor(profile *model.RemoteProfile) recommendedActor {
 	return recommendedActor{
 		IsOptedOut:   profile.RefusesRecommendation(),
+		IsIneligible: profile.IsGone() || (profile.MovedTo != ""), // RULE: An account that is gone or moved away is no longer who the list pointed at
 		IsUnverified: profile.FetchedDate == 0,
 		Name:         profile.Name,
 		IconURL:      profile.IconURL,
@@ -310,17 +323,14 @@ func (service *Recommendation) Add(session data.Session, owner *model.User, acto
 		return result, derp.Wrap(err, location, "Checking the recommended account")
 	}
 
-	// RULE: An account that removed itself from this list can never be added again.  Its row is kept, even
-	// after the owner deletes it from view (see Delete), so this counts deleted rows too.
-	removed, err := service.collection(session).Count(
-		exp.Equal("userId", owner.UserID).AndEqual("actorId", target.ActorID).AndGreaterThan("removedDate", 0),
-	)
+	// RULE: An account that removed itself from this list can never be added again
+	removed, err := service.removedFromList(session, owner.UserID, target.ActorID)
 
 	if err != nil {
 		return result, derp.Wrap(err, location, "Counting removed Recommendations", owner.UserID)
 	}
 
-	if removed > 0 {
+	if removed {
 		return result, derp.Forbidden(location, "This account removed itself from your Recommends list", target.ActorID)
 	}
 
@@ -345,10 +355,34 @@ func (service *Recommendation) Add(session data.Session, owner *model.User, acto
 		return result, errRecommendationLimit(location)
 	}
 
+	return service.insertRow(session, owner, target, note, nextRecommendationRank(rows))
+}
+
+// removedFromList returns TRUE when an account removed itself from an owner's list.  Its row is kept, even after
+// the owner deletes it from view (see Delete), so this counts deleted rows too.
+func (service *Recommendation) removedFromList(session data.Session, ownerID primitive.ObjectID, actorID string) (bool, error) {
+
+	removed, err := service.collection(session).Count(
+		exp.Equal("userId", ownerID).AndEqual("actorId", actorID).AndGreaterThan("removedDate", 0),
+	)
+
+	return removed > 0, err
+}
+
+// insertRow writes one new row on an owner's list, at the rank and with the note given, and does everything a
+// new row sets going: it settles FEP-7aa9 consent, asks a remote account for it, tells a local account it was
+// recommended, and queues a read of a remote account's own document.  Add and a followed Move both end here, so
+// a row always starts the same way.  The caller has already decided the row may exist (checkRecommendable, the
+// removed and duplicate checks, the cap).
+func (service *Recommendation) insertRow(session data.Session, owner *model.User, target recommendTarget, note string, rank int) (model.Recommendation, error) {
+
+	const location = "service.Recommendation.insertRow"
+
+	result := model.NewRecommendation()
 	result.UserID = owner.UserID
 	result.ActorID = target.ActorID
 	result.Note = model.NormalizeRecommendationText(note, model.RecommendationNoteMaxLength)
-	result.Rank = nextRecommendationRank(rows)
+	result.Rank = rank
 
 	// Settle FEP-7aa9 consent before the insert, so the row is written whole
 	if target.LocalUser != nil {
@@ -364,6 +398,16 @@ func (service *Recommendation) Add(session data.Session, owner *model.User, acto
 		// RULE: Two requests adding the same account at once both reach this insert, and the unique index
 		// refuses the second.  Inside a transaction the transaction is already aborted, so the conflict goes
 		// back to the caller rather than reloading the winner.
+		//
+		// The local stamp was granted above because the row stores its address.  Grant is one upsert per list,
+		// so a lost race shares the winner's stamp and must leave it alone.  Any other failure means no row
+		// relies on the stamp, so it is taken back.
+		if (target.LocalUser != nil) && result.IsFeatureAuthorized() && !derp.IsConflict(err) {
+			if err := service.featureAuthorizationService.Withdraw(session, target.LocalUser.UserID, owner.ActivityPubRecommendsCollectionURL()); err != nil {
+				log.Debug().Err(err).Str("owner", owner.UserID.Hex()).Msg("Could not take back the stamp for a row that was not saved")
+			}
+		}
+
 		return result, derp.Wrap(err, location, "Saving Recommendation", owner.UserID)
 	}
 
@@ -474,6 +518,7 @@ func (service *Recommendation) Delete(session data.Session, ownerID primitive.Ob
 	if recommendation.IsFeatureAuthorized() {
 		service.withdrawLocalStamp(session, ownerID, &recommendation)
 		service.refreshOwner(session, ownerID)
+		service.reconcileOwner(session, ownerID)
 	}
 
 	return nil
@@ -533,6 +578,7 @@ func (service *Recommendation) RemoveSelf(session data.Session, user *model.User
 	if recommendation.IsFeatureAuthorized() {
 		service.withdrawLocalStamp(session, ownerID, &recommendation)
 		service.refreshOwner(session, ownerID)
+		service.reconcileOwner(session, ownerID)
 	}
 
 	return nil
@@ -599,6 +645,7 @@ func (service *Recommendation) DeleteByUserID(session data.Session, user *model.
 
 	for _, row := range authorized {
 		service.refreshOwner(session, row.UserID)
+		service.reconcileOwner(session, row.UserID)
 	}
 
 	return nil
@@ -659,7 +706,49 @@ func (service *Recommendation) resolveTarget(session data.Session, actorID strin
 
 // isLocal returns TRUE when an actor ID is on this server
 func (service *Recommendation) isLocal(actorID string) bool {
-	return strings.EqualFold(uri.Hostname(actorID), uri.Hostname(service.host))
+	return isSameServer(actorID, service.host)
+}
+
+// isSameServer returns TRUE when two URLs name the same server: the same hostname (in any case) and the same port.
+// A port that is the scheme's default counts as no port.  Public hostnames never carry a port in this server's own
+// URLs (see Factory.Host), so they compare as before.  A development host does carry one, and two servers on one
+// machine (localhost:8080 and localhost:8081) are different servers that must not be mistaken for each other.
+// A value that is not an http(s) URL with a host is on no server.
+func isSameServer(first string, second string) bool {
+
+	firstAuthority := serverAuthority(first)
+
+	return (firstAuthority != "") && (firstAuthority == serverAuthority(second))
+}
+
+// serverAuthority returns the lower-case "hostname:port" of a URL, with the scheme's default port left off
+func serverAuthority(value string) string {
+
+	parsed, err := url.Parse(value)
+
+	if err != nil {
+		return ""
+	}
+
+	scheme := strings.ToLower(parsed.Scheme)
+
+	if (scheme != "http") && (scheme != "https") {
+		return ""
+	}
+
+	hostname := strings.ToLower(parsed.Hostname())
+
+	if hostname == "" {
+		return ""
+	}
+
+	port := parsed.Port()
+
+	if ((scheme == "http") && (port == "80")) || ((scheme == "https") && (port == "443")) {
+		port = ""
+	}
+
+	return hostname + ":" + port
 }
 
 // checkRecommendable applies the rules for who may be recommended, by whom.  It reads only what it is given.

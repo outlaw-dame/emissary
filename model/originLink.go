@@ -56,6 +56,9 @@ func (origin OriginLink) Icon() string {
 
 	case OriginTypeTag:
 		return "hash"
+
+	case OriginTypeCollection:
+		return "bookmark"
 	}
 
 	return "question-square"

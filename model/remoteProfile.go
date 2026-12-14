@@ -1,6 +1,7 @@
 package model
 
 import (
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -44,6 +45,7 @@ type RemoteProfile struct {
 	IsOptedOut        bool                           `bson:"isOptedOut"`                  // TRUE when OptOutMarkers is not empty, stored so the database can filter on it
 	IsUnavailable     bool                           `bson:"isUnavailable"`               // TRUE when its server last answered 401, 403, 404, or 410 for the actor
 	UnavailableCode   int                            `bson:"unavailableCode,omitempty"`   // The HTTP status that made it unavailable
+	UnavailableCount  int                            `bson:"unavailableCount,omitempty"`  // How many times in a row the actor was found unavailable; a good read clears it
 	FeaturedTags      []string                       `bson:"featuredTags,omitempty"`      // Its featured hashtags (Mastodon featuredTags), normalized, at most ten
 	PinnedIDs         []string                       `bson:"pinnedIds,omitempty"`         // Its pinned posts (Mastodon featured), at most five
 	Languages         []string                       `bson:"languages,omitempty"`         // The languages it posts in, most used first, at most RemoteProfileLanguagesMax (see RemoteProfileLanguageCounter)
@@ -150,6 +152,19 @@ func (profile RemoteProfile) HasConsent() bool {
 		!profile.IsMemorial &&
 		(profile.MovedTo == "") &&
 		!profile.IsUnavailable
+}
+
+// RemoteProfileGoneAfter is how many 404s in a row mean an account is gone and not just not found right now
+const RemoteProfileGoneAfter = 3
+
+// IsGone returns TRUE when the account is unavailable in a way that will not pass: its server said 410, or kept
+// saying 404 on RemoteProfileGoneAfter reads in a row.  A 401 or 403 is a refusal that may be a key rotation or a
+// proxy, and one 404 may be a deploy, so neither is gone: the account stays unavailable for suggestions, and
+// stays on a list until a read says otherwise.
+func (profile RemoteProfile) IsGone() bool {
+	return profile.IsUnavailable &&
+		((profile.UnavailableCode == http.StatusGone) ||
+			((profile.UnavailableCode == http.StatusNotFound) && (profile.UnavailableCount >= RemoteProfileGoneAfter)))
 }
 
 // RefusesRecommendation returns TRUE for an account that has said no to being recommended: it published

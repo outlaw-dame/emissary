@@ -1,6 +1,9 @@
 package asnormalizer
 
 import (
+	"slices"
+	"strings"
+
 	"github.com/benpate/hannibal/streams"
 	"github.com/benpate/hannibal/vocab"
 	"github.com/benpate/rosetta/convert"
@@ -16,6 +19,13 @@ const propertyAccountType = "accountType"
 
 // propertyMovedTo is the ActivityPub "movedTo" property: the account this one has moved to
 const propertyMovedTo = "movedTo"
+
+// propertyAlsoKnownAs is the ActivityPub "alsoKnownAs" property: the other accounts this one says are also its own.
+// A Move is honored only when the new account lists the old one here, so it must survive normalization.
+const propertyAlsoKnownAs = "alsoKnownAs"
+
+// alsoKnownAsMaxValues bounds how many aliases are kept.  Real accounts list a handful; the list is remote data.
+const alsoKnownAsMaxValues = 16
 
 // propertyFeaturedTags is Mastodon's "featuredTags" collection of the account's featured hashtags
 const propertyFeaturedTags = "featuredTags"
@@ -51,6 +61,37 @@ func languageMap(value streams.Document) map[string]string {
 	for language, text := range value.Map() {
 		if text, isString := text.(string); isString {
 			result[language] = text
+		}
+	}
+
+	return result
+}
+
+// alsoKnownAs returns the web addresses an actor lists as its other accounts.  The value may be one address or a list,
+// and an entry may be an address or an object with an id.  Anything else is dropped, as are repeats.  Only the
+// first alsoKnownAsMaxValues entries are looked at, whether or not they are kept.
+func alsoKnownAs(value streams.Document) []string {
+
+	result := make([]string, 0, 2)
+
+	examined := 0
+
+	for alias := range value.Range() {
+
+		if examined >= alsoKnownAsMaxValues {
+			break
+		}
+
+		examined++
+
+		address := alias.ID()
+
+		if address == "" && alias.IsString() {
+			address = alias.String()
+		}
+
+		if (strings.HasPrefix(address, "https://") || strings.HasPrefix(address, "http://")) && !slices.Contains(result, address) {
+			result = append(result, address)
 		}
 	}
 
@@ -108,6 +149,11 @@ func Actor(document streams.Document) map[string]any {
 
 	if movedTo := document.Get(propertyMovedTo).String(); movedTo != "" {
 		result[propertyMovedTo] = movedTo
+	}
+
+	// The accounts this one says are also its own, as plain addresses (a Move needs them to agree)
+	if aliases := alsoKnownAs(document.Get(propertyAlsoKnownAs)); len(aliases) > 0 {
+		result[propertyAlsoKnownAs] = aliases
 	}
 
 	// Mastodon's featured hashtags: the collection's URL, or the collection itself when it is embedded

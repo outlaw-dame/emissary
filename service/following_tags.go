@@ -14,6 +14,28 @@ import (
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
+// newsItemVia says why a post that no Following delivered is reaching a User's newsfeed, and what to
+// record on its NewsItem: the origin type and the tag values or saved Collection ids that brought it.
+type newsItemVia struct {
+	originType    string   // model.OriginTypeTag or model.OriginTypeCollection
+	tags          []string // The followed hashtags that matched (TAG)
+	collectionIDs []string // The saved Collections that feature the author (COLLECTION)
+}
+
+// isEmpty returns TRUE when there is nothing to record, which means there is nothing to save
+func (via newsItemVia) isEmpty() bool {
+	switch via.originType {
+
+	case model.OriginTypeTag:
+		return len(via.tags) == 0
+
+	case model.OriginTypeCollection:
+		return len(via.collectionIDs) == 0
+	}
+
+	return true
+}
+
 // SaveTagNewsItem adds a post that a followed hashtag brought to one User's newsfeed, or adds the
 // matched tags to the NewsItem they already have for it.  It returns TRUE if anything was saved.
 //
@@ -24,10 +46,27 @@ import (
 // domain, author, hashtag, or quoted post drops it (R18, D12).  A post by the User themself is
 // skipped, as Mastodon's FeedManager#filter_from_tags? skips it.  No notification is sent.
 func (service *Following) SaveTagNewsItem(session data.Session, userID primitive.ObjectID, document streams.Document, values []string) (bool, error) {
+	return service.saveViaNewsItem(session, userID, document, newsItemVia{originType: model.OriginTypeTag, tags: values})
+}
 
-	const location = "service.Following.SaveTagNewsItem"
+// SaveCollectionNewsItem adds a post by a member of saved Collections to one User's newsfeed, or adds the
+// Collection ids to the NewsItem they already have for it.  It returns TRUE if anything was saved.
+//
+// It works exactly as SaveTagNewsItem does, with origin type COLLECTION and the saved Collections' ids in
+// CollectionIDs.  The User's rules apply, a post by the User themself is skipped, and no notification is sent.
+// The caller decides that the post may be shown at all (public, original, recent); this decides only that
+// this User may see it.
+func (service *Following) SaveCollectionNewsItem(session data.Session, userID primitive.ObjectID, document streams.Document, collectionIDs []string) (bool, error) {
+	return service.saveViaNewsItem(session, userID, document, newsItemVia{originType: model.OriginTypeCollection, collectionIDs: collectionIDs})
+}
 
-	if userID.IsZero() || (len(values) == 0) || (document.ID() == "") {
+// saveViaNewsItem is the one save for posts that reach a User with no Following behind them.  Both a followed
+// hashtag and a saved Collection show a post as its author's, name no Following, and give way to one.
+func (service *Following) saveViaNewsItem(session data.Session, userID primitive.ObjectID, document streams.Document, via newsItemVia) (bool, error) {
+
+	const location = "service.Following.saveViaNewsItem"
+
+	if userID.IsZero() || via.isEmpty() || (document.ID() == "") {
 		return false, nil
 	}
 
@@ -64,14 +103,20 @@ func (service *Following) SaveTagNewsItem(session data.Session, userID primitive
 	author := document.AttributedTo()
 	authorID := author.ID()
 
-	// RULE: a User's own post never comes back to them through a tag they follow
+	// RULE: a User's own post never comes back to them through a tag they follow or a Collection they saved
 	if authorID == service.host+"/@"+userID.Hex() {
 		return false, nil
 	}
 
 	newsItem := getNewsItem(userID, document)
-	newsItem.AddReference(tagOrigin(author))
-	newsItem.MatchedTags = append(newsItem.MatchedTags, values...)
+	newsItem.AddReference(authorOrigin(author, via.originType))
+	newsItem.MatchedTags = append(newsItem.MatchedTags, via.tags...)
+	newsItem.AddCollectionIDs(via.collectionIDs...)
+
+	// A post the reader just loaded has just been checked, so its first recheck is a full interval away
+	if via.originType == model.OriginTypeCollection {
+		newsItem.CollectionCheckDate = time.Now().Unix()
+	}
 
 	save, _, err := service.saveUniqueNewsItem(session, newsItem)
 
@@ -82,13 +127,13 @@ func (service *Following) SaveTagNewsItem(session data.Session, userID primitive
 	return save != newsItemUnchanged, nil
 }
 
-// tagOrigin returns the OriginLink of a post that a followed hashtag brought: its author, so the
-// post reads as theirs.  The author is usually a bare link, and loading it is a cache hit for any
-// post that was just fetched; if it cannot be loaded, the link alone still names the author.
-func tagOrigin(author streams.Document) model.OriginLink {
+// authorOrigin returns the OriginLink of a post that arrived through a followed hashtag or a saved Collection:
+// its author, so the post reads as theirs.  The author is usually a bare link, and loading it is a cache hit
+// for any post that was just fetched; if it cannot be loaded, the link alone still names the author.
+func authorOrigin(author streams.Document, originType string) model.OriginLink {
 
 	result := model.OriginLink{
-		Type: model.OriginTypeTag,
+		Type: originType,
 		URL:  author.ID(),
 	}
 

@@ -176,21 +176,6 @@ func TestBuildCollectionEntity(t *testing.T) {
 	require.Equal(t, []any{}, wire["items"])
 }
 
-// TestFederatedItems keeps only the rows anyone may see whose account consented, as the FeaturedCollection does
-func TestFederatedItems(t *testing.T) {
-
-	authorized := model.RecommendationItem{Recommendation: model.Recommendation{ActorID: "a", FeatureState: model.FeatureStateAuthorized, FeatureAuthorization: "https://remote.example/stamps/1"}}
-	pending := model.RecommendationItem{Recommendation: model.Recommendation{ActorID: "b", FeatureState: model.FeatureStatePending}}
-	never := model.RecommendationItem{Recommendation: model.Recommendation{ActorID: "c"}}
-	hidden := authorized
-	hidden.ActorID = "d"
-	hidden.IsOptedOut = true
-
-	result := federatedItems([]model.RecommendationItem{authorized, pending, never, hidden})
-	require.Len(t, result, 1)
-	require.Equal(t, "a", result[0].ActorID)
-}
-
 // TestAuthorizeOptional lets a request with no token through as anonymous, and refuses a malformed one
 func TestAuthorizeOptional(t *testing.T) {
 

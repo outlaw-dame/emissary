@@ -96,3 +96,34 @@ func (service *User) revokeFeatureConsent(session data.Session, user *model.User
 
 	return nil
 }
+
+// reconcileSavedCollections takes the posts a saved Collection stored off the feeds of the Users who saved it,
+// once a change to this User means the Collection may no longer carry them.  It covers both sides of an account:
+//   - as a list's owner, a User who is no longer a public publication, or has moved or been deleted, has a
+//     Collection that carries nobody (Recommendation.AuthorizedMembers);
+//   - as a member of other people's lists, a User who opted out of being recommended, went private, stopped being
+//     a publication, or moved is no longer carried by them.
+//
+// Each side costs one indexed read when it applies and nobody saved the list, and queues one task per list that
+// someone did save, which is signed per Collection so repeated saves collapse.  Nothing here can fail the
+// save: a miss is reported and the Index task's rotating check repairs it.
+func (service *User) reconcileSavedCollections(session data.Session, user *model.User) {
+
+	if service.recommendationService == nil {
+		return
+	}
+
+	if !user.PublishesCollection() {
+		service.recommendationService.ReconcileOwnerIfSaved(session, user.UserID)
+	}
+
+	if user.NoRecommend || !user.IsPublic || !user.IsPublication() || (user.MovedTo != "") || user.IsDeleted() {
+		service.recommendationService.ReconcileFeaturing(session, user.ActivityPubURL())
+	}
+
+	// A User who moved is replaced, on every list that names them, by the account they moved to (once that
+	// account agrees).  Queued on every save while moved, so a lost task is queued again.
+	if (user.MovedTo != "") && !user.IsDeleted() {
+		service.recommendationService.QueueFollowMove(session, user.ActivityPubURL())
+	}
+}

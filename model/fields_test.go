@@ -59,6 +59,7 @@ func TestFieldProjections(t *testing.T) {
 		{"Annotation", Annotation{}, AnnotationFields()},
 		{"Circle", Circle{}, CircleFields()},
 		{"Collection", Collection{}, Collection{}.Fields()},
+		{"CollectionMember", CollectionMember{}, CollectionMemberFields()},
 		{"FollowerSummary", FollowerSummary{}, FollowerSummaryFields()},
 		{"FollowingSummary", FollowingSummary{}, FollowingSummaryFields()},
 		{"Group", Group{}, GroupFields()},
@@ -83,6 +84,7 @@ func TestFieldProjections(t *testing.T) {
 		{"FeatureAuthorization", FeatureAuthorization{}, FeatureAuthorizationFields()},
 		{"QuoteAuthorization", QuoteAuthorization{}, QuoteAuthorizationFields()},
 		{"SuggestionDismissal", SuggestionDismissal{}, SuggestionDismissalFields()},
+		{"SavedCollection", SavedCollection{}, SavedCollectionFields()},
 		{"UserSummary", UserSummary{}, UserSummaryFields()},
 		{"Webhook", Webhook{}, WebhookFields()},
 	}

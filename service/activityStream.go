@@ -118,22 +118,11 @@ func (service *ActivityStream) AllowPrivateIPs() bool {
 // Client creates a new streams.Client that is configured for the specified actor type and ID.
 func (service *ActivityStream) Client(actorType string, actorID primitive.ObjectID) streams.Client {
 
-	userAgent := service.hostname + " /Emissary@v" + service.version + " (https://emissary.social)"
-
 	// Build a new client stack
 
-	// If the service is on a local/private network then allow
-	// the ActivityPub client to load documents from private IP addresses.
 	allowPrivateIPs := service.AllowPrivateIPs()
 
-	// Try ActivityPub documents directly, reading at most 1 MB of each, which is Mastodon's own limit.
-	// Every caller of this stack inherits the cap, the anonymous /.proxy included.
-	activityPubClient := activitypub.New(
-		activitypub.WithKeyPairFunc(service.KeyPairFunc(actorType, actorID)),
-		activitypub.WithUserAgent(userAgent),
-		activitypub.WithAllowPrivateIPs(allowPrivateIPs),
-		activitypub.WithMaxResponseSize(streams.MaxResponseSize),
-	)
+	activityPubClient := service.activityPubClient(actorType, actorID)
 
 	// Replace 410 Gone errors with "Tombstone" documents
 	tombstoneClient := tombstone.New(activityPubClient)
@@ -192,6 +181,23 @@ func (service *ActivityStream) Client(actorType string, actorID primitive.Object
 	hashClient := ashash.New(rulesClient)
 
 	return hashClient
+}
+
+// activityPubClient is the bottom of the client stack: the layer that talks to remote servers.  It is its own
+// method so a test can hold it to the same limits production has.  When the service is on a local or private
+// network it may load documents from private IP addresses, and otherwise the transport refuses them.
+func (service *ActivityStream) activityPubClient(actorType string, actorID primitive.ObjectID) streams.Client {
+
+	userAgent := service.hostname + " /Emissary@v" + service.version + " (https://emissary.social)"
+
+	// Try ActivityPub documents directly, reading at most 1 MB of each, which is Mastodon's own limit.
+	// Every caller of this stack inherits the cap, the anonymous /.proxy included.
+	return activitypub.New(
+		activitypub.WithKeyPairFunc(service.KeyPairFunc(actorType, actorID)),
+		activitypub.WithUserAgent(userAgent),
+		activitypub.WithAllowPrivateIPs(service.AllowPrivateIPs()),
+		activitypub.WithMaxResponseSize(streams.MaxResponseSize),
+	)
 }
 
 // carpoolSigner names the actor a client stack signs as, so the Carpool groups only Loads that

@@ -122,7 +122,7 @@ func PostOutbox(ctx *steranko.Context, factory *service.Factory, session data.Se
 	)
 
 	// Retrieve the activity from the request body
-	activity, err := router.ReceiveRequest(ctx.Request(), client, matchActor)
+	activity, err := activitypub.ReceiveClientRequest(ctx.Request(), client, matchActor)
 
 	if err != nil {
 		return derp.Wrap(err, location, "Receiving ActivityPub request")

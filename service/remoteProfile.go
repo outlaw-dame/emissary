@@ -22,6 +22,7 @@ import (
 type RemoteProfile struct {
 	activityService *ActivityStream
 	domainService   *Domain
+	recommendation  *Recommendation
 	hostname        string
 	userAgent       string
 	queue           *queue.Queue
@@ -36,6 +37,7 @@ func NewRemoteProfile() RemoteProfile {
 func (service *RemoteProfile) Refresh(factory *Factory) {
 	service.activityService = factory.ActivityStream()
 	service.domainService = factory.Domain()
+	service.recommendation = factory.Recommendation()
 	service.hostname = factory.Hostname()
 	service.userAgent = factory.Hostname() + " /Emissary@v" + factory.Version() + " (https://emissary.social)"
 	service.queue = factory.Queue()
@@ -186,6 +188,19 @@ func (service *RemoteProfile) RefreshFromActor(session data.Session, actor strea
 		return profile, derp.Wrap(err, location, "Saving RemoteProfile", profile.ActorID)
 	}
 
+	// RULE: An account that now refuses to be recommended, has moved, or is gone is no longer carried by a saved
+	// Collection, so what the reader stored of it goes now, not when the Index task's rotating check arrives
+	if profile.RefusesRecommendation() || profile.IsUnavailable || (profile.MovedTo != "") {
+		service.reconcileFeaturing(session, profile.ActorID)
+	}
+
+	// RULE: An account that says it moved is replaced on the lists that name it, once the move checks out.  This
+	// runs on every read, not only the one that first saw the move, so a task that was lost is queued again by
+	// the next read.  The task trusts nothing here: it reads the account again itself.
+	if (profile.MovedTo != "") && (service.recommendation != nil) {
+		service.recommendation.QueueFollowMove(session, profile.ActorID)
+	}
+
 	return profile, nil
 }
 
@@ -200,7 +215,18 @@ func (service *RemoteProfile) MarkUnavailable(session data.Session, actorID stri
 		return derp.Wrap(err, location, "Marking RemoteProfile unavailable", actorID)
 	}
 
+	// RULE: An account that is gone is no longer carried by a saved Collection (see RefreshFromActor)
+	service.reconcileFeaturing(session, actorID)
+
 	return nil
+}
+
+// reconcileFeaturing queues the removal of an account's stored posts from the lists that carry it
+func (service *RemoteProfile) reconcileFeaturing(session data.Session, actorID string) {
+
+	if service.recommendation != nil {
+		service.recommendation.ReconcileFeaturing(session, actorID)
+	}
 }
 
 // remoteProfileOutboxPages bounds how many pages of an outbox are read for activity; Mastodon writes twenty

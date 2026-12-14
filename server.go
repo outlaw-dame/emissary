@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"html/template"
 	"io/fs"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -37,6 +38,7 @@ import (
 	"github.com/benpate/form/widget"
 	"github.com/benpate/hannibal"
 	"github.com/benpate/hannibal/sigs"
+	"github.com/benpate/hannibal/vocab"
 	"github.com/benpate/rosetta/mapof"
 	"github.com/benpate/rosetta/slice"
 	tootecho "github.com/benpate/toot-echo"
@@ -871,6 +873,18 @@ func makeApplicationRoutes(factory *server.Factory, e *echo.Echo) {
 	e.GET("/api/v1/emissary/starter_packs", handler.MastodonStarterPacks(factory))
 	e.HEAD("/api/v1/emissary/starter_packs", handler.MastodonStarterPacks(factory))
 
+	// Not in Mastodon: saving a Collection to come back to.  The path is Emissary's own, and a save records the
+	// User's interest only (handler/mastodon/saved_collections.go)
+	e.POST("/api/v1/emissary/collections/:id/save", handler.MastodonSaveCollection(factory))
+	e.POST("/api/v1/emissary/collections/:id/unsave", handler.MastodonUnsaveCollection(factory))
+	e.GET("/api/v1/emissary/saved_collections", handler.MastodonSavedCollections(factory))
+	e.HEAD("/api/v1/emissary/saved_collections", handler.MastodonSavedCollections(factory))
+
+	// Not in Mastodon: the home timeline with the saved Collection that brought each post, which toot's Status
+	// has no field for (handler/mastodon/home_collections.go)
+	e.GET("/api/v1/emissary/timelines/home", handler.MastodonEmissaryHomeTimeline(factory))
+	e.HEAD("/api/v1/emissary/timelines/home", handler.MastodonEmissaryHomeTimeline(factory))
+
 	// Not in Mastodon: the languages a User reads and the regions they chose, which Mastodon's API cannot set
 	// (its chosen_languages is web-only).  The path is Emissary's own (handler/mastodon/emissary_preferences.go)
 	e.GET("/api/v1/emissary/preferences", handler.MastodonEmissaryPreferences(factory))
@@ -1097,7 +1111,9 @@ func errorHandler(err error, ctx echo.Context) {
 		// the 303 as "your request worked" -- re-hiding the failure that the refusal exists to
 		// surface. The Accept header cannot be relied on to tell them apart here: a peer with a
 		// misconfigured Accept is exactly the population being diagnosed. (BUG-20)
-		if sigs.HasSignature(request) {
+		// The same goes for a peer that sent an ActivityPub body and forgot to sign it: a 303 would be
+		// followed to a 200 sign-in page and recorded as a delivery.  No browser form sends these types.
+		if sigs.HasSignature(request) || hasActivityPubBody(request) {
 			_ = ctx.String(derp.ErrorCode(err), derp.Message(err))
 			return
 		}
@@ -1175,6 +1191,19 @@ func apiErrorMessage(err error) string {
 	}
 
 	return derp.RootMessage(err)
+}
+
+// hasActivityPubBody returns TRUE if the request's Content-Type names an ActivityPub body:
+// application/activity+json, or application/ld+json with or without a profile.
+func hasActivityPubBody(request *http.Request) bool {
+
+	mediaType, _, err := mime.ParseMediaType(request.Header.Get("Content-Type"))
+
+	if err != nil {
+		return false
+	}
+
+	return (mediaType == vocab.ContentTypeActivityPub) || (mediaType == vocab.ContentTypeJSONLD)
 }
 
 // handleActivityPubError displays a simple JSON error message for ActivityPub requests

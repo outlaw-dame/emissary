@@ -252,3 +252,36 @@ func TestRemoteProfile_IsRecommendableAt(t *testing.T) {
 	profile.IsOptedOut = true
 	require.False(t, profile.IsRecommendableAt(now))
 }
+
+// TestRemoteProfile_IsGone says which refusals mean an account is gone: a 410, or a run of 404s, and never a 401 or a 403
+func TestRemoteProfile_IsGone(t *testing.T) {
+
+	table := []struct {
+		name        string
+		unavailable bool
+		code        int
+		count       int
+		expected    bool
+	}{
+		{"available", false, 410, 9, false},
+		{"gone", true, 410, 1, true},
+		{"one 404", true, 404, 1, false},
+		{"two 404s", true, 404, RemoteProfileGoneAfter - 1, false},
+		{"a run of 404s", true, 404, RemoteProfileGoneAfter, true},
+		{"a longer run", true, 404, RemoteProfileGoneAfter + 5, true},
+		{"unauthorized", true, 401, 99, false},
+		{"forbidden", true, 403, 99, false},
+		{"no code stored", true, 0, 99, false},
+	}
+
+	for _, item := range table {
+		profile := NewRemoteProfile()
+		profile.IsUnavailable = item.unavailable
+		profile.UnavailableCode = item.code
+		profile.UnavailableCount = item.count
+
+		if profile.IsGone() != item.expected {
+			t.Errorf("%s: expected gone=%v", item.name, item.expected)
+		}
+	}
+}

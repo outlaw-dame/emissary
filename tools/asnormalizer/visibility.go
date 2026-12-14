@@ -40,6 +40,18 @@ func Visibility(document streams.Document, followersURL string) string {
 	return "direct"
 }
 
+// normalizedVisibility returns the audience word a document already normalized by Object carries, or "" when it
+// has none or carries anything other than one of the four words Visibility returns.
+func normalizedVisibility(document streams.Document) string {
+
+	switch value := document.Get(propertyVisibility).String(); value {
+	case "public", "unlisted", "private", "direct":
+		return value
+	}
+
+	return ""
+}
+
 // addressees lists the IDs in one addressing property ("to" or "cc").
 func addressees(document streams.Document) []string {
 

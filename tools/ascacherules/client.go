@@ -60,7 +60,7 @@ func (client *Client) Load(uri string, options ...any) (streams.Document, error)
 	// refreshed in (near) real-time
 	case result.IsCollection():
 
-		cacheControl.MaxAge = clamp(0, cacheControl.MaxAge, minute)
+		cacheControl.MaxAge = collectionMaxAge(cacheControl)
 
 	// Actors are complicated.  IF they include an outbox (a la sherlock/RSS feeds)
 	// then we cache them like they ARE a collection.  Otherwise, it's Okay (I think)
@@ -93,6 +93,20 @@ func (client *Client) Load(uri string, options ...any) (streams.Document, error)
 
 	// Return the result
 	return result, nil
+}
+
+// collectionMaxAge returns the number of seconds that a Collection (or a page of one) may be cached: whatever
+// the origin asked for, but never more than a minute.  An origin that sends no Cache-Control at all, which is
+// what Emissary's own outbox does, parses as zero.  The cache reads a zero as "no max-age given" and keeps the
+// document for a week, so zero must become the ceiling here.  Otherwise the newest page of an outbox stays
+// frozen for a week and nobody reading it sees a new post.
+func collectionMaxAge(cacheControl cacheheader.Header) int64 {
+
+	if cacheControl.MaxAge <= 0 {
+		return minute
+	}
+
+	return min(cacheControl.MaxAge, minute)
 }
 
 // actorMaxAge returns the number of seconds that an ActivityPub Actor document may be cached.

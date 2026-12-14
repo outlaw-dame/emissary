@@ -10,3 +10,14 @@ updates:
     target-branch: "dev"
     schedule:
       interval: "daily"
+
+  # Actions are pinned by commit SHA with the version in a trailing comment; Dependabot updates both.
+  # No target-branch here: the gomod entry above names `dev`, which does not exist on the remote yet,
+  # and an update aimed at a missing branch is never opened.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      actions:
+        patterns: ["*"]
