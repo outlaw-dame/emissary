@@ -7,13 +7,11 @@ version: 2
 updates:
   - package-ecosystem: "gomod" # See documentation for possible values
     directory: "/" # Location of package manifests
-    target-branch: "dev"
     schedule:
       interval: "daily"
 
   # Actions are pinned by commit SHA with the version in a trailing comment; Dependabot updates both.
-  # No target-branch here: the gomod entry above names `dev`, which does not exist on the remote yet,
-  # and an update aimed at a missing branch is never opened.
+  # Neither entry sets target-branch, so both open their updates against the default branch (main).
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
