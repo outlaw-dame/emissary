@@ -88,6 +88,46 @@ func TestErrorHandler_SignedRequestIsNotRedirected(t *testing.T) {
 	}
 }
 
+// TestErrorHandler_UnsignedActivityPubPostIsNotRedirected covers a delivery that forgot to sign, seen in the
+// two-server live run: an inbox POST with an ActivityPub body and no Accept header was answered 303 to
+// /signin, which the sender follows to a 200 sign-in page and records as delivered.
+func TestErrorHandler_UnsignedActivityPubPostIsNotRedirected(t *testing.T) {
+
+	testCases := []struct {
+		name        string
+		contentType string
+		expectCode  int
+	}{
+		{"ActivityJSON", "application/activity+json", http.StatusUnauthorized},
+		{"ActivityJSONWithCharset", "application/activity+json; charset=utf-8", http.StatusUnauthorized},
+		{"JSONLDWithProfile", `application/ld+json; profile="https://www.w3.org/ns/activitystreams"`, http.StatusUnauthorized},
+
+		// A browser form is never one of those, so it still gets the sign-in redirect
+		{"BrowserForm", "application/x-www-form-urlencoded", http.StatusSeeOther},
+		{"NoBody", "", http.StatusSeeOther},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+
+			e := echo.New()
+			request := httptest.NewRequest(http.MethodPost, "/@bob/pub/inbox", nil)
+			request.Host = "example.com"
+
+			if testCase.contentType != "" {
+				request.Header.Set("Content-Type", testCase.contentType)
+			}
+
+			recorder := httptest.NewRecorder()
+			ctx := e.NewContext(request, recorder)
+
+			errorHandler(derp.Unauthorized("test", "Cannot validate received activity"), ctx)
+
+			require.Equal(t, testCase.expectCode, recorder.Code)
+		})
+	}
+}
+
 // TestRegisterWithHEAD_MirrorsEachGET pins that every GET route added inside registerWithHEAD gains
 // a HEAD route with the same path, handler, and middleware, and that other methods do not.
 func TestRegisterWithHEAD_MirrorsEachGET(t *testing.T) {

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"html/template"
 	"io/fs"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -37,6 +38,7 @@ import (
 	"github.com/benpate/form/widget"
 	"github.com/benpate/hannibal"
 	"github.com/benpate/hannibal/sigs"
+	"github.com/benpate/hannibal/vocab"
 	"github.com/benpate/rosetta/mapof"
 	"github.com/benpate/rosetta/slice"
 	tootecho "github.com/benpate/toot-echo"
@@ -1108,7 +1110,9 @@ func errorHandler(err error, ctx echo.Context) {
 		// the 303 as "your request worked" -- re-hiding the failure that the refusal exists to
 		// surface. The Accept header cannot be relied on to tell them apart here: a peer with a
 		// misconfigured Accept is exactly the population being diagnosed. (BUG-20)
-		if sigs.HasSignature(request) {
+		// The same goes for a peer that sent an ActivityPub body and forgot to sign it: a 303 would be
+		// followed to a 200 sign-in page and recorded as a delivery.  No browser form sends these types.
+		if sigs.HasSignature(request) || hasActivityPubBody(request) {
 			_ = ctx.String(derp.ErrorCode(err), derp.Message(err))
 			return
 		}
@@ -1190,6 +1194,19 @@ func apiErrorMessage(err error) string {
 
 // handleActivityPubError displays a simple JSON error message for ActivityPub requests
 // (instead of an HTML result)
+// hasActivityPubBody returns TRUE if the request's Content-Type names an ActivityPub body:
+// application/activity+json, or application/ld+json with or without a profile.
+func hasActivityPubBody(request *http.Request) bool {
+
+	mediaType, _, err := mime.ParseMediaType(request.Header.Get("Content-Type"))
+
+	if err != nil {
+		return false
+	}
+
+	return (mediaType == vocab.ContentTypeActivityPub) || (mediaType == vocab.ContentTypeJSONLD)
+}
+
 func handleActivityPubError(ctx echo.Context, err error) bool {
 
 	// If this is not an ActivityPub request, then don't handle it here.
