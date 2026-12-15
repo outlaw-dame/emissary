@@ -73,15 +73,20 @@ func TestStreamPageInfo(t *testing.T) {
 	newest, oldest := model.NewStream(), model.NewStream()
 	newest.CreateDate, oldest.CreateDate = 200, 100
 
-	info := streamPageInfo([]model.Stream{newest, oldest}, true)
+	info := streamPageInfo([]model.Stream{newest, oldest}, 100)
 	require.Equal(t, "200", info.MinID)
 	require.Equal(t, "100", info.MaxID)
 
-	info = streamPageInfo([]model.Stream{newest, oldest}, false)
+	info = streamPageInfo([]model.Stream{newest, oldest}, 0)
 	require.Equal(t, "200", info.MinID)
 	require.Equal(t, "", info.MaxID)
 
-	require.Equal(t, "", streamPageInfo(nil, false).MinID)
+	// A search that kept nothing can still point at where to continue
+	info = streamPageInfo(nil, 55)
+	require.Equal(t, "", info.MinID)
+	require.Equal(t, "55", info.MaxID)
+
+	require.Equal(t, "", streamPageInfo(nil, 0).MinID)
 }
 
 // convertStreamsForTest gives every post a status, and marks the even-dated ones as having media
@@ -129,22 +134,22 @@ func TestCollectFiltered_More(t *testing.T) {
 		name  string
 		posts int
 		kept  int
-		more  bool
+		next  int64 // the createDate the next page starts below, 0 for none
 	}{
-		{"empty", 0, 0, false},
-		{"short page", 2, 2, false},
-		{"exactly the limit", 3, 3, false},
-		{"one past the limit", 4, 3, true},
-		{"well past the limit", 9, 3, true},
+		{"empty", 0, 0, 0},
+		{"short page", 2, 2, 0},
+		{"exactly the limit", 3, 3, 0},
+		{"one past the limit", 4, 3, 2},
+		{"well past the limit", 9, 3, 7},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 
 			convert := convertStreamsForTest
-			streams, statuses, more, err := collectFiltered(3, collectFilteredFixture(test.posts, 3), convert, func(object object.Status) bool { return true })
+			streams, statuses, next, err := collectFiltered(3, collectFilteredFixture(test.posts, 3), convert, func(object object.Status) bool { return true })
 			require.NoError(t, err)
 			require.Len(t, streams, test.kept)
 			require.Len(t, statuses, test.kept)
-			require.Equal(t, test.more, more)
+			require.Equal(t, test.next, next)
 		})
 	}
 }
@@ -155,15 +160,15 @@ func TestCollectFiltered_MoreWithFilter(t *testing.T) {
 	// 6 posts, newest first (6 down to 1). Only the even ones pass: 6, 4, 2
 	onlyEven := func(object object.Status) bool { return object.MediaAttachments != nil }
 
-	_, statuses, more, err := collectFiltered(3, collectFilteredFixture(6, 3), convertStreamsForTest, onlyEven)
+	_, statuses, next, err := collectFiltered(3, collectFilteredFixture(6, 3), convertStreamsForTest, onlyEven)
 	require.NoError(t, err)
 	require.Len(t, statuses, 3)
-	require.False(t, more, "the only older posts left are filtered out")
+	require.Equal(t, int64(0), next, "the only older posts left are filtered out")
 
-	_, statuses, more, err = collectFiltered(2, collectFilteredFixture(6, 2), convertStreamsForTest, onlyEven)
+	_, statuses, next, err = collectFiltered(2, collectFilteredFixture(6, 2), convertStreamsForTest, onlyEven)
 	require.NoError(t, err)
 	require.Len(t, statuses, 2)
-	require.True(t, more, "a third post that passes exists")
+	require.Equal(t, int64(4), next, "a third post that passes exists")
 }
 
 // seedHome puts count posts on a User's home feed and returns their ids, newest first
@@ -359,4 +364,46 @@ func TestBookmarks_NextLinkBoundaries(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestCollectFiltered_RoundCap covers a search that hits its round cap, the case where a filter
+// rejects whole batches and no post is kept
+func TestCollectFiltered_RoundCap(t *testing.T) {
+
+	none := func(object.Status) bool { return false }
+
+	// 30 posts at 3 per batch: the four rounds read 30..19 and keep nothing, with older posts left
+	streams, statuses, next, err := collectFiltered(3, collectFilteredFixture(30, 3), convertStreamsForTest, none)
+	require.NoError(t, err)
+	require.Empty(t, streams)
+	require.Empty(t, statuses)
+	require.Equal(t, int64(19), next, "the client is told where to continue, even with nothing kept")
+	require.Equal(t, "19", streamPageInfo(streams, next).MaxID)
+
+	// Exactly as many posts as the four rounds read: the cap ends the search with nothing older behind it
+	_, _, next, err = collectFiltered(3, collectFilteredFixture(12, 3), convertStreamsForTest, none)
+	require.NoError(t, err)
+	require.Equal(t, int64(0), next, "no next page is promised when the cap lands on the last post")
+
+	// One post kept before the cap: the cursor is where the search stopped, so the filtered-out posts
+	// between the kept post and the cap are not read a second time
+	keptFirst := false
+	keepFirst := func(object.Status) bool {
+		result := !keptFirst
+		keptFirst = true
+		return result
+	}
+
+	streams, _, next, err = collectFiltered(3, collectFilteredFixture(30, 3), convertStreamsForTest, keepFirst)
+	require.NoError(t, err)
+	require.Len(t, streams, 1)
+	require.Equal(t, int64(30), streams[0].CreateDate)
+	require.Equal(t, int64(19), next)
+
+	// A limit below one asks for nothing
+	streams, statuses, next, err = collectFiltered(0, collectFilteredFixture(5, 3), convertStreamsForTest, none)
+	require.NoError(t, err)
+	require.Empty(t, streams)
+	require.Empty(t, statuses)
+	require.Equal(t, int64(0), next)
 }

@@ -1,6 +1,8 @@
 package mastodon
 
 import (
+	"strconv"
+
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/benpate/toot"
 	"github.com/benpate/toot/object"
@@ -26,30 +28,45 @@ func statusFilter(excludeReplies bool, onlyMedia bool, ownerID string) func(obje
 	}
 }
 
-// streamPageInfo builds the paging cursors for a page of posts that was read by createDate
-func streamPageInfo(streams []model.Stream, hasMore bool) toot.PageInfo {
+// streamPageInfo builds the paging cursors for a page of posts that was read by createDate.  next is the
+// createDate that the next page starts below, and 0 means there is no next page.  The prev cursor comes
+// from the newest post on the page, so a page with no posts has none.
+func streamPageInfo(streams []model.Stream, next int64) toot.PageInfo {
 
-	dates := make([]int64, len(streams))
+	result := toot.PageInfo{}
 
-	for index, stream := range streams {
-		dates[index] = stream.CreateDate
+	if len(streams) > 0 {
+		result.MinID = strconv.FormatInt(streams[0].CreateDate, 10)
 	}
 
-	return datePageInfo(dates, hasMore)
+	if next > 0 {
+		result.MaxID = strconv.FormatInt(next, 10)
+	}
+
+	return result
 }
 
 // collectFiltered reads batches of posts, newest first, until it has limit that pass keep or runs out.
 // fetch returns one batch created before the given time (0 means no bound); kept posts come back with their statuses.
 //
-// It looks for one post past the limit, and the third value is TRUE when it found one, so the caller only
-// offers a next page when there is something on it.  When the round cap ends the search while batches are
-// still coming back full, older posts may exist, so that also counts as more.
-func collectFiltered(limit int, fetch func(before int64) ([]model.Stream, error), convert func([]model.Stream) []object.Status, keep func(object.Status) bool) ([]model.Stream, []object.Status, bool, error) {
+// It looks for one post past the limit.  The third value is the createDate that the next page starts
+// below, or 0 when nothing older is left, so the caller only offers a next page when there is something on it.
+//
+// When the round cap ends the search first, the cursor is where the search stopped, not the last post
+// kept.  A restrictive filter can read several full batches without keeping a single post, and a cursor
+// based on kept posts would leave the client with no way to continue.  One more read checks that older
+// posts exist, so the page that follows is never empty.
+func collectFiltered(limit int, fetch func(before int64) ([]model.Stream, error), convert func([]model.Stream) []object.Status, keep func(object.Status) bool) ([]model.Stream, []object.Status, int64, error) {
 
 	streams := []model.Stream{}
 	statuses := []object.Status{}
+
+	if limit < 1 {
+		return streams, statuses, 0, nil
+	}
+
 	before := int64(0)
-	more := false
+	next := int64(0)
 	wanted := limit + 1
 
 	for round := 0; round < filterMaxRounds && len(statuses) < wanted; round++ {
@@ -58,7 +75,7 @@ func collectFiltered(limit int, fetch func(before int64) ([]model.Stream, error)
 		batch, err := fetch(before)
 
 		if err != nil {
-			return nil, nil, false, err
+			return nil, nil, 0, err
 		}
 
 		if len(batch) == 0 {
@@ -87,15 +104,26 @@ func collectFiltered(limit int, fetch func(before int64) ([]model.Stream, error)
 
 		before = batch[len(batch)-1].CreateDate
 
-		// Out of rounds with a full batch behind us: the search stopped, the posts did not
+		// Out of rounds with a full batch behind us: the search stopped, the posts did not.
+		// Look once more, so that a page is only promised when it has something on it.
 		if round == filterMaxRounds-1 && len(statuses) < wanted {
-			more = true
+
+			older, err := fetch(before)
+
+			if err != nil {
+				return nil, nil, 0, err
+			}
+
+			if len(older) > 0 {
+				next = before
+			}
 		}
 	}
 
 	if len(statuses) > limit {
-		streams, statuses, more = streams[:limit], statuses[:limit], true
+		streams, statuses = streams[:limit], statuses[:limit]
+		next = streams[limit-1].CreateDate
 	}
 
-	return streams, statuses, more, nil
+	return streams, statuses, next, nil
 }

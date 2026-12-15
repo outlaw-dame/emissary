@@ -51,7 +51,7 @@ func GetTimeline_Public(serverFactory *server.Factory) func(model.Authorization,
 		criteria := queryExpressionWithCursors(t, "createDate", streamCursor(factory, session))
 
 		// Collect public posts, newest first, until the page is full
-		streams, statuses, hasMore, err := collectFiltered(int(limit),
+		streams, statuses, next, err := collectFiltered(int(limit),
 			func(before int64) ([]model.Stream, error) {
 
 				batch := criteria
@@ -73,7 +73,7 @@ func GetTimeline_Public(serverFactory *server.Factory) func(model.Authorization,
 		}
 
 		// QueryPublic filters and sorts on createDate, so the paging cursors must be createDate too
-		return statuses, streamPageInfo(streams, hasMore), nil
+		return statuses, streamPageInfo(streams, next), nil
 	}
 }
 

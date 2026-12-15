@@ -1,6 +1,7 @@
 package mastodon
 
 import (
+	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/tools/convert"
 	"github.com/benpate/toot/object"
 )
@@ -16,138 +17,162 @@ import (
 // copy and leaves its argument alone, because the same value can sit in a cache or be shared
 // by several responses.
 
+// cleaner holds what the cleaning functions need besides the value itself: the server's own address
+// (e.g. "https://example.com"), used to put the default avatar and header back on an account whose
+// image link had to be dropped.  An empty host leaves such a link blank.
+type cleaner struct {
+	host string
+}
+
 // sanitizeEntity cleans the entities the Mastodon API returns, wherever they are nested.  A value of
-// any other type is returned as it was.
-func sanitizeEntity(value any) any {
+// any other type is returned as it was.  host is this server's address, see cleaner.
+func sanitizeEntity(value any, host string) any {
+	return cleaner{host: host}.clean(value)
+}
+
+// clean is the type switch behind sanitizeEntity
+func (c cleaner) clean(value any) any {
 
 	switch typed := value.(type) {
 
 	case object.Status:
-		return sanitizeStatus(typed)
+		return c.sanitizeStatus(typed)
 
 	case *object.Status:
 		if typed == nil {
 			return typed
 		}
-		result := sanitizeStatus(*typed)
+		result := c.sanitizeStatus(*typed)
 		return &result
 
 	case []object.Status:
-		return sanitizeStatuses(typed)
+		return c.sanitizeStatuses(typed)
 
 	case object.Account:
-		return sanitizeAccount(typed)
+		return c.sanitizeAccount(typed)
 
 	case *object.Account:
 		if typed == nil {
 			return typed
 		}
-		result := sanitizeAccount(*typed)
+		result := c.sanitizeAccount(*typed)
 		return &result
 
 	case []object.Account:
-		return sanitizeAccounts(typed)
+		return c.sanitizeAccounts(typed)
 
 	case object.Notification:
-		return sanitizeNotification(typed)
+		return c.sanitizeNotification(typed)
 
 	case []object.Notification:
 		result := make([]object.Notification, len(typed))
 		for index := range typed {
-			result[index] = sanitizeNotification(typed[index])
+			result[index] = c.sanitizeNotification(typed[index])
 		}
 		return result
 
 	case object.Conversation:
-		return sanitizeConversation(typed)
+		return c.sanitizeConversation(typed)
 
 	case []object.Conversation:
 		result := make([]object.Conversation, len(typed))
 		for index := range typed {
-			result[index] = sanitizeConversation(typed[index])
+			result[index] = c.sanitizeConversation(typed[index])
 		}
 		return result
 
 	case object.Context:
-		typed.Ancestors = sanitizeStatuses(typed.Ancestors)
-		typed.Descendants = sanitizeStatuses(typed.Descendants)
+		typed.Ancestors = c.sanitizeStatuses(typed.Ancestors)
+		typed.Descendants = c.sanitizeStatuses(typed.Descendants)
 		return typed
 
 	case object.Search:
-		typed.Accounts = sanitizeAccounts(typed.Accounts)
-		typed.Statuses = sanitizeStatuses(typed.Statuses)
-		typed.Hashtags = sanitizeTags(typed.Hashtags)
+		typed.Accounts = c.sanitizeAccounts(typed.Accounts)
+		typed.Statuses = c.sanitizeStatuses(typed.Statuses)
+		typed.Hashtags = c.sanitizeTags(typed.Hashtags)
 		return typed
 
 	case []object.Tag:
-		return sanitizeTags(typed)
+		return c.sanitizeTags(typed)
 
 	case object.Tag:
-		return sanitizeTag(typed)
+		return c.sanitizeTag(typed)
+
+	case object.PreviewCard:
+		return c.sanitizeCard(typed)
+
+	case []object.PreviewCard:
+		return sanitizeEach(typed, c.sanitizeCard)
+
+	case object.Translation:
+		typed.Content = convert.MastodonHTML(typed.Content)
+		typed.DetectedSourceLanguage = convert.MastodonText(typed.DetectedSourceLanguage)
+		typed.Provider = convert.MastodonText(typed.Provider)
+		return typed
 
 	case object.Poll:
-		return sanitizePoll(typed)
+		return c.sanitizePoll(typed)
 
 	case *object.Poll:
 		if typed == nil {
 			return typed
 		}
-		result := sanitizePoll(*typed)
+		result := c.sanitizePoll(*typed)
 		return &result
 
 	case object.MediaAttachment:
-		return sanitizeMedia(typed)
+		return c.sanitizeMedia(typed)
 
 	case []object.StatusEdit:
 		result := make([]object.StatusEdit, len(typed))
 		for index := range typed {
-			result[index] = sanitizeStatusEdit(typed[index])
+			result[index] = c.sanitizeStatusEdit(typed[index])
 		}
 		return result
 
 	case object.StatusEdit:
-		return sanitizeStatusEdit(typed)
+		return c.sanitizeStatusEdit(typed)
 
 	case homeEntry:
-		typed.Status = sanitizeStatus(typed.Status)
+		typed.Status = c.sanitizeStatus(typed.Status)
 		return typed
 
 	case []homeEntry:
 		result := make([]homeEntry, len(typed))
 		for index := range typed {
 			result[index] = typed[index]
-			result[index].Status = sanitizeStatus(typed[index].Status)
+			result[index].Status = c.sanitizeStatus(typed[index].Status)
 		}
 		return result
 
 	case collectionWithAccountsEntity:
-		typed.Accounts = sanitizeAccounts(typed.Accounts)
+		typed.Accounts = c.sanitizeAccounts(typed.Accounts)
 		return typed
 
 	case suggestionEntity:
-		typed.Account = sanitizeAccount(typed.Account)
+		typed.Account = c.sanitizeAccount(typed.Account)
 		return typed
 
 	case []suggestionEntity:
 		result := make([]suggestionEntity, len(typed))
 		for index := range typed {
 			result[index] = typed[index]
-			result[index].Account = sanitizeAccount(typed[index].Account)
+			result[index].Account = c.sanitizeAccount(typed[index].Account)
 			if typed[index].Emissary != nil {
 				extension := *typed[index].Emissary
-				extension.RecommendedBy = sanitizeAccounts(extension.RecommendedBy)
+				extension.RecommendedBy = c.sanitizeAccounts(extension.RecommendedBy)
 				result[index].Emissary = &extension
 			}
 		}
 		return result
 
 	case starterPackEntity:
-		return sanitizeStarterPack(typed)
+		return c.sanitizeStarterPack(typed)
 
 	case []starterPackEntity:
 		result := make([]starterPackEntity, len(typed))
 		for index := range typed {
-			result[index] = sanitizeStarterPack(typed[index])
+			result[index] = c.sanitizeStarterPack(typed[index])
 		}
 		return result
 	}
@@ -155,22 +180,22 @@ func sanitizeEntity(value any) any {
 	return value
 }
 
-func sanitizeStarterPack(pack starterPackEntity) starterPackEntity {
+func (c cleaner) sanitizeStarterPack(pack starterPackEntity) starterPackEntity {
 
 	pack.Name = convert.MastodonText(pack.Name)
 	pack.Description = convert.MastodonText(pack.Description)
 	pack.URL = convert.MastodonURL(pack.URL)
-	pack.Accounts = sanitizeAccounts(pack.Accounts)
+	pack.Accounts = c.sanitizeAccounts(pack.Accounts)
 
 	if pack.Account != nil {
-		account := sanitizeAccount(*pack.Account)
+		account := c.sanitizeAccount(*pack.Account)
 		pack.Account = &account
 	}
 
 	return pack
 }
 
-func sanitizeStatuses(statuses []object.Status) []object.Status {
+func (c cleaner) sanitizeStatuses(statuses []object.Status) []object.Status {
 
 	if statuses == nil {
 		return nil
@@ -179,7 +204,7 @@ func sanitizeStatuses(statuses []object.Status) []object.Status {
 	result := make([]object.Status, len(statuses))
 
 	for index := range statuses {
-		result[index] = sanitizeStatus(statuses[index])
+		result[index] = c.sanitizeStatus(statuses[index])
 	}
 
 	return result
@@ -187,31 +212,31 @@ func sanitizeStatuses(statuses []object.Status) []object.Status {
 
 // sanitizeStatus cleans a status and everything attached to it: its author, boosted and quoted
 // statuses, media, poll, card, mentions, tags and emoji.
-func sanitizeStatus(status object.Status) object.Status {
+func (c cleaner) sanitizeStatus(status object.Status) object.Status {
 
 	status.Content = convert.MastodonHTML(status.Content)
 	status.SpoilerText = convert.MastodonText(status.SpoilerText)
 	status.Text = convert.MastodonText(status.Text)
 	status.URL = convert.MastodonURL(status.URL)
-	status.Account = sanitizeAccount(status.Account)
+	status.Account = c.sanitizeAccount(status.Account)
 
-	status.MediaAttachments = sanitizeEach(status.MediaAttachments, sanitizeMedia)
-	status.Emojis = sanitizeEach(status.Emojis, sanitizeEmoji)
-	status.Tags = sanitizeEach(status.Tags, sanitizeStatusTag)
-	status.Mentions = sanitizeEach(status.Mentions, sanitizeMention)
+	status.MediaAttachments = sanitizeEach(status.MediaAttachments, c.sanitizeMedia)
+	status.Emojis = sanitizeEach(status.Emojis, c.sanitizeEmoji)
+	status.Tags = sanitizeEach(status.Tags, c.sanitizeStatusTag)
+	status.Mentions = sanitizeEach(status.Mentions, c.sanitizeMention)
 
 	if status.Reblog != nil {
-		reblog := sanitizeStatus(*status.Reblog)
+		reblog := c.sanitizeStatus(*status.Reblog)
 		status.Reblog = &reblog
 	}
 
 	if status.Poll != nil {
-		poll := sanitizePoll(*status.Poll)
+		poll := c.sanitizePoll(*status.Poll)
 		status.Poll = &poll
 	}
 
 	if status.Card != nil {
-		card := sanitizeCard(*status.Card)
+		card := c.sanitizeCard(*status.Card)
 		status.Card = &card
 	}
 
@@ -219,7 +244,7 @@ func sanitizeStatus(status object.Status) object.Status {
 		quote := *status.Quote
 
 		if quote.QuotedStatus != nil {
-			quoted := sanitizeStatus(*quote.QuotedStatus)
+			quoted := c.sanitizeStatus(*quote.QuotedStatus)
 			quote.QuotedStatus = &quoted
 		}
 
@@ -229,42 +254,42 @@ func sanitizeStatus(status object.Status) object.Status {
 	return status
 }
 
-func sanitizeStatusEdit(edit object.StatusEdit) object.StatusEdit {
+func (c cleaner) sanitizeStatusEdit(edit object.StatusEdit) object.StatusEdit {
 
 	edit.Content = convert.MastodonHTML(edit.Content)
 	edit.SpoilerText = convert.MastodonText(edit.SpoilerText)
-	edit.Account = sanitizeAccount(edit.Account)
-	edit.MediaAttachments = sanitizeEach(edit.MediaAttachments, sanitizeMedia)
-	edit.Emojis = sanitizeEach(edit.Emojis, sanitizeEmoji)
+	edit.Account = c.sanitizeAccount(edit.Account)
+	edit.MediaAttachments = sanitizeEach(edit.MediaAttachments, c.sanitizeMedia)
+	edit.Emojis = sanitizeEach(edit.Emojis, c.sanitizeEmoji)
 
 	if edit.Poll != nil {
-		poll := sanitizePoll(*edit.Poll)
+		poll := c.sanitizePoll(*edit.Poll)
 		edit.Poll = &poll
 	}
 
 	return edit
 }
 
-func sanitizeNotification(notification object.Notification) object.Notification {
+func (c cleaner) sanitizeNotification(notification object.Notification) object.Notification {
 
-	notification.Account = sanitizeAccount(notification.Account)
+	notification.Account = c.sanitizeAccount(notification.Account)
 
 	if notification.Status != nil {
-		status := sanitizeStatus(*notification.Status)
+		status := c.sanitizeStatus(*notification.Status)
 		notification.Status = &status
 	}
 
 	return notification
 }
 
-func sanitizeConversation(conversation object.Conversation) object.Conversation {
+func (c cleaner) sanitizeConversation(conversation object.Conversation) object.Conversation {
 
-	conversation.Accounts = sanitizeAccounts(conversation.Accounts)
-	conversation.LastStatus = sanitizeStatus(conversation.LastStatus)
+	conversation.Accounts = c.sanitizeAccounts(conversation.Accounts)
+	conversation.LastStatus = c.sanitizeStatus(conversation.LastStatus)
 	return conversation
 }
 
-func sanitizeAccounts(accounts []object.Account) []object.Account {
+func (c cleaner) sanitizeAccounts(accounts []object.Account) []object.Account {
 
 	if accounts == nil {
 		return nil
@@ -273,14 +298,14 @@ func sanitizeAccounts(accounts []object.Account) []object.Account {
 	result := make([]object.Account, len(accounts))
 
 	for index := range accounts {
-		result[index] = sanitizeAccount(accounts[index])
+		result[index] = c.sanitizeAccount(accounts[index])
 	}
 
 	return result
 }
 
 // sanitizeAccount cleans a profile: names, bio, profile fields, emoji, and every link
-func sanitizeAccount(account object.Account) object.Account {
+func (c cleaner) sanitizeAccount(account object.Account) object.Account {
 
 	account.Username = convert.MastodonText(account.Username)
 	account.Acct = convert.MastodonText(account.Acct)
@@ -292,34 +317,39 @@ func sanitizeAccount(account object.Account) object.Account {
 	account.Header = convert.MastodonURL(account.Header)
 	account.HeaderStatic = convert.MastodonURL(account.HeaderStatic)
 
+	// A blank image fails a whole timeline in Ice Cubes, so a link that was dropped gets the default back
+	if c.host != "" {
+		account = model.WithMastodonDefaultImages(account, c.host)
+	}
+
 	account.Fields = sanitizeEach(account.Fields, func(field object.AccountField) object.AccountField {
 		field.Name = convert.MastodonText(field.Name)
 		field.Value = convert.MastodonHTML(field.Value)
 		return field
 	})
 
-	account.Emojis = sanitizeEach(account.Emojis, sanitizeEmoji)
+	account.Emojis = sanitizeEach(account.Emojis, c.sanitizeEmoji)
 
 	if account.Moved != nil {
-		moved := sanitizeAccount(*account.Moved)
+		moved := c.sanitizeAccount(*account.Moved)
 		account.Moved = &moved
 	}
 
 	return account
 }
 
-func sanitizePoll(poll object.Poll) object.Poll {
+func (c cleaner) sanitizePoll(poll object.Poll) object.Poll {
 
 	poll.Options = sanitizeEach(poll.Options, func(option object.PollOption) object.PollOption {
 		option.Title = convert.MastodonText(option.Title)
 		return option
 	})
 
-	poll.Emojis = sanitizeEach(poll.Emojis, sanitizeEmoji)
+	poll.Emojis = sanitizeEach(poll.Emojis, c.sanitizeEmoji)
 	return poll
 }
 
-func sanitizeMedia(media object.MediaAttachment) object.MediaAttachment {
+func (c cleaner) sanitizeMedia(media object.MediaAttachment) object.MediaAttachment {
 
 	media.Description = convert.MastodonText(media.Description)
 	media.URL = convert.MastodonURL(media.URL)
@@ -328,7 +358,7 @@ func sanitizeMedia(media object.MediaAttachment) object.MediaAttachment {
 	return media
 }
 
-func sanitizeCard(card object.PreviewCard) object.PreviewCard {
+func (c cleaner) sanitizeCard(card object.PreviewCard) object.PreviewCard {
 
 	card.Title = convert.MastodonText(card.Title)
 	card.Description = convert.MastodonText(card.Description)
@@ -347,7 +377,7 @@ func sanitizeCard(card object.PreviewCard) object.PreviewCard {
 		author.URL = convert.MastodonURL(author.URL)
 
 		if author.Account != nil {
-			account := sanitizeAccount(*author.Account)
+			account := c.sanitizeAccount(*author.Account)
 			author.Account = &account
 		}
 
@@ -357,7 +387,7 @@ func sanitizeCard(card object.PreviewCard) object.PreviewCard {
 	return card
 }
 
-func sanitizeEmoji(emoji object.CustomEmoji) object.CustomEmoji {
+func (c cleaner) sanitizeEmoji(emoji object.CustomEmoji) object.CustomEmoji {
 
 	emoji.ShortCode = convert.MastodonText(emoji.ShortCode)
 	emoji.Category = convert.MastodonText(emoji.Category)
@@ -366,14 +396,14 @@ func sanitizeEmoji(emoji object.CustomEmoji) object.CustomEmoji {
 	return emoji
 }
 
-func sanitizeStatusTag(tag object.StatusTag) object.StatusTag {
+func (c cleaner) sanitizeStatusTag(tag object.StatusTag) object.StatusTag {
 
 	tag.Name = convert.MastodonText(tag.Name)
 	tag.URL = convert.MastodonURL(tag.URL)
 	return tag
 }
 
-func sanitizeMention(mention object.StatusMention) object.StatusMention {
+func (c cleaner) sanitizeMention(mention object.StatusMention) object.StatusMention {
 
 	mention.Username = convert.MastodonText(mention.Username)
 	mention.Acct = convert.MastodonText(mention.Acct)
@@ -381,7 +411,7 @@ func sanitizeMention(mention object.StatusMention) object.StatusMention {
 	return mention
 }
 
-func sanitizeTags(tags []object.Tag) []object.Tag {
+func (c cleaner) sanitizeTags(tags []object.Tag) []object.Tag {
 
 	if tags == nil {
 		return nil
@@ -390,13 +420,13 @@ func sanitizeTags(tags []object.Tag) []object.Tag {
 	result := make([]object.Tag, len(tags))
 
 	for index := range tags {
-		result[index] = sanitizeTag(tags[index])
+		result[index] = c.sanitizeTag(tags[index])
 	}
 
 	return result
 }
 
-func sanitizeTag(tag object.Tag) object.Tag {
+func (c cleaner) sanitizeTag(tag object.Tag) object.Tag {
 
 	tag.Name = convert.MastodonText(tag.Name)
 	tag.URL = convert.MastodonURL(tag.URL)

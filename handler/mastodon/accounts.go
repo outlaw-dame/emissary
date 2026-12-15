@@ -542,7 +542,7 @@ func GetAccount_Statuses(serverFactory *server.Factory) func(model.Authorization
 
 		limit := pageLimit(t.Limit)
 
-		streams, statuses, hasMore, err := collectFiltered(int(limit),
+		streams, statuses, next, err := collectFiltered(int(limit),
 			func(before int64) ([]model.Stream, error) {
 
 				batch := criteria
@@ -565,7 +565,7 @@ func GetAccount_Statuses(serverFactory *server.Factory) func(model.Authorization
 
 		// QueryByUser filters and sorts on createDate, so the paging cursors must be
 		// createDate too -- Stream.GetRank() is its "rank", which getPageInfo would use.
-		return statuses, streamPageInfo(streams, hasMore), nil
+		return statuses, streamPageInfo(streams, next), nil
 	}
 }
 

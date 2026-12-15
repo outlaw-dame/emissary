@@ -182,6 +182,14 @@ func main() {
 		// Add routes for standard web server
 		makeStandardRoutes(serverFactory, e)
 
+		// Now that domains are known, the Mastodon API can name this server in the images it fills in
+		e.JSONSerializer = mastodon.JSONSerializer{Host: func(request *http.Request) string {
+			if domain, err := serverFactory.ByHostname(serverFactory.Hostname(request)); err == nil {
+				return domain.Host()
+			}
+			return ""
+		}}
+
 		// Prepare HTTP and HTTPS servers using the new configuration
 		go startHTTP(serverFactory, e)
 		go startHTTPS(serverFactory, e)

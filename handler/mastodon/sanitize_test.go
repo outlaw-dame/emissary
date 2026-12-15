@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/EmissarySocial/emissary/model"
 	"github.com/benpate/toot/object"
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
@@ -80,7 +81,7 @@ func encode(t *testing.T, value any) string {
 
 	t.Helper()
 
-	result, err := json.Marshal(sanitizeEntity(value))
+	result, err := json.Marshal(sanitizeEntity(value, ""))
 	require.NoError(t, err)
 
 	// JSON escapes < and >, so decode the strings before looking at them
@@ -153,7 +154,7 @@ func TestSanitizeStatus_KeepsGoodContent(t *testing.T) {
 		Mentions:         []object.StatusMention{{ID: "a", Username: "alice", Acct: "alice@example.com", URL: "https://example.com/@alice"}},
 	}
 
-	result := sanitizeStatus(status)
+	result := cleaner{}.sanitizeStatus(status)
 
 	require.Equal(t, status, result)
 }
@@ -164,7 +165,7 @@ func TestSanitizeStatus_DoesNotChangeItsInput(t *testing.T) {
 	reblog := hostileStatus()
 	status.Reblog = &reblog
 
-	_ = sanitizeStatus(status)
+	_ = cleaner{}.sanitizeStatus(status)
 
 	require.Equal(t, hostileStatus().Content, status.Content)
 	require.Equal(t, evilText, status.MediaAttachments[0].Description)
@@ -178,14 +179,14 @@ func TestSanitizeStatus_DoesNotChangeItsInput(t *testing.T) {
 func TestSanitizeEntity_LeavesOtherValuesAlone(t *testing.T) {
 
 	value := map[string]string{"error": "<b>kept</b>"}
-	require.Equal(t, value, sanitizeEntity(value))
-	require.Nil(t, sanitizeEntity(nil))
+	require.Equal(t, value, sanitizeEntity(value, ""))
+	require.Nil(t, sanitizeEntity(nil, ""))
 }
 
 // Nil slices stay nil so toot's NonNullSlice still writes them as []
 func TestSanitizeStatus_KeepsEmptySlicesEmpty(t *testing.T) {
 
-	result := sanitizeStatus(object.Status{})
+	result := cleaner{}.sanitizeStatus(object.Status{})
 	encoded, err := json.Marshal(result)
 	require.NoError(t, err)
 	require.Contains(t, string(encoded), `"media_attachments":[]`)
@@ -221,7 +222,94 @@ func TestJSONSerializer_CleansRemoteText(t *testing.T) {
 // The streaming API encodes through marshalJSON, so it is cleaned too
 func TestMarshalJSON_CleansRemoteText(t *testing.T) {
 
-	result, err := marshalJSON(object.Notification{Account: hostileAccount(), Status: &object.Status{Content: evilHTML}})
+	result, err := marshalJSON(object.Notification{Account: hostileAccount(), Status: &object.Status{Content: evilHTML}}, "")
 	require.NoError(t, err)
 	requireClean(t, string(result))
+}
+
+// A hostile or relative image link is dropped, and the account gets the server's default image in its
+// place, because a blank avatar or header makes Ice Cubes fail the whole timeline
+func TestSanitizeEntity_KeepsAccountImagesNonEmpty(t *testing.T) {
+
+	const host = "https://example.com"
+
+	for name, value := range map[string]any{
+		"account":       hostileAccount(),
+		"account list":  []object.Account{hostileAccount()},
+		"status author": object.Status{Account: hostileAccount()},
+		"notification":  object.Notification{Account: hostileAccount()},
+	} {
+		t.Run(name, func(t *testing.T) {
+
+			encoded, err := json.Marshal(sanitizeEntity(value, host))
+			require.NoError(t, err)
+
+			body := string(encoded)
+			require.NotContains(t, body, `"avatar":""`)
+			require.NotContains(t, body, `"avatar_static":""`)
+			require.NotContains(t, body, `"header":""`)
+			require.NotContains(t, body, `"header_static":""`)
+			require.Contains(t, body, host+model.MastodonDefaultAvatarPath)
+			require.Contains(t, body, host+model.MastodonDefaultHeaderPath)
+			requireClean(t, body)
+		})
+	}
+
+	// A real image is never replaced
+	account := hostileAccount()
+	account.Avatar = "https://cdn.example.net/me.png"
+	result := sanitizeEntity(account, host).(object.Account)
+	require.Equal(t, "https://cdn.example.net/me.png", result.Avatar)
+
+	// With no host to name, the link is dropped and left blank rather than guessed
+	result = sanitizeEntity(hostileAccount(), "").(object.Account)
+	require.Equal(t, "", result.Header)
+}
+
+// The serializer names the server through its Host function, and without one leaves images as they were
+func TestJSONSerializer_RestoresDefaultImages(t *testing.T) {
+
+	serializer := JSONSerializer{Host: func(*http.Request) string { return "https://example.com" }}
+
+	e := echo.New()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/accounts/a", nil)
+	recorder := httptest.NewRecorder()
+	ctx := e.NewContext(request, recorder)
+	ctx.SetPath("/api/v1/accounts/:id")
+
+	require.NoError(t, serializer.Serialize(ctx, hostileAccount(), ""))
+	require.Contains(t, recorder.Body.String(), "https://example.com"+model.MastodonDefaultAvatarPath)
+	require.NotContains(t, recorder.Body.String(), `"avatar":""`)
+}
+
+// Plain text is decoded one level, so an escaped entity in a name shows as the text it spells
+// and never turns into markup that a second decode would create
+func TestSanitizeEntity_TextIsDecodedOnce(t *testing.T) {
+
+	for input, want := range map[string]string{
+		"&amp;lt;img&gt;":  "&lt;img>",
+		"a &amp;amp; b":    "a &amp; b",
+		"Fish &amp; Chips": "Fish & Chips",
+	} {
+		account := sanitizeEntity(object.Account{DisplayName: input}, "").(object.Account)
+		require.Equal(t, want, account.DisplayName, input)
+	}
+}
+
+// A card from a trends route, and a translation, are cleaned like every other entity
+func TestSanitizeEntity_CardAndTranslation(t *testing.T) {
+
+	card := sanitizeEntity(object.PreviewCard{Title: evilText, Description: evilText, HTML: evilHTML, URL: evilURL, Image: evilURL}, "").(object.PreviewCard)
+	require.Equal(t, "name", card.Title)
+	require.Equal(t, "", card.URL)
+	require.Equal(t, "", card.Image)
+	require.Equal(t, "<p>hi</p>x", card.HTML, "the script and image go, and a link with an unsafe address keeps only its text")
+
+	cards := sanitizeEntity([]object.PreviewCard{{Title: evilText}}, "").([]object.PreviewCard)
+	require.Equal(t, "name", cards[0].Title)
+
+	translation := sanitizeEntity(object.Translation{Content: evilHTML, Provider: evilText}, "").(object.Translation)
+	require.NotContains(t, translation.Content, "script")
+	require.NotContains(t, translation.Content, "onerror")
+	require.Equal(t, "name", translation.Provider)
 }
