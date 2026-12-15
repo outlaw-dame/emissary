@@ -385,6 +385,47 @@ func TestRecommendationFollowMoveRun_OnlyAVerifiedMoveActs(t *testing.T) {
 		require.Len(t, world.rows(world.owners["paper"], world.actors.new), 1)
 	})
 
+	// The new account is a User of this server: its document is the one User.GetJSONLD publishes
+	t.Run("RealMoveToAUserThatListsTheOldAccount", func(t *testing.T) {
+		world := newMoveWorld(t)
+		world.owner("paper")
+		world.listed("paper", 6, "note", nil)
+
+		target := localUser(world.actors.new)
+		target.AlsoKnownAs = []string{world.actors.old}
+		world.actors.fed.serve("/users/new", onTheWire(t, target))
+
+		require.NoError(t, run(world))
+		require.Empty(t, world.rows(world.owners["paper"], world.actors.old))
+		require.Len(t, world.rows(world.owners["paper"], world.actors.new), 1)
+	})
+
+	t.Run("UserThatDoesNotListTheOldAccountMovesNothing", func(t *testing.T) {
+		world := newMoveWorld(t)
+		world.owner("paper")
+		world.listed("paper", 6, "", nil)
+
+		world.actors.fed.serve("/users/new", onTheWire(t, localUser(world.actors.new)))
+
+		require.True(t, derp.IsForbidden(run(world)))
+		unchanged(t, world)
+	})
+
+	// An account that lists someone else's address as an alias does not take that account's rows
+	t.Run("UserThatListsAVictimWhoNeverMovedMovesNothing", func(t *testing.T) {
+		world := newMoveWorld(t)
+		world.owner("paper")
+		world.listed("paper", 6, "", nil)
+
+		world.actors.serveOld("")
+		attacker := localUser(world.actors.new)
+		attacker.AlsoKnownAs = []string{world.actors.old}
+		world.actors.fed.serve("/users/new", onTheWire(t, attacker))
+
+		require.True(t, derp.IsForbidden(run(world)))
+		unchanged(t, world)
+	})
+
 	t.Run("OnlyTheOldAccountSaysSo", func(t *testing.T) {
 		world := newMoveWorld(t)
 		world.owner("paper")

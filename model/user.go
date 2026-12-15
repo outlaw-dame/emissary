@@ -54,6 +54,7 @@ type User struct {
 	Data                 mapof.String               `json:"data"                 bson:"data"`                         // Custom profile data that can be stored with this User.
 	ProfileFingerprint   string                     `json:"profileFingerprint"   bson:"profileFingerprint"`           // Hash of the last-saved actor document (GetJSONLD). User.Save compares it to detect profile changes that must federate as an ActivityPub Update.
 	MovedTo              string                     `json:"movedTo"              bson:"movedTo,omitempty"`            // If present, this user has been moved to a new URL, and cannot sign in to this profile anymore.
+	AlsoKnownAs          sliceof.String             `json:"alsoKnownAs"          bson:"alsoKnownAs,omitempty"`        // Other accounts that this user says are also them (the old accounts this one is moved from), at most UserAlsoKnownAsMax.  Published on the actor, and it grants nothing until that account's own movedTo agrees.
 	FollowerCount        int                        `json:"followerCount"        bson:"followerCount"`                // Number of followers for this user
 	FollowingCount       int                        `json:"followingCount"       bson:"followingCount"`               // Number of actors that this user is following
 	RuleCount            int                        `json:"ruleCount"            bson:"ruleCount"`                    // Number of rules (blocks) that this user has implemented
@@ -420,6 +421,21 @@ func (user User) GetJSONLD() mapof.Any {
 	if user.IsPublication() && user.HasFeaturedCollection {
 		result[PropertyFeaturedCollections] = user.ActivityPubFeaturedCollectionsURL()
 		result[vocab.AtContext] = append(result[vocab.AtContext].(sliceof.Any), ContextFeaturedCollectionsTerm)
+	}
+
+	// A Move needs both accounts to agree: the new account lists the old in alsoKnownAs, and the old account
+	// names the new in movedTo.  Both are published only when set, so every other actor document (and its
+	// fingerprint) is what it was before.
+	if user.AlsoKnownAs.NotEmpty() {
+		result[PropertyAlsoKnownAs] = append([]string(nil), user.AlsoKnownAs...)
+	}
+
+	if user.MovedTo != "" {
+		result[PropertyMovedTo] = user.MovedTo
+	}
+
+	if user.AlsoKnownAs.NotEmpty() || (user.MovedTo != "") {
+		result[vocab.AtContext] = append(result[vocab.AtContext].(sliceof.Any), ContextMoveTerms)
 	}
 
 	if imageURL := user.ActivityPubImageURL(); imageURL != "" {

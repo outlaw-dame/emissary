@@ -119,9 +119,11 @@ func TestRecommendedActors_Local(t *testing.T) {
 
 	writer := newRecommendTestUser("writer", model.AccountTypeJournalist)
 	writer.IconID = primitive.NewObjectID()
+	writer.IsIndexable = true
 
 	actor := localRecommendedActor(&writer)
 	require.False(t, actor.IsOptedOut)
+	require.False(t, actor.IsNotRead)
 	require.False(t, actor.IsIneligible)
 	require.False(t, actor.IsUnverified)
 	require.Equal(t, "writer", actor.Name)
@@ -134,6 +136,15 @@ func TestRecommendedActors_Local(t *testing.T) {
 	private := writer
 	private.IsPublic = false
 	require.True(t, localRecommendedActor(&private).IsOptedOut)
+
+	// RULE: A User who keeps search indexing off is still listed (not opted out, not ineligible), but the reader
+	// skips them, so the actor is marked for the owner to be told
+	notIndexable := writer
+	notIndexable.IsIndexable = false
+	flags := localRecommendedActor(&notIndexable)
+	require.True(t, flags.IsNotRead)
+	require.False(t, flags.IsOptedOut)
+	require.False(t, flags.IsIneligible)
 
 	// RULE: Only publications are recommended, so one that stops being a publication is hidden
 	standard := writer
@@ -292,4 +303,43 @@ func TestNotifyRecommend_Notification(t *testing.T) {
 
 	require.Equal(t, "Who we read", plainText(recommendsName(&owner)))
 	require.Equal(t, "Recommends", recommendsName(&recipient))
+}
+
+// TestCheckRecommendable_NotIndexableLocalUser pins that a local User who keeps search indexing off (the default)
+// can still be added to a list.  Hiding them would drop every existing listing at once, because `isIndexable` is
+// a plain bool with no "never set" state; they are flagged for the owner instead (see NotReadReason).
+func TestCheckRecommendable_NotIndexableLocalUser(t *testing.T) {
+
+	owner := newRecommendTestUser("owner", model.AccountTypeWriter)
+	writer := newRecommendTestUser("writer", model.AccountTypeJournalist)
+	writer.IsIndexable = false
+
+	target := recommendTarget{ActorID: writer.ProfileURL, LocalUser: &writer}
+	require.NoError(t, checkRecommendable(&owner, target))
+}
+
+// TestVisibleRecommendations_NotReadIsForTheOwnerOnly tells only the owner that a listed member is not read
+func TestVisibleRecommendations_NotReadIsForTheOwnerOnly(t *testing.T) {
+
+	rows := []model.Recommendation{{ActorID: "https://local.example/@quiet"}}
+	actors := map[string]recommendedActor{"https://local.example/@quiet": {IsNotRead: true}}
+
+	owner := visibleRecommendations(rows, actors, true)
+	require.Len(t, owner, 1)
+	require.True(t, owner[0].IsNotRead)
+	require.False(t, owner[0].IsHidden())
+	require.NotEmpty(t, owner[0].NotReadReason())
+
+	others := visibleRecommendations(rows, actors, false)
+	require.Len(t, others, 1, "the row is still listed for everyone")
+	require.False(t, others[0].IsNotRead, "nobody but the owner is told")
+	require.Equal(t, "", others[0].NotReadReason())
+}
+
+// TestRecommendationItem_NotReadReason words the notice for the owner, and stays quiet for a row that is read or hidden
+func TestRecommendationItem_NotReadReason(t *testing.T) {
+
+	require.Equal(t, "", model.RecommendationItem{}.NotReadReason())
+	require.Contains(t, model.RecommendationItem{IsNotRead: true}.NotReadReason(), "not read into saved Collections")
+	require.Equal(t, "", model.RecommendationItem{IsNotRead: true, IsOptedOut: true}.NotReadReason(), "a hidden row already has its own reason")
 }

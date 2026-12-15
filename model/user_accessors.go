@@ -37,6 +37,7 @@ func UserSchema() schema.Element {
 			"notificationChannels": schema.Array{Items: schema.String{Enum: AllNotificationChannels()}},
 			"data":                 schema.Object{Wildcard: schema.String{MaxLength: 4096}},
 			"movedTo":              schema.String{Format: "url"},
+			"alsoKnownAs":          schema.Array{Items: schema.String{Format: "url", MaxLength: UserAlsoKnownAsMaxLength}, MaxLength: UserAlsoKnownAsMax},
 			"followerCount":        schema.Integer{},
 			"followingCount":       schema.Integer{},
 			"ruleCount":            schema.Integer{},
@@ -220,6 +221,9 @@ func (user *User) GetPointer(name string) (any, bool) {
 
 	case "movedTo":
 		return &user.MovedTo, true
+
+	case "alsoKnownAs":
+		return &user.AlsoKnownAs, true
 
 	case "hashtags":
 		return &user.Hashtags, true

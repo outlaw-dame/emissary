@@ -40,7 +40,7 @@ func TestIncludesHead_NoIndex(t *testing.T) {
 	heads := map[string]string{
 		"theme-default": emissaryTemplates + "/theme-default/includes-head.html",
 		"theme-minimal": emissaryTemplates + "/theme-minimal/includes-head.html",
-		"qwerty-theme":  "../../qwertylicious/qwerty-theme/includes-head.html",
+		"qwerty-theme":  siblingPath("qwertylicious", "qwerty-theme", "includes-head.html"),
 	}
 
 	for name, filename := range heads {
@@ -49,7 +49,7 @@ func TestIncludesHead_NoIndex(t *testing.T) {
 			content, err := os.ReadFile(filename)
 
 			if os.IsNotExist(err) {
-				t.Skipf("%s is not checked out", filename)
+				skipMissingSibling(t, filename)
 			}
 
 			require.NoError(t, err)

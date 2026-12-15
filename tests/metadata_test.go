@@ -16,7 +16,7 @@ import (
 func TestMetadata_BandwagonYear(t *testing.T) {
 
 	// BUG-258: all three rules read a field that nothing writes, so every download had no year
-	group := loadGroup(t, templateGroup{Name: "bandwagon", Locations: []string{emissaryTemplates, "../../bandwagon"}})
+	group := loadGroup(t, templateGroup{Name: "bandwagon", Locations: []string{emissaryTemplates, siblingPath("bandwagon")}})
 
 	parent := model.NewStream()
 	parent.Data = mapof.Any{"releaseDate": "2025-09-27"}

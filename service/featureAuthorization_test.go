@@ -80,6 +80,15 @@ func TestDecideFeatureRequest(t *testing.T) {
 	private.IsPublic = false
 	require.False(t, decideFeatureRequest(&private, false))
 
+	// RULE: Search indexing is not part of consent.  A User who keeps `isIndexable` off (the default) is still
+	// listed on Recommends lists, so they may accept a FeatureRequest and hold a stamp.  Their posts are not read
+	// into saved Collections (see model.RecommendationItem.NotReadReason), which is a separate matter.
+	for _, indexable := range []bool{false, true} {
+		candidate := user
+		candidate.IsIndexable = indexable
+		require.True(t, decideFeatureRequest(&candidate, false), "isIndexable=%v", indexable)
+	}
+
 	// RULE: The answer matches the policy the actor publishes, in every case
 	for _, candidate := range []model.User{user, notDiscoverable} {
 		published := model.FeaturePolicyOf(streams.NewDocument(map[string]any(candidate.GetJSONLD())))

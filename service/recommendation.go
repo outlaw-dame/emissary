@@ -208,6 +208,7 @@ type recommendedActor struct {
 	IsOptedOut   bool
 	IsIneligible bool
 	IsUnverified bool
+	IsNotRead    bool // A local User whose `isIndexable` is off: still listed, never read.  Only the owner is told
 	Name         string
 	IconURL      string
 }
@@ -240,7 +241,7 @@ func (service *Recommendation) recommendedActors(session data.Session, rows []mo
 	if len(localIDs) > 0 {
 
 		users, err := service.userService.Query(session, exp.In("profileUrl", localIDs),
-			option.Fields("_id", "profileUrl", "noRecommend", "isPublic", "accountType", "movedTo", "displayName", "iconId"),
+			option.Fields("_id", "profileUrl", "noRecommend", "isPublic", "isIndexable", "accountType", "movedTo", "displayName", "iconId"),
 		)
 
 		if err != nil {
@@ -279,6 +280,7 @@ func localRecommendedActor(user *model.User) recommendedActor {
 	return recommendedActor{
 		IsOptedOut:   user.NoRecommend || !user.IsPublic,
 		IsIneligible: !user.IsPublication() || (user.MovedTo != ""), // RULE: A moved account is no longer who the list pointed at
+		IsNotRead:    !user.IsIndexable,                             // RULE: Listed, but the Collection reader treats `indexable: false` as withdrawn, so say so (to the owner only)
 		Name:         user.DisplayName,
 		IconURL:      user.ActivityPubIconURL(),
 	}
@@ -814,6 +816,7 @@ func visibleRecommendations(rows []model.Recommendation, actors map[string]recom
 			IsOptedOut:     actor.IsOptedOut,
 			IsIneligible:   actor.IsIneligible,
 			IsUnverified:   actor.IsUnverified || !known,
+			IsNotRead:      viewerIsOwner && actor.IsNotRead, // RULE: Only the owner is told; no other viewer learns a setting of the member's
 			ActorName:      actor.Name,
 			ActorIconURL:   actor.IconURL,
 		}

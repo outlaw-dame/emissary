@@ -73,6 +73,7 @@ type factoryTest struct {
 	t        *testing.T
 	domain   *service.Factory
 	database *mongo.Database
+	cache    *mongo.Database // the shared ActivityPub document cache
 }
 
 // newFactoryTest boots a server with one domain on the local replica set.  It skips when there is no MongoDB,
@@ -154,7 +155,7 @@ func newFactoryTest(t *testing.T) *factoryTest {
 		return false
 	}, 60*time.Second, 200*time.Millisecond, "the domain never finished its upgrade")
 
-	return &factoryTest{t: t, domain: domain, database: client.Database(domainName)}
+	return &factoryTest{t: t, domain: domain, database: client.Database(domainName), cache: client.Database(commonName)}
 }
 
 // spooledSession opens a session whose post-commit tasks are kept instead of queued, so a test can read what a
