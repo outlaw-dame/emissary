@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/EmissarySocial/emissary/model"
+	"github.com/benpate/toot/object"
 	"github.com/benpate/toot/txn"
+	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
@@ -297,4 +299,122 @@ func mastodonHomeIDs(t *testing.T, test followTestServer, user model.Authorizati
 	}
 
 	return result
+}
+
+// hostileRemote serves an actor and a post that carry a payload in every field a client shows, and returns
+// the URLs of both
+func hostileRemote(t *testing.T) (string, string) {
+
+	t.Helper()
+
+	var base string
+
+	remote := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+
+		writer.Header().Set("Content-Type", "application/activity+json")
+
+		var document map[string]any
+
+		switch request.URL.Path {
+
+		case "/users/mallory":
+			document = map[string]any{
+				"id":                base + "/users/mallory",
+				"type":              "Person",
+				"preferredUsername": "mallory",
+				"name":              `Mallory<script>alert("name")</script>`,
+				"summary":           `<p>bio</p><iframe src="https://evil.example"></iframe>`,
+				"url":               "javascript:alert('url')",
+				"icon":              map[string]any{"type": "Image", "url": "javascript:alert('icon')"},
+				"inbox":             base + "/users/mallory/inbox",
+				"outbox":            base + "/users/mallory/outbox",
+			}
+
+		case "/posts/1":
+			document = map[string]any{
+				"id":           base + "/posts/1",
+				"type":         "Note",
+				"attributedTo": base + "/users/mallory",
+				"published":    "2026-09-18T09:00:00Z",
+				"to":           []string{"https://www.w3.org/ns/activitystreams#Public"},
+				"summary":      `<b>cw</b><script>alert("cw")</script>`,
+				"content": `<p>hello<br>world <a href="` + base + `/tags/go" class="mention hashtag" rel="tag">#<span>go</span></a></p>` +
+					`<script>alert("content")</script><img src=x onerror="alert('img')"><a href="javascript:alert('link')">x</a>` +
+					`<svg onload="alert('svg')"></svg><style>p{}</style>`,
+				"tag":        []any{map[string]any{"type": "Hashtag", "name": "#go", "href": base + "/tags/go"}},
+				"attachment": []any{map[string]any{"type": "Document", "mediaType": "image/png", "url": base + "/m.png", "name": `alt<script>alert("alt")</script>`}},
+			}
+
+		default:
+			writer.WriteHeader(http.StatusNotFound)
+			return
+		}
+
+		document["@context"] = "https://www.w3.org/ns/activitystreams"
+		_ = json.NewEncoder(writer).Encode(document)
+	}))
+
+	t.Cleanup(remote.Close)
+	base = remote.URL
+
+	return base + "/users/mallory", base + "/posts/1"
+}
+
+// Both home routes clean what a remote server sent before it reaches the client
+func TestHomeTimelines_CleanRemoteContent(t *testing.T) {
+
+	test := newFollowTestServer(t)
+	alice := test.newUser(t, "alice")
+	actorURL, postURL := hostileRemote(t)
+
+	session, cancel, err := test.domain.Session(10 * time.Second)
+	require.NoError(t, err)
+	defer cancel()
+
+	newsItem := model.NewNewsItem()
+	newsItem.UserID = alice.UserID
+	newsItem.URL = postURL
+	newsItem.Origin.URL = actorURL
+	newsItem.Origin.Type = model.OriginTypePrimary
+	newsItem.PublishDate = time.Now().Unix()
+	require.NoError(t, test.domain.NewsFeed().Save(session, &newsItem, "test"))
+
+	// GET /api/v1/timelines/home is served by toot-echo, which hands the result to echo's serializer
+	statuses, _, err := GetTimeline_Home(test.server)(alice, txn.GetTimeline_Home{Host: test.hostname})
+	require.NoError(t, err)
+	require.Len(t, statuses, 1)
+	require.Contains(t, statuses[0].Content, "<img", "the post is handed over with the markup it arrived with")
+
+	recorder := httptest.NewRecorder()
+	ctx := echo.New().NewContext(httptest.NewRequest(http.MethodGet, "/api/v1/timelines/home", nil), recorder)
+	ctx.SetPath("/api/v1/timelines/home")
+	require.NoError(t, JSONSerializer{}.Serialize(ctx, statuses, ""))
+
+	bodies := map[string]string{
+		"/api/v1/timelines/home":          recorder.Body.String(),
+		"/api/v1/emissary/timelines/home": test.emissaryHome(test.tokenFor(t, alice, "read"), "").Body.String(),
+	}
+
+	for route, body := range bodies {
+		t.Run(route, func(t *testing.T) {
+
+			requireClean(t, body)
+			require.NotContains(t, body, "<svg")
+			require.NotContains(t, body, "<style")
+
+			var entries []object.Status
+			require.NoError(t, json.Unmarshal([]byte(body), &entries))
+			require.Len(t, entries, 1)
+
+			status := entries[0]
+			require.Regexp(t, `^<p>hello<br/?>world `, status.Content)
+			require.Contains(t, status.Content, `class="mention hashtag"`)
+			require.Contains(t, status.Content, `rel="tag nofollow noreferrer noopener"`)
+			require.Equal(t, "cw", status.SpoilerText)
+			require.Equal(t, "Mallory", status.Account.DisplayName)
+			require.Contains(t, status.Account.Note, "bio")
+			require.Len(t, status.MediaAttachments, 1)
+			require.Equal(t, "alt", status.MediaAttachments[0].Description)
+		})
+	}
 }

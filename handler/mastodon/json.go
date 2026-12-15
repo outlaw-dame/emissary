@@ -38,10 +38,10 @@ func NullHiddenPollCounts(body []byte) []byte {
 	return hiddenPollCount.ReplaceAll(body, []byte(`"votes_count":${1}null${2}`))
 }
 
-// marshalJSON encodes a value for the Mastodon API, with hidden poll counts as null
+// marshalJSON encodes a value for the Mastodon API, cleaned of unsafe remote text, with hidden poll counts as null
 func marshalJSON(value any) ([]byte, error) {
 
-	result, err := json.Marshal(value)
+	result, err := json.Marshal(sanitizeEntity(value))
 
 	if err != nil {
 		return nil, err
@@ -57,7 +57,8 @@ type JSONSerializer struct {
 	echo.DefaultJSONSerializer
 }
 
-// Serialize encodes the value as echo does, then, on an /api/ route, nulls any hidden poll count
+// Serialize encodes the value as echo does, then, on an /api/ route, cleans remote text first and
+// nulls any hidden poll count afterwards
 func (serializer JSONSerializer) Serialize(ctx echo.Context, value any, indent string) error {
 
 	if !isMastodonAPIPath(ctx) {
@@ -71,7 +72,7 @@ func (serializer JSONSerializer) Serialize(ctx echo.Context, value any, indent s
 		encoder.SetIndent("", indent)
 	}
 
-	if err := encoder.Encode(value); err != nil {
+	if err := encoder.Encode(sanitizeEntity(value)); err != nil {
 		return err
 	}
 

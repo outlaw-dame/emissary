@@ -648,7 +648,7 @@ func remapRemoteStatus(status object.Status) (object.Status, bool) {
 	}
 
 	status.ID = model.EncodeRemoteStatusID(status.URI)
-	status.Content = convert.SanitizeHTML(status.Content)
+	status.Content = convert.MastodonHTML(status.Content)
 	status.MediaAttachments = safeMediaAttachments(status.MediaAttachments)
 
 	status.Account = remapRemoteAccount(status.Account)
@@ -747,7 +747,7 @@ func remapRemoteAccount(account object.Account) object.Account {
 
 	account.ID = model.EncodeRemoteAccountID(account.URL)
 	account.Acct = acctWithHost(account.Acct, account.URL)
-	account.Note = convert.SanitizeHTML(account.Note)
+	account.Note = convert.MastodonHTML(account.Note)
 
 	return account
 }
