@@ -24,7 +24,6 @@ func (test followTestServer) newPublication(t *testing.T, username string, disco
 	user.EmailAddress = username + "@example.test"
 	user.AccountType = model.AccountTypeOrganization
 	user.IsPublic = true
-	user.IsIndexable = true
 	user.IsDiscoverable = discoverable
 	require.NoError(t, test.domain.User().Save(session, &user, "test"))
 

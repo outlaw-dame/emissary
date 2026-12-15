@@ -32,14 +32,14 @@ func (fixture membershipFixture) insert(collection string, document bson.M) {
 	require.NoError(fixture.t, err)
 }
 
-// owner adds a publication, public and indexable unless the changes say otherwise, and returns its id
+// owner adds a publication, public unless the changes say otherwise, and returns its id
 func (fixture membershipFixture) owner(name string, changes bson.M) primitive.ObjectID {
 
 	ownerID := primitive.NewObjectID()
 
 	document := bson.M{
 		"_id": ownerID, "username": name, "displayName": name, "profileUrl": "https://local.example/@" + name,
-		"accountType": model.AccountTypeWriter, "isPublic": true, "isIndexable": true, "deleteDate": 0,
+		"accountType": model.AccountTypeWriter, "isPublic": true, "deleteDate": 0,
 	}
 
 	for key, value := range changes {

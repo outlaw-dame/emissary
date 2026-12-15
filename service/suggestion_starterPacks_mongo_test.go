@@ -34,7 +34,7 @@ func TestSuggestion_StarterPacks(t *testing.T) {
 		userID := primitive.NewObjectID()
 		insert("User", bson.M{
 			"_id": userID, "username": username, "displayName": username, "profileUrl": local(username),
-			"accountType": accountType, "isPublic": true, "isIndexable": true, "isDiscoverable": isDiscoverable, "noRecommend": noRecommend,
+			"accountType": accountType, "isPublic": true, "isDiscoverable": isDiscoverable, "noRecommend": noRecommend,
 			"hashtags": hashtags, "recommendsTopic": topic, "movedTo": "",
 		})
 		return userID

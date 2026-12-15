@@ -211,9 +211,12 @@ func (service *User) Save(session data.Session, user *model.User, note string) e
 	// RULE: Languages and regions are stored normalized, each once (the schema checks each value, not repeats)
 	user.NormalizeLanguageFields()
 
+	// The address this actor has once saved.  It is built once, for the alias check here and for ProfileURL below.
+	profileURL := service.host + "/@" + user.UserID.Hex()
+
 	// RULE: Aliases are checked BEFORE the schema runs, because a schema would truncate a long list or blank a bad
 	// value silently.  A list that is not acceptable refuses the save.
-	if err := user.NormalizeAliasFields(service.host + "/@" + user.UserID.Hex()); err != nil {
+	if err := user.NormalizeAliasFields(profileURL); err != nil {
 		return derp.Wrap(err, location, "Invalid aliases", user.UserID)
 	}
 
@@ -274,7 +277,7 @@ func (service *User) Save(session data.Session, user *model.User, note string) e
 	}
 
 	// RULE: Set ProfileURL to the hostname + the username
-	user.ProfileURL = service.host + "/@" + user.UserID.Hex()
+	user.ProfileURL = profileURL
 
 	// RULE: If password reset has already expired, then clear the reset code
 	if (user.PasswordReset.ExpireDate > 0) && (user.PasswordReset.ExpireDate < time.Now().Unix()) {
@@ -361,12 +364,6 @@ func (service *User) Save(session data.Session, user *model.User, note string) e
 
 		// RULE: What a saved Collection stored from or about this User goes when the User stops being carried
 		service.reconcileSavedCollections(session, user)
-
-		// RULE: A list shows or hides this User the moment their search setting changes, so the lists that carry
-		// them re-read whether they still have a federated item (their actor's featuredCollections)
-		if profileChanged && (service.recommendationService != nil) {
-			service.recommendationService.RefreshFeaturing(session, user.ActivityPubURL())
-		}
 	}
 
 	// Handle Bluesky bridging opt-in/out

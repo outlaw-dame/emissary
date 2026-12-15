@@ -53,37 +53,27 @@ type Recommendation struct {
 // given a hidden or unverified row; everyone else never receives one.
 type RecommendationItem struct {
 	Recommendation
-	IsOptedOut     bool   // The recommended account refuses to be recommended (by anyone): a local User who turned off "Let publications recommend me" or is no longer public, or a remote account whose stored profile refuses
-	IsIneligible   bool   // The recommended account can no longer be recommended: a local User who is no longer a publication, has moved, or no longer exists, or a remote account that is gone or has moved
-	IsNotIndexable bool   // The recommended account is a local User who does not let search engines index their profile (`isIndexable` off), the same refusal a remote account makes by publishing `indexable: false`
-	IsUnverified   bool   // A remote account whose own actor document has not been read yet, so its refusal, if any, is not known
-	ActorName      string // The recommended account's display name, as stored here; empty when unknown
-	ActorIconURL   string // The recommended account's avatar, as stored here; empty when unknown
+	IsOptedOut   bool   // The recommended account refuses to be recommended (by anyone): a local User who turned off "Let publications recommend me" or is no longer public, or a remote account whose stored profile refuses
+	IsIneligible bool   // The recommended account can no longer be recommended: a local User who is no longer a publication, has moved, or no longer exists, or a remote account that is gone or has moved
+	IsUnverified bool   // A remote account whose own actor document has not been read yet, so its refusal, if any, is not known
+	IsNotRead    bool   // Set for the list's owner only: a local User who keeps search indexing (`isIndexable`) off, so the row stays listed but a saved Collection never reads their posts
+	ActorName    string // The recommended account's display name, as stored here; empty when unknown
+	ActorIconURL string // The recommended account's avatar, as stored here; empty when unknown
 }
 
 // IsHidden returns TRUE when nobody but the list's owner may see this row, for a reason the owner should be
 // shown: the account removed itself, refuses, or is no longer eligible
 func (item RecommendationItem) IsHidden() bool {
-	return item.IsRemoved() || item.IsOptedOut || item.IsNotIndexable || item.IsIneligible
+	return item.IsRemoved() || item.IsOptedOut || item.IsIneligible
 }
 
-// HiddenReason returns the sentence that tells the list's owner why this row is hidden from everyone else, or
-// "" when it is not hidden.  Only the owner is given a hidden row, so only the owner is ever shown this.
-func (item RecommendationItem) HiddenReason() string {
+// NotReadReason returns the sentence that tells the list's owner why a row that is still listed is not read into
+// saved Collections, or "" when it is read (or when the viewer is not the owner, because IsNotRead is then never
+// set).  It is a notice, not a refusal: the row stays on the list and nothing is hidden.
+func (item RecommendationItem) NotReadReason() string {
 
-	switch {
-
-	case item.IsRemoved():
-		return "This account took itself off your list."
-
-	case item.IsNotIndexable:
-		return "This account is not included in search engines, so it is not listed. It will appear again if they turn that on."
-
-	case item.IsOptedOut:
-		return "This account does not want to be recommended."
-
-	case item.IsIneligible:
-		return "This account can no longer be recommended."
+	if item.IsNotRead && !item.IsHidden() {
+		return "This account is not included in search engines, so its posts are not read into saved Collections. It is still on your list."
 	}
 
 	return ""

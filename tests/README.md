@@ -29,7 +29,11 @@ SIBLINGS_DIR=/some/dir go test ./tests                   # tell the tests where 
 | `REQUIRE_SIBLINGS=1` | A missing sibling fails the suite instead of skipping it. CI sets this, so a broken fetch cannot turn the suite into skips. |
 | `FORCE=1` | Lets the fetch script move an existing git checkout to the pinned commit. A directory that is not a git checkout is never touched. |
 
-Without the siblings the tests that need them skip, and everything else still runs. A sibling that is a git checkout must sit on its pinned commit (`TestSiblings_AtPin`); a copy without `.git` is accepted locally because its commit cannot be read. The script checks every line of `siblings.txt` (lowercase name, `https://github.com/<owner>/<repo>.git`, 40 hex character commit) before it fetches anything.
+Without the siblings the tests that need them skip, and everything else still runs. A sibling that is a git checkout must sit on its pinned commit (`TestSiblings_AtPin`); a copy without `.git` is accepted locally because its commit cannot be read. The three repositories (`EmissarySocial/atlas`, `EmissarySocial/bandwagon`, `outlaw-dame/qwertylicious`) are public, so the script and the CI step clone them with no token. If one is made private, renamed or deleted, the fetch fails and so does every CI run, so change this file and `siblings.txt` together with any such change. A pinned commit stays fetchable only while GitHub keeps it reachable, so a pin that was force-pushed away has to be moved.
+
+The script retries a fetch (four tries, with waits of 2, 4 and 8 seconds) only for a network fault, a timeout or a 5xx answer. A commit the server does not have, a 404 or 403, a login request, or an error it does not recognize fails on the first try, because trying again cannot help (`TestFetchScript_RetriesOnlyWhatRetryingCanFix` runs the script against a fake `git` for each kind). The CI step also has its own `timeout-minutes` of 5.
+
+The script checks every line of `siblings.txt` (lowercase name, `https://github.com/<owner>/<repo>.git`, 40 hex character commit) before it fetches anything.
 
 ### Bumping a pin
 

@@ -75,8 +75,9 @@ func (w Outbox) AllowRecommend() bool {
 
 // Recommendations returns this User's Recommends list as the viewer may see it, in the owner's order.  The
 // owner sees every row, each marked with IsRemoved (the account took itself off this list), IsOptedOut (the
-// account now refuses to be recommended), IsIneligible (it can no longer be recommended), and IsUnverified (a
-// remote account not read yet); everyone else never receives such a row.  Each Actor is built from what the
+// account now refuses to be recommended), IsIneligible (it can no longer be recommended), IsUnverified (a
+// remote account not read yet), and IsNotRead (a local account that keeps search indexing off: still listed,
+// but not read into saved Collections, with NotReadReason as the sentence; set for the owner only); everyone else never receives such a row.  Each Actor is built from what the
 // database stores (a local User, or a remote account's stored profile), never fetched, because this runs on
 // every profile view and inside the POST transaction that redraws the settings list.
 func (w Outbox) Recommendations() (sliceof.Object[RecommendationView], error) {

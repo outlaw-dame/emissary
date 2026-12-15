@@ -73,18 +73,57 @@ head_of() {
 	git -C "$1" rev-parse --verify --quiet HEAD 2>/dev/null || true
 }
 
-# Fetches one commit into an empty or existing git directory, retrying with backoff.
+# retryable reads what a failed `git fetch` printed and says whether trying again could help. Only a network
+# fault, a timeout, or a 5xx answer from the server can pass on a second try. A ref the server does not have,
+# a 404, a refused login, or anything this does not recognize cannot, so it fails at once instead of costing
+# three more waits.
+retryable() {
+	local status="$1" errors="$2"
+
+	# `timeout` ends a hung fetch with 124
+	[ "$status" -ne 124 ] || return 0
+
+	# Checked first: these never get better, whatever else the message says
+	if grep -Eiq "couldn't find remote ref|not our ref|unadvertised object|returned error: (400|401|403|404)|repository not found|authentication failed|could not read username|invalid (sha|object)|bad object" <<<"$errors"; then
+		return 1
+	fi
+
+	grep -Eiq "returned error: 5[0-9][0-9]|could not resolve host|couldn't resolve host|failed to connect|connection (timed out|reset|refused)|operation timed out|timed out|early eof|unexpected disconnect|rpc failed|remote end hung up|ssl_connect|tls|temporary failure|network is unreachable|empty reply" <<<"$errors"
+}
+
+# Fetches one commit into an empty or existing git directory. A network fault or a 5xx is retried with
+# backoff; anything else fails on the first try. FETCH_SIBLINGS_DELAY is the first wait in seconds (default 2),
+# which the tests set to 0.
 fetch_commit() {
-	local dir="$1" url="$2" sha="$3" delay=2 attempt
+	local dir="$1" url="$2" sha="$3" delay="${FETCH_SIBLINGS_DELAY:-2}" attempt status errors_file
+	[[ "$delay" =~ ^[0-9]+$ ]] || fail "FETCH_SIBLINGS_DELAY must be a whole number of seconds"
+
+	errors_file="$(mktemp)"
+
 	for attempt in 1 2 3 4; do
-		if timeout 120 git -C "$dir" fetch --quiet --depth 1 "$url" "$sha"; then
+		status=0
+		timeout 60 git -C "$dir" fetch --quiet --depth 1 "$url" "$sha" 2>"$errors_file" || status=$?
+
+		if [ "$status" -eq 0 ]; then
+			rm -f "$errors_file"
 			return 0
 		fi
-		[ "$attempt" -lt 4 ] || return 1
+
+		cat "$errors_file" >&2
+
+		if ! retryable "$status" "$(cat "$errors_file")"; then
+			echo "fetch-siblings: this failure cannot pass on a retry" >&2
+			break
+		fi
+
+		[ "$attempt" -lt 4 ] || break
 		echo "fetch-siblings: fetch attempt $attempt failed, retrying in ${delay}s" >&2
 		sleep "$delay"
 		delay=$((delay * 2))
 	done
+
+	rm -f "$errors_file"
+	return 1
 }
 
 tmp=""

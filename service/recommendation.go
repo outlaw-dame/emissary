@@ -205,19 +205,18 @@ func (service *Recommendation) QueryRecommendingMe(session data.Session, user *m
 // recommendedActor is what the database holds about one recommended account: the flags that may hide its
 // row, and the name and avatar a list draws
 type recommendedActor struct {
-	IsOptedOut     bool
-	IsNotIndexable bool
-	IsIneligible   bool
-	IsUnverified   bool
-	Name           string
-	IconURL        string
+	IsOptedOut   bool
+	IsIneligible bool
+	IsUnverified bool
+	IsNotRead    bool // A local User whose `isIndexable` is off: still listed, never read.  Only the owner is told
+	Name         string
+	IconURL      string
 }
 
 // recommendedActors returns what the database holds about the accounts on these rows, keyed by actor ID, with
 // one query per kind of account and nothing read from the network.
 //
-// A local User refuses when they set NoRecommend, made their profile private, or do not let search engines index
-// it (model.User.RefusesRecommendation; the last is flagged apart so the owner is told why), and is ineligible when they are
+// A local User refuses when they set NoRecommend or made their profile private, and is ineligible when they are
 // no longer a publication, have moved, or no longer exist.  A remote account refuses when its stored profile does
 // (model.RemoteProfile.RefusesRecommendation), and is unverified until its own actor document has been read
 // at least once (FetchedDate), because until then its refusal, if it published one, is not known.
@@ -279,11 +278,11 @@ func recommendedProfileFields() []string {
 // localRecommendedActor describes a local User on a Recommends list
 func localRecommendedActor(user *model.User) recommendedActor {
 	return recommendedActor{
-		IsOptedOut:     user.NoRecommend || !user.IsPublic,
-		IsNotIndexable: !user.IsIndexable,
-		IsIneligible:   !user.IsPublication() || (user.MovedTo != ""), // RULE: A moved account is no longer who the list pointed at
-		Name:           user.DisplayName,
-		IconURL:        user.ActivityPubIconURL(),
+		IsOptedOut:   user.NoRecommend || !user.IsPublic,
+		IsIneligible: !user.IsPublication() || (user.MovedTo != ""), // RULE: A moved account is no longer who the list pointed at
+		IsNotRead:    !user.IsIndexable,                             // RULE: Listed, but the Collection reader treats `indexable: false` as withdrawn, so say so (to the owner only)
+		Name:         user.DisplayName,
+		IconURL:      user.ActivityPubIconURL(),
 	}
 }
 
@@ -785,12 +784,6 @@ func checkRecommendable(owner *model.User, target recommendTarget) error {
 			return derp.Forbidden(location, "This account is not public", user.UserID)
 		}
 
-		// RULE: An account that does not let search engines index it is not listed, the same as a remote
-		// account that publishes `indexable: false`.  Both are refusals of FEP-5feb's consent.
-		if user.RefusesRecommendation() {
-			return derp.Forbidden(location, "This account is not included in search engines, so it cannot be listed", user.UserID)
-		}
-
 		// RULE: Only publications are recommended
 		if !user.IsPublication() {
 			return derp.Forbidden(location, "Only publications can be recommended", user.UserID)
@@ -821,9 +814,9 @@ func visibleRecommendations(rows []model.Recommendation, actors map[string]recom
 		item := model.RecommendationItem{
 			Recommendation: row,
 			IsOptedOut:     actor.IsOptedOut,
-			IsNotIndexable: actor.IsNotIndexable,
 			IsIneligible:   actor.IsIneligible,
 			IsUnverified:   actor.IsUnverified || !known,
+			IsNotRead:      viewerIsOwner && actor.IsNotRead, // RULE: Only the owner is told; no other viewer learns a setting of the member's
 			ActorName:      actor.Name,
 			ActorIconURL:   actor.IconURL,
 		}

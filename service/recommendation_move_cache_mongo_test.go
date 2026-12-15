@@ -23,6 +23,8 @@ func newCachedMoveClient(t *testing.T) (streams.Client, *mongo.Database) {
 
 	t.Helper()
 
+	resetMoveReloads()
+
 	database := newCycleTestDatabase(t)
 	client := ascache.New(moveClient{}, nil, mongodb.NewServer(database), model.ActorTypeApplication, primitive.NilObjectID, "move.test", ascache.WithIgnoreHeaders())
 
@@ -58,13 +60,71 @@ func TestVerifyMove_NotJudgedOnAStaleCopy(t *testing.T) {
 	_, err = VerifyMove(client, actors.old)
 	require.True(t, IsMoveNotAgreedYet(err), "the target does not agree yet")
 
-	// It then publishes the alias, and the copy we hold is half a minute old
+	// It then publishes the alias, and the copy we hold is older than the floor but under the cache's minute
 	actors.serveNew(actors.old)
-	ageCachedDocument(t, database, actors.new, 30*time.Second)
+	ageCachedDocument(t, database, actors.new, MoveDocumentMinAge+15*time.Second)
 
 	moved, err := VerifyMove(client, actors.old)
 	require.NoError(t, err)
 	require.Equal(t, actors.new, moved)
+}
+
+// TestVerifyMove_OldAccountNotJudgedOnAStaleCopy is the same for the old account: a copy read before it said it
+// moved must not be what the move is judged on.  Reading the old account through a plain cached Load fails this.
+func TestVerifyMove_OldAccountNotJudgedOnAStaleCopy(t *testing.T) {
+
+	client, database := newCachedMoveClient(t)
+	actors := newMoveActors(t)
+
+	// The old account is read (and cached) before it says it moved
+	actors.serveOld("")
+	_, err := client.Load(actors.old)
+	require.NoError(t, err)
+
+	_, err = VerifyMove(client, actors.old)
+	require.Error(t, err, "the old account has not moved yet")
+
+	actors.serveOld(actors.new)
+	ageCachedDocument(t, database, actors.old, MoveDocumentMinAge+15*time.Second)
+
+	moved, err := VerifyMove(client, actors.old)
+	require.NoError(t, err)
+	require.Equal(t, actors.new, moved)
+}
+
+// TestVerifyMove_FloorHoldsAcrossSenders pins the per-target limit: a document read less than the floor ago is
+// not read again, however many Moves (from however many senders) name it, and one older than the floor is read
+// once.  Each sender's Move reaches the same cache entry, so the senders cannot add fetches.
+func TestVerifyMove_FloorHoldsAcrossSenders(t *testing.T) {
+
+	client, database := newCachedMoveClient(t)
+	actors := newMoveActors(t)
+
+	actors.serveNew("")
+	_, err := client.Load(actors.new)
+	require.NoError(t, err)
+
+	// Younger than the floor: a target that now agrees is not read again yet
+	actors.serveNew(actors.old)
+	ageCachedDocument(t, database, actors.new, 10*time.Second) // under 30 seconds, but past the 5 second floor that was rejected
+
+	for range 10 {
+		_, err = VerifyMove(client, actors.old)
+		require.True(t, IsMoveNotAgreedYet(err), "the copy is too young to read again")
+	}
+
+	require.Equal(t, 1, actors.fed.hitsFor("/users/new"), "no extra read of the target")
+
+	// Older than the floor: one read, which then serves every later Move
+	ageCachedDocument(t, database, actors.new, 35*time.Second) // 45 seconds in all
+
+	for range 10 {
+		moved, err := VerifyMove(client, actors.old)
+		require.NoError(t, err)
+		require.Equal(t, actors.new, moved)
+	}
+
+	require.Equal(t, 2, actors.fed.hitsFor("/users/new"), "the first read and one reload")
 }
 
 // TestVerifyMove_FetchesAreBoundedPerAccount pins that a flood of Moves naming one target reaches its server

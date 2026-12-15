@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/EmissarySocial/emissary/model"
@@ -172,17 +173,63 @@ func VerifyMove(client streams.Client, oldActorID string) (string, error) {
 	return verifyMoveTarget(client, oldActorID, movedToOf(old))
 }
 
-// MoveDocumentMinAge is the shortest time between two reads of one account's document from its own server
-// while a move is being verified.  The cache is keyed by address, so this is a limit per account, shared by
-// every Move and every retry that names it: a hostile server that sends a thousand Moves at one target
-// costs that target one request per interval.  It is short because an account publishes its `movedTo` or
-// `alsoKnownAs` and then the Move a moment later, and a copy read in the last minute, as the cache's
-// default cooldown would serve, is a copy from before it agreed.
-const MoveDocumentMinAge = 5 * time.Second
+// MoveDocumentMinAge is the shortest time between two forced reads of one account's document from its own
+// server while a move is being verified.  The cache is keyed by address, so this is a limit per target that
+// holds across every sender: a hostile server that sends a thousand Moves at one target, or a thousand servers
+// that each send one, cost that target at most one request per interval.  It is half the cache's default
+// cooldown (one minute, which exists because a remote peer can provoke a forced reload), so it doubles what a
+// peer can make us fetch from one target.  The shorter floor is there because an account publishes its `movedTo`
+// or `alsoKnownAs` and then the Move a little later; a copy read more than this long ago is not judged.
+const MoveDocumentMinAge = 30 * time.Second
+
+// MoveReloadBudgetPerMinute is the most forced reads of move documents this process makes in one minute, across
+// all targets.  MoveDocumentMinAge bounds one target; this bounds a peer that names many.  Past it, a load is
+// answered by the cache like any other (a copy it already holds is used, and it refreshes only on the cache's
+// default cooldown), so verification degrades to the older, slower rule and still works.
+const MoveReloadBudgetPerMinute = 60
+
+// moveReloadBudget counts forced reads in a one minute window.  It is per process; each server of a cluster
+// has its own, which is the same scope as the cache's cooldown being checked by each.
+type moveReloadBudget struct {
+	mutex  sync.Mutex
+	window time.Time
+	used   int
+}
+
+// allow returns TRUE, and counts the read, while the window has budget left
+func (budget *moveReloadBudget) allow(now time.Time) bool {
+
+	budget.mutex.Lock()
+	defer budget.mutex.Unlock()
+
+	if now.Sub(budget.window) >= time.Minute {
+		budget.window = now
+		budget.used = 0
+	}
+
+	if budget.used >= MoveReloadBudgetPerMinute {
+		return false
+	}
+
+	budget.used++
+	return true
+}
+
+// moveReloads is the process's budget, and moveReloadClock is its clock (a variable so a test can move it)
+var (
+	moveReloads     moveReloadBudget
+	moveReloadClock = time.Now
+)
 
 // LoadMoveDocument reads an account's own document for verifying a move, skipping the cached copy unless
-// that copy was read within MoveDocumentMinAge.  The fresh copy replaces the cached one.
+// that copy was read within MoveDocumentMinAge, and while this process has forced reads left in its budget.
+// The fresh copy replaces the cached one.
 func LoadMoveDocument(client streams.Client, actorID string) (streams.Document, error) {
+
+	if !moveReloads.allow(moveReloadClock()) {
+		return client.Load(actorID)
+	}
+
 	return client.Load(actorID, ascache.WithWriteOnly(), ascache.WithMinAge(MoveDocumentMinAge))
 }
 

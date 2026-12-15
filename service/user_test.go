@@ -78,3 +78,44 @@ func TestUser_Save_ErrorsCarryNoUser(t *testing.T) {
 	require.NoError(t, findErr)
 	require.NotEmpty(t, found, "the error should still name the User")
 }
+
+// TestUser_Save_RefusesBadAliases pins that Save runs the alias rules before it touches anything else.  The
+// service here has no stores wired, so a save that got past the check would panic instead of returning an error.
+func TestUser_Save_RefusesBadAliases(t *testing.T) {
+
+	session, err := mockdb.New().Session(context.Background())
+	require.NoError(t, err)
+
+	service := &User{host: "https://example.com"}
+
+	newUser := func(aliases ...string) model.User {
+		user := model.NewUser()
+		user.EmailAddress = "writer@example.com"
+		user.AlsoKnownAs = aliases
+		return user
+	}
+
+	hostile := map[string][]string{
+		"script scheme":  {"javascript:alert(1)"},
+		"credentials":    {"https://user:pass@old.example/users/a"},
+		"plain http":     {"http://old.example/users/a"},
+		"non-ASCII host": {"https://оld.example/users/a"},
+		"too many":       {"https://a.example/1", "https://a.example/2", "https://a.example/3", "https://a.example/4", "https://a.example/5", "https://a.example/6", "https://a.example/7", "https://a.example/8", "https://a.example/9"},
+	}
+
+	for name, aliases := range hostile {
+		t.Run(name, func(t *testing.T) {
+			user := newUser(aliases...)
+			err := service.Save(session, &user, "test")
+			require.True(t, derp.IsBadRequest(err), "%v", err)
+		})
+	}
+
+	// An account is never its own alias: the address it is checked against is the one Save will give it
+	t.Run("own address", func(t *testing.T) {
+		user := newUser()
+		user.AlsoKnownAs = []string{"https://example.com/@" + user.UserID.Hex()}
+		err := service.Save(session, &user, "test")
+		require.True(t, derp.IsBadRequest(err), "%v", err)
+	})
+}

@@ -85,6 +85,7 @@ jobs:
     # The ./tests goldens are only valid for the sibling packages at the commits in tests/siblings.txt.
     # Three shallow single-commit fetches over https, no credentials, and a missing one fails the suite.
     - name: Fetch pinned sibling packages
+      timeout-minutes: 5
       run: |
         SIBLINGS_DIR="$RUNNER_TEMP/siblings" bash tests/fetch-siblings.sh
         {

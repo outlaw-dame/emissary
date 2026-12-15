@@ -2,7 +2,9 @@ package consumer_test
 
 import (
 	"fmt"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/EmissarySocial/emissary/consumer"
 	"github.com/EmissarySocial/emissary/model"
@@ -108,6 +110,59 @@ func TestReceiveActivityPubMove_QueuesTheListReplacementOnlyWhenTheNewAccountAgr
 		require.NoError(t, result.Error)
 		require.Empty(t, queuedMoves(spool.Drain()), "the swap is queued only when some list names the account")
 	})
+}
+
+// TestReceiveActivityPubMove_JudgesTheTargetOnAFreshCopy reads the target into the cache before it lists the
+// mover, lets it publish the alias, and has the cached copy age past the move floor.  The Move must be judged on
+// the new document.  Loading the target with the client's ordinary cached Load instead of
+// service.LoadMoveDocument serves the old copy, and the Move is refused.
+func TestReceiveActivityPubMove_JudgesTheTargetOnAFreshCopy(t *testing.T) {
+
+	test := newFactoryTest(t)
+
+	const oldActor = "https://old.example/users/a"
+
+	owner, _ := test.user("paper", model.AccountTypeWriter)
+	test.feature(owner, oldActor)
+
+	var agrees atomic.Bool
+
+	remote := remoteServer(t, func(base string, path string) (string, bool) {
+
+		if path != "/users/late" {
+			return "", false
+		}
+
+		if agrees.Load() {
+			return fmt.Sprintf(`{"@context":"https://www.w3.org/ns/activitystreams","id":%q,"type":"Person","inbox":%q,"alsoKnownAs":[%q]}`,
+				base+path, base+path+"/inbox", oldActor), true
+		}
+
+		return fmt.Sprintf(`{"@context":"https://www.w3.org/ns/activitystreams","id":%q,"type":"Person","inbox":%q}`, base+path, base+path+"/inbox"), true
+	})
+
+	target := remote.URL + "/users/late"
+
+	// The target is read and cached while it does not list the mover
+	_, err := test.domain.ActivityStream().AppClient().Load(target)
+	require.NoError(t, err)
+
+	// It then lists the mover, and the copy we hold is older than the floor but younger than a minute
+	agrees.Store(true)
+
+	aged, err := test.cache.Collection("Document").UpdateMany(t.Context(),
+		bson.M{"urls": target},
+		bson.M{"$inc": bson.M{"received": -int64((service.MoveDocumentMinAge + 15*time.Second).Seconds())}},
+	)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, aged.MatchedCount, "the target should be cached")
+
+	session, spool := test.spooledSession()
+	result := consumer.ReceiveActivityPubMove(test.domain, session, mapof.Any{"actor": oldActor, "object": oldActor, "target": target})
+
+	require.NoError(t, result.Error)
+	require.Equal(t, queue.ResultStatusSuccess, result.Status)
+	require.Equal(t, []string{oldActor}, queuedMoves(spool.Drain()))
 }
 
 // TestRecommendationFollowMove_ReadsTheAttemptArgument runs the task against a real factory, with an old account
