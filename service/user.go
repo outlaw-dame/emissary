@@ -361,6 +361,12 @@ func (service *User) Save(session data.Session, user *model.User, note string) e
 
 		// RULE: What a saved Collection stored from or about this User goes when the User stops being carried
 		service.reconcileSavedCollections(session, user)
+
+		// RULE: A list shows or hides this User the moment their search setting changes, so the lists that carry
+		// them re-read whether they still have a federated item (their actor's featuredCollections)
+		if profileChanged && (service.recommendationService != nil) {
+			service.recommendationService.RefreshFeaturing(session, user.ActivityPubURL())
+		}
 	}
 
 	// Handle Bluesky bridging opt-in/out

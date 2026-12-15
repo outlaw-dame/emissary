@@ -204,24 +204,16 @@ func (service *Recommendation) ReconcileOwnerIfSaved(session data.Session, owner
 	service.reconcileSaved(session, []primitive.ObjectID{ownerID})
 }
 
-// ReconcileFeaturing does the same for every list that carries this account.  The account opted out, stopped
-// being eligible, moved, or went away, so it may no longer be carried.  It reads the lists whose row for the
-// account is AUTHORIZED (the only rows a Collection carries), and queues a reconcile for each one that someone saved.
-func (service *Recommendation) ReconcileFeaturing(session data.Session, actorID string) {
-
-	const location = "service.Recommendation.ReconcileFeaturing"
-
-	if actorID == "" {
-		return
-	}
+// featuringOwners returns the owners of the lists whose row for this account is AUTHORIZED, the only rows a
+// Collection carries.  It is bounded, because an account is on a handful of lists.
+func (service *Recommendation) featuringOwners(session data.Session, actorID string) ([]primitive.ObjectID, error) {
 
 	rows, err := service.Query(session,
 		exp.Equal("actorId", actorID).AndEqual("featureState", model.FeatureStateAuthorized),
 		option.Fields("userId"), option.MaxRows(recommendationReconcileMaxOwners))
 
 	if err != nil {
-		derp.Report(derp.Wrap(err, location, "Querying the lists that carry the account"))
-		return
+		return nil, derp.Wrap(err, "service.Recommendation.featuringOwners", "Querying the lists that carry the account", actorID)
 	}
 
 	ownerIDs := make([]primitive.ObjectID, 0, len(rows))
@@ -230,7 +222,49 @@ func (service *Recommendation) ReconcileFeaturing(session data.Session, actorID 
 		ownerIDs = append(ownerIDs, row.UserID)
 	}
 
+	return ownerIDs, nil
+}
+
+// ReconcileFeaturing does the same for every list that carries this account.  The account opted out, stopped
+// being eligible, moved, or went away, so it may no longer be carried.  It queues a reconcile for each of the
+// lists that carry it which someone saved.
+func (service *Recommendation) ReconcileFeaturing(session data.Session, actorID string) {
+
+	if actorID == "" {
+		return
+	}
+
+	ownerIDs, err := service.featuringOwners(session, actorID)
+
+	if err != nil {
+		derp.Report(err)
+		return
+	}
+
 	service.reconcileSaved(session, ownerIDs)
+}
+
+// RefreshFeaturing recomputes the actor of every owner whose list carries this account, once the account's own
+// record changed what lists may show of it (for example it turned search indexing on or off, so the row is
+// listed or hidden at once).  Rows are judged when read, so nothing stored needs correcting; only the owner's
+// `featuredCollections` can be stale, and the fingerprint comparison sends an Update only to an owner whose
+// actor really changed.  A failure is reported and changes nothing else.
+func (service *Recommendation) RefreshFeaturing(session data.Session, actorID string) {
+
+	if actorID == "" {
+		return
+	}
+
+	ownerIDs, err := service.featuringOwners(session, actorID)
+
+	if err != nil {
+		derp.Report(err)
+		return
+	}
+
+	for _, ownerID := range ownerIDs {
+		service.refreshOwner(session, ownerID)
+	}
 }
 
 // reconcileSaved queues one reconcile for each of these owners whose Collection someone saved

@@ -117,7 +117,7 @@ func (service *User) reconcileSavedCollections(session data.Session, user *model
 		service.recommendationService.ReconcileOwnerIfSaved(session, user.UserID)
 	}
 
-	if user.NoRecommend || !user.IsPublic || !user.IsPublication() || (user.MovedTo != "") || user.IsDeleted() {
+	if user.RefusesRecommendation() || !user.IsPublication() || (user.MovedTo != "") || user.IsDeleted() {
 		service.recommendationService.ReconcileFeaturing(session, user.ActivityPubURL())
 	}
 

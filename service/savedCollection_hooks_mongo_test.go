@@ -151,6 +151,7 @@ func TestUser_ReconcileSavedCollections(t *testing.T) {
 	columnist.ProfileURL = "https://local.example/@columnist"
 	columnist.AccountType = model.AccountTypeWriter
 	columnist.IsPublic = true
+	columnist.IsIndexable = true
 
 	world.fixture.member(paper, columnist.ProfileURL, model.FeatureStateAuthorized, nil)
 	world.fixture.member(world.owners["quiet"], columnist.ProfileURL, model.FeatureStateAuthorized, nil)
@@ -170,6 +171,7 @@ func TestUser_ReconcileSavedCollections(t *testing.T) {
 
 	require.Equal(t, []string{paper.Hex()}, member(func(user *model.User) { user.NoRecommend = true }), "opted out of being recommended")
 	require.Equal(t, []string{paper.Hex()}, member(func(user *model.User) { user.IsPublic = false }), "went private")
+	require.Equal(t, []string{paper.Hex()}, member(func(user *model.User) { user.IsIndexable = false }), "turned search indexing off")
 	require.Equal(t, []string{paper.Hex()}, member(func(user *model.User) { user.AccountType = model.AccountTypeStandard }), "no longer a publication")
 	require.Equal(t, []string{paper.Hex()}, member(func(user *model.User) { user.MovedTo = "https://elsewhere.example/@columnist" }), "moved")
 

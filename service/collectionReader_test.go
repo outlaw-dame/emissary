@@ -211,28 +211,35 @@ func TestActorHost(t *testing.T) {
 	require.NotEqual(t, actorHost("http://127.0.0.1:8080/x"), actorHost("http://127.0.0.1:8081/x"))
 }
 
-// TestActorWithdrew_LocalUserIndexable pins how the reader treats a User on this server.  The reader reads a local
-// member through the same public actor document as any other, and that document publishes `indexable` from the
-// User's search setting, which is off by default.  The reader reads `indexable: false` as a refusal, the same as
-// for a remote account, so a local member who is public and discoverable but not indexable is listed on the
-// Collection and is still not read.  Adding such a User to a list is not blocked (checkRecommendable looks at
-// public, publication and noRecommend only), which is the difference this test documents.
+// TestActorWithdrew_LocalUserIndexable pins that the reader and the lists judge a User on this server alike.  The
+// reader reads a local member through the same public actor document as any other, and that document publishes
+// `indexable` from the User's search setting, which is off by default.  The reader reads `indexable: false` as a
+// refusal, and so do Add and every listing (model.User.RefusesRecommendation), so a local account that does not let
+// search engines index it is never listed, and the reader has nothing to withdraw.  Whatever the three settings,
+// the document the reader sees and the predicate the lists use give the same answer.
 func TestActorWithdrew_LocalUserIndexable(t *testing.T) {
 
-	newUser := func(indexable bool) model.User {
-		user := model.NewUser()
-		user.ProfileURL = "https://local.example/@pub"
-		user.Username = "pub"
-		user.IsPublic = true
-		user.IsDiscoverable = true
-		user.IsIndexable = indexable
-		return user
-	}
+	for _, noRecommend := range []bool{false, true} {
+		for _, public := range []bool{false, true} {
+			for _, indexable := range []bool{false, true} {
 
-	actorOf := func(user model.User) streams.Document {
-		return streams.NewDocument(user.GetJSONLD())
-	}
+				user := model.NewUser()
+				user.ProfileURL = "https://local.example/@pub"
+				user.Username = "pub"
+				user.AccountType = model.AccountTypeWriter
+				user.IsPublic = public
+				user.IsDiscoverable = true
+				user.IsIndexable = indexable
+				user.NoRecommend = noRecommend
 
-	require.False(t, actorWithdrew(actorOf(newUser(true))), "indexable: read")
-	require.True(t, actorWithdrew(actorOf(newUser(false))), "not indexable: treated as withdrawn")
+				// A private or opted-out User is kept off lists by their own flags (the actor document of a private
+				// User is not served), so the reader is only asked about a public one
+				if public && !noRecommend {
+					require.Equal(t, user.RefusesRecommendation(), actorWithdrew(streams.NewDocument(user.GetJSONLD())), "indexable=%v", indexable)
+				}
+
+				require.Equal(t, noRecommend || !public || !indexable, user.RefusesRecommendation())
+			}
+		}
+	}
 }

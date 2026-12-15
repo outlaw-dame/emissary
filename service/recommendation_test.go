@@ -18,6 +18,7 @@ func newRecommendTestUser(username string, accountType string) model.User {
 	user.ProfileURL = "https://local.example/@" + username
 	user.AccountType = accountType
 	user.IsPublic = true
+	user.IsIndexable = true
 	return user
 }
 
@@ -58,6 +59,16 @@ func TestCheckRecommendable(t *testing.T) {
 	private := writer
 	private.IsPublic = false
 	require.True(t, derp.IsForbidden(checkRecommendable(&owner, local(private))))
+
+	// RULE: A local User who does not let search engines index them is refused, as a remote account that
+	// publishes `indexable: false` is, and the reason says why
+	notIndexable := writer
+	notIndexable.IsIndexable = false
+	err := checkRecommendable(&owner, local(notIndexable))
+	require.True(t, derp.IsForbidden(err))
+	require.Contains(t, err.Error(), "not included in search engines")
+	require.True(t, derp.IsForbidden(checkRecommendable(&owner, remote(&model.RemoteProfile{Indexable: &no}))))
+	require.NoError(t, checkRecommendable(&owner, remote(&model.RemoteProfile{Indexable: &yes})))
 
 	notPublication := newRecommendTestUser("someone", model.AccountTypeStandard)
 	require.True(t, derp.IsForbidden(checkRecommendable(&owner, local(notPublication))))
@@ -135,11 +146,51 @@ func TestRecommendedActors_Local(t *testing.T) {
 	private.IsPublic = false
 	require.True(t, localRecommendedActor(&private).IsOptedOut)
 
+	// RULE: A User who does not let search engines index them is hidden, and flagged apart so the owner is told why
+	notIndexable := writer
+	notIndexable.IsIndexable = false
+	require.True(t, localRecommendedActor(&notIndexable).IsNotIndexable)
+	require.False(t, localRecommendedActor(&notIndexable).IsOptedOut)
+
+	// RULE: The listing flags and the predicate that Add and the Collection reader use never disagree
+	for _, noRecommend := range []bool{false, true} {
+		for _, public := range []bool{false, true} {
+			for _, indexable := range []bool{false, true} {
+
+				user := writer
+				user.NoRecommend, user.IsPublic, user.IsIndexable = noRecommend, public, indexable
+
+				flags := localRecommendedActor(&user)
+				require.Equal(t, user.RefusesRecommendation(), flags.IsOptedOut || flags.IsNotIndexable, "noRecommend=%v public=%v indexable=%v", noRecommend, public, indexable)
+
+				item := model.RecommendationItem{IsOptedOut: flags.IsOptedOut, IsNotIndexable: flags.IsNotIndexable}
+				require.Equal(t, user.RefusesRecommendation(), item.IsHidden())
+			}
+		}
+	}
+
 	// RULE: Only publications are recommended, so one that stops being a publication is hidden
 	standard := writer
 	standard.AccountType = model.AccountTypeStandard
 	require.True(t, localRecommendedActor(&standard).IsIneligible)
 	require.False(t, localRecommendedActor(&standard).IsOptedOut)
+}
+
+// TestRecommendationItem_HiddenReason tells the owner why a row is hidden, and says nothing for a row that shows
+func TestRecommendationItem_HiddenReason(t *testing.T) {
+
+	require.Equal(t, "", model.RecommendationItem{}.HiddenReason())
+	require.Equal(t, "", model.RecommendationItem{IsUnverified: true}.HiddenReason(), "an unread account is not hidden from its owner")
+	require.Contains(t, model.RecommendationItem{IsNotIndexable: true}.HiddenReason(), "not included in search engines")
+	require.Contains(t, model.RecommendationItem{IsOptedOut: true}.HiddenReason(), "does not want to be recommended")
+	require.Contains(t, model.RecommendationItem{IsIneligible: true}.HiddenReason(), "can no longer be recommended")
+	require.Contains(t, model.RecommendationItem{Recommendation: model.Recommendation{RemovedDate: 5}}.HiddenReason(), "took itself off")
+
+	// Every reason belongs to a row that is hidden, so the two cannot drift
+	for _, item := range []model.RecommendationItem{{IsNotIndexable: true}, {IsOptedOut: true}, {IsIneligible: true}} {
+		require.True(t, item.IsHidden())
+		require.NotEmpty(t, item.HiddenReason())
+	}
 }
 
 // TestRecommendedActors_Remote keeps a remote account away from everyone but the owner until its own actor has

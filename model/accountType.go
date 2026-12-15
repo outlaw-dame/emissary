@@ -114,6 +114,16 @@ func (user User) PublishesCollection() bool {
 	return user.IsPublic && user.IsPublication() && (user.MovedTo == "") && !user.IsDeleted()
 }
 
+// RefusesRecommendation returns TRUE when this User may not be carried by a Recommends list: they turned off
+// "Let publications recommend me", made their profile private, or do not let search engines index it.  The last
+// is the User's own `isIndexable` setting, which their actor publishes as `indexable`, and a remote account that
+// publishes `indexable: false` is refused the same way (model.RemoteProfile.RefusesRecommendation).  Adding
+// to a list, listing, the owner's flags and the Collection reader all ask this one question, so none of them can
+// disagree about a local account.  It reads only the User, so the answer changes the moment the User does.
+func (user User) RefusesRecommendation() bool {
+	return user.NoRecommend || !user.IsPublic || !user.IsIndexable
+}
+
 // IsPublication returns TRUE when this User's account type is a publication's (writer, journalist,
 // creator, or organization).  Only a publication keeps a Recommends list, or may appear on one.
 func (user User) IsPublication() bool {
