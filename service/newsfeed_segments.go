@@ -61,11 +61,13 @@ func SubscriptionsAPICriteria(publicationIDs []primitive.ObjectID) exp.Expressio
 }
 
 // ForYouCriteria matches what the For You tab shows: everything Subscriptions leaves out, except items the
-// User muted and dislikes (which are never shown in either feed as For You entries).
+// User muted and dislikes (which are never shown in either feed as For You entries).  Collection-origin rows
+// are left out even when their collectionIds ended up empty, because For You has no honest reason to give them.
 func ForYouCriteria(publicationIDs []primitive.ObjectID) exp.Expression {
 	return exp.And(
 		NotPublicationPostCriteria(publicationIDs),
 		exp.NotExists("collectionIds.0"),
+		exp.NotEqual("origin.type", model.OriginTypeCollection),
 		exp.NotEqual("stateId", model.NewsItemStateMuted),
 		exp.NotEqual("origin.type", model.OriginTypeDislike),
 	)

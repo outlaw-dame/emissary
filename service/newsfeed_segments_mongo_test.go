@@ -37,6 +37,8 @@ func TestNewsFeedSegments_SplitEveryItemOnce(t *testing.T) {
 		{name: "publication post by origin", document: bson.M{"origin": bson.M{"followingId": publication, "type": "PRIMARY"}}, subscribed: true},
 		{name: "publication boosted by a person", document: bson.M{"origin": bson.M{"followingId": publication, "type": "ANNOUNCE"}}, forYou: true},
 		{name: "collection post", document: bson.M{"collectionIds": bson.A{"abc"}, "origin": bson.M{"type": "COLLECTION"}}, subscribed: true},
+		{name: "collection origin, empty ids", document: bson.M{"collectionIds": bson.A{}, "origin": bson.M{"type": "COLLECTION"}}},
+		{name: "collection origin, no ids", document: bson.M{"origin": bson.M{"type": "COLLECTION"}}},
 		{name: "collection and tag", document: bson.M{"collectionIds": bson.A{"abc"}, "matchedTags": bson.A{"go"}}, subscribed: true},
 		{name: "collection post by a publication", document: bson.M{"collectionIds": bson.A{"abc"}, "primaryFollowingIds": bson.A{publication}}, subscribed: true},
 		{name: "muted person post", document: bson.M{"stateId": model.NewsItemStateMuted, "origin": bson.M{"followingId": person, "type": "PRIMARY"}}},
