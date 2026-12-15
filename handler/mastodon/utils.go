@@ -59,31 +59,62 @@ func pageLimit(limit int64) int64 {
 	return limit
 }
 
-// getPageInfo uses the GetRank() interface method to calclate
-// the MaxID and MinID values for a slice of tootGetters
-func getPageInfo[In rankGetter](slice []In) toot.PageInfo {
+// peekLimit is how many rows to ask the database for when a page holds limit rows: one extra, so the
+// caller can tell whether anything older exists without guessing from the page being full.
+func peekLimit(limit int64) int64 {
+	return pageCap(limit) + 1
+}
+
+// pageCap keeps a page size at zero or above
+func pageCap(limit int64) int64 {
+
+	if limit < 0 {
+		return 0
+	}
+
+	return limit
+}
+
+// trimPage cuts a page read with peekLimit back to limit rows.  The second value is TRUE when the extra
+// row was there, which means an older page exists.
+func trimPage[T any](items []T, limit int64) ([]T, bool) {
+
+	if limit = pageCap(limit); int64(len(items)) > limit {
+		return items[:limit], true
+	}
+
+	return items, false
+}
+
+// getPageInfo uses the GetRank() interface method to calculate the MaxID and MinID values for a slice
+// of rankGetters.  MaxID (the "next" link) is only set when hasMore says older rows exist, so a page that
+// ends exactly on the last row does not send the client off to fetch an empty one.
+func getPageInfo[In rankGetter](slice []In, hasMore bool) toot.PageInfo {
 
 	result := toot.PageInfo{}
 
 	if length := len(slice); length > 0 {
 		last := length - 1
-		result.MaxID = strconv.FormatInt(slice[last].GetRank(), 10)
 		result.MinID = strconv.FormatInt(slice[0].GetRank(), 10)
+
+		if hasMore {
+			result.MaxID = strconv.FormatInt(slice[last].GetRank(), 10)
+		}
 	}
 
 	return result
 }
 
 // datePageInfo builds paging cursors from the create dates of a newest-first page of records. The
-// next page is offered only when the page came back full, since a short page is the end of the list.
-func datePageInfo(dates []int64, limit int64) toot.PageInfo {
+// next page is offered only when hasMore says older records exist.
+func datePageInfo(dates []int64, hasMore bool) toot.PageInfo {
 
 	result := toot.PageInfo{}
 
 	if length := len(dates); length > 0 {
 		result.MinID = strconv.FormatInt(dates[0], 10)
 
-		if int64(length) >= limit {
+		if hasMore {
 			result.MaxID = strconv.FormatInt(dates[length-1], 10)
 		}
 	}

@@ -77,15 +77,17 @@ func TestCollectFiltered(t *testing.T) {
 
 	keep := statusFilter(false, true, "me")
 
-	streams, statuses, err := collectFiltered(3, fetch, convert, keep)
+	streams, statuses, more, err := collectFiltered(3, fetch, convert, keep)
 	require.NoError(t, err)
 	require.Len(t, statuses, 3, "keeps reading batches until the page is full")
+	require.True(t, more, "the fourth post that passes (4) exists")
 	require.Equal(t, []int64{10, 8, 6}, []int64{streams[0].CreateDate, streams[1].CreateDate, streams[2].CreateDate}, "newest first, in step with the statuses")
 
 	fetchCalls = 0
 	batchSize = 10
-	streams, _, err = collectFiltered(10, fetch, convert, keep)
+	streams, _, more, err = collectFiltered(10, fetch, convert, keep)
 	require.NoError(t, err)
+	require.False(t, more)
 	require.Len(t, streams, 5, "returns every post that passes when fewer than a page exist")
 	require.Equal(t, 2, fetchCalls, "reads until a batch comes back empty")
 }

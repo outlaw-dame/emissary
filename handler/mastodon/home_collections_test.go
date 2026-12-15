@@ -248,11 +248,7 @@ func TestEmissaryHomeTimeline_Paging(t *testing.T) {
 		recorder := test.emissaryHome(token, query)
 		entries := homeEntries(t, recorder)
 
-		if len(entries) == 0 {
-			require.Empty(t, recorder.Header().Get("Link"), "an empty page names no next page")
-			break
-		}
-
+		require.NotEmpty(t, entries, "a next link is only sent when there is another page")
 		require.LessOrEqual(t, len(entries), 2)
 
 		for _, entry := range entries {
@@ -262,8 +258,13 @@ func TestEmissaryHomeTimeline_Paging(t *testing.T) {
 		// The Link is absolute, keeps the limit, and carries the same cursors the home timeline does
 		link := recorder.Header().Get("Link")
 		require.True(t, strings.HasPrefix(link, "<http://localhost/api/v1/emissary/timelines/home?"), link)
-		require.Contains(t, link, `rel="next"`)
 		require.Contains(t, link, `rel="prev"`)
+
+		// The last page holds the one post left over, and does not point at another
+		if !strings.Contains(link, `rel="next"`) {
+			require.Len(t, entries, 1)
+			break
+		}
 
 		next := link[1:strings.Index(link, ">")]
 		parsed, err := url.Parse(next)

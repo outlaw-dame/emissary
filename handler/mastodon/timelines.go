@@ -1,7 +1,6 @@
 package mastodon
 
 import (
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -52,7 +51,7 @@ func GetTimeline_Public(serverFactory *server.Factory) func(model.Authorization,
 		criteria := queryExpressionWithCursors(t, "createDate", streamCursor(factory, session))
 
 		// Collect public posts, newest first, until the page is full
-		streams, statuses, err := collectFiltered(int(limit),
+		streams, statuses, hasMore, err := collectFiltered(int(limit),
 			func(before int64) ([]model.Stream, error) {
 
 				batch := criteria
@@ -74,14 +73,7 @@ func GetTimeline_Public(serverFactory *server.Factory) func(model.Authorization,
 		}
 
 		// QueryPublic filters and sorts on createDate, so the paging cursors must be createDate too
-		pageInfo := toot.PageInfo{}
-
-		if length := len(streams); length > 0 {
-			pageInfo.MaxID = strconv.FormatInt(streams[length-1].CreateDate, 10)
-			pageInfo.MinID = strconv.FormatInt(streams[0].CreateDate, 10)
-		}
-
-		return statuses, pageInfo, nil
+		return statuses, streamPageInfo(streams, hasMore), nil
 	}
 }
 
@@ -108,27 +100,36 @@ func GetTimeline_Home(serverFactory *server.Factory) func(model.Authorization, t
 
 		defer cancel()
 
-		newsItems, err := queryHomeNewsItems(factory, session, auth, t)
+		newsItems, hasMore, err := queryHomeNewsItems(factory, session, auth, t)
 
 		if err != nil {
 			return nil, toot.PageInfo{}, derp.Wrap(err, location, "Retrieving newsItems")
 		}
 
-		return newsItemsToToots(factory, session, auth, newsItems), getPageInfo(newsItems), nil
+		return newsItemsToToots(factory, session, auth, newsItems), getPageInfo(newsItems, hasMore), nil
 	}
 }
 
-// queryHomeNewsItems reads one page of the token's User's home timeline.  It is shared by the Mastodon
-// route and Emissary's labelled one, so the two always page and order the same way.
+// queryHomeNewsItems reads one page of the token's User's home timeline, and says whether older items exist.
+// It is shared by the Mastodon route and Emissary's labelled one, so the two always page and order the same way.
 //
 // NewsItem.GetRank() returns "rank", not CreateDate (see queryExpressionByField), and the DESC sort must
 // match the order getPageInfo assumes (newest first) for its MaxID/MinID to be correct.  The query is
 // scoped by the User ID of the authorization and nothing in the request can change it.
-func queryHomeNewsItems(factory *service.Factory, session data.Session, auth model.Authorization, pager txn.QueryPager) ([]model.NewsItem, error) {
+func queryHomeNewsItems(factory *service.Factory, session data.Session, auth model.Authorization, pager txn.QueryPager) ([]model.NewsItem, bool, error) {
 
 	criteria := queryExpressionWithCursors(pager, "rank", newsItemCursor(factory, session, auth.UserID))
+	limit := pageLimit(pager.QueryPage().Limit)
 
-	return factory.NewsFeed().QueryByUserID(session, auth.UserID, criteria, option.SortDesc("rank"), option.MaxRows(pageLimit(pager.QueryPage().Limit)))
+	newsItems, err := factory.NewsFeed().QueryByUserID(session, auth.UserID, criteria, option.SortDesc("rank"), option.MaxRows(peekLimit(limit)))
+
+	if err != nil {
+		return nil, false, err
+	}
+
+	newsItems, hasMore := trimPage(newsItems, limit)
+
+	return newsItems, hasMore, nil
 }
 
 // https://docs.joinmastodon.org/methods/timelines/#list
@@ -166,13 +167,16 @@ func GetTimeline_List(serverFactory *server.Factory) func(model.Authorization, t
 		newsFeedService := factory.NewsFeed()
 		criteria := queryExpressionWithCursors(t, "rank", newsItemCursor(factory, session, auth.UserID)).AndEqual("folderId", folderID)
 
-		newsItems, err := newsFeedService.QueryByUserID(session, auth.UserID, criteria, option.SortDesc("rank"), option.MaxRows(pageLimit(t.Limit)))
+		limit := pageLimit(t.Limit)
+		newsItems, err := newsFeedService.QueryByUserID(session, auth.UserID, criteria, option.SortDesc("rank"), option.MaxRows(peekLimit(limit)))
 
 		if err != nil {
 			return nil, toot.PageInfo{}, derp.Wrap(err, location, "Retrieving newsItems")
 		}
 
-		return newsItemsToToots(factory, session, auth, newsItems), getPageInfo(newsItems), nil
+		newsItems, hasMore := trimPage(newsItems, limit)
+
+		return newsItemsToToots(factory, session, auth, newsItems), getPageInfo(newsItems, hasMore), nil
 	}
 }
 
