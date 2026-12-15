@@ -173,6 +173,8 @@ Mastodon's `discoverable` (toot:discoverable) means "you may feature and recomme
 
 ## A suggestion's `sources` are Mastodon's five values, and nothing else
 
+FediDB's rank orders suggestions but its credit is never part of a suggestion's text: it is served by `GET /api/v1/emissary/credits` from `Domain.DiscoverySources`.
+
 [suggestion.go](suggestion.go) holds Mastodon's Suggestion vocabulary. `SuggestionCandidate.AddSource` ignores anything that is not one of the five `SuggestionSource*` values, and `SuggestionSources` filters and orders a list again before it is sent, because a strict client fails the whole response on an unknown value. Emissary's own reason (a publication recommends the account) lives in `RecommendedBy`; on the wire `WireSources` sends it as `featured`, a person's hand-picked list, so `sources` is never empty, and the publications themselves reach clients only through the Mastodon handler's `emissary` extension. Sorting reads `Sources`, so only the site's staff picks sort as staff picks. `CompareSuggestionCandidates` is the order: staff picks, then the number of recommending publications, then the number of the User's followed hashtags the account features through the topic thesaurus (`Interests`, which never enter `Sources`; then `RelatedInterests`, matched only through a related topic; then `LanguageMatch`, the reader's languages, a known match first and a known other language last; then `ActiveUntil`, compared only between two candidates with interests), then friends who follow the account, then FediDB's rank, then the order found. `SuggestionDismissal` has no journal: rows are upserted once and hard-deleted with their User.
 
 ## Search and AI-use consent signals are computed, never stored, and every one is advisory

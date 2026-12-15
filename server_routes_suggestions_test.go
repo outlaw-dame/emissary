@@ -162,3 +162,18 @@ func TestRoutes_SavedCollections(t *testing.T) {
 		require.JSONEq(t, `{"error":"The access token is invalid"}`, recorder.Body.String(), request.URL.Path)
 	}
 }
+
+// TestRoutes_Credits confirms the credits routes exist for GET and HEAD
+func TestRoutes_Credits(t *testing.T) {
+
+	e := makeTestRoutes()
+
+	names := make(map[string]string)
+
+	for _, registered := range e.Routes() {
+		names[registered.Method+" "+registered.Path] = registered.Name
+	}
+
+	require.Contains(t, names["GET /api/v1/emissary/credits"], "handler/mastodon.GetCredits.")
+	require.Contains(t, names["HEAD /api/v1/emissary/credits"], "handler/mastodon.GetCredits.")
+}

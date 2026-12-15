@@ -886,6 +886,11 @@ func makeApplicationRoutes(factory *server.Factory, e *echo.Echo) {
 	e.GET("/api/v1/emissary/starter_packs", handler.MastodonStarterPacks(factory))
 	e.HEAD("/api/v1/emissary/starter_packs", handler.MastodonStarterPacks(factory))
 
+	// Not in Mastodon: the data sources this server uses and their licenses, public and cacheable, for a credits
+	// page in a client's Settings (handler/mastodon/credits.go)
+	e.GET("/api/v1/emissary/credits", handler.MastodonCredits(factory))
+	e.HEAD("/api/v1/emissary/credits", handler.MastodonCredits(factory))
+
 	// Not in Mastodon: saving a Collection to come back to.  The path is Emissary's own, and a save records the
 	// User's interest only (handler/mastodon/saved_collections.go)
 	e.POST("/api/v1/emissary/collections/:id/save", handler.MastodonSaveCollection(factory))

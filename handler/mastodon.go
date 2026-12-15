@@ -281,6 +281,12 @@ func MastodonStarterPacks(serverFactory *server.Factory) echo.HandlerFunc {
 	return mastodon.GetStarterPacks(serverFactory)
 }
 
+// MastodonCredits returns the handler for Emissary's credits: the data sources this server uses and their
+// licenses, for a credits page in a client's Settings (not in Mastodon)
+func MastodonCredits(serverFactory *server.Factory) echo.HandlerFunc {
+	return mastodon.GetCredits(serverFactory)
+}
+
 // MastodonSaveCollection returns the handler that saves a Collection for the token's User (not in Mastodon)
 func MastodonSaveCollection(serverFactory *server.Factory) echo.HandlerFunc {
 	return mastodon.PostSaveCollection(serverFactory)
