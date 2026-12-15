@@ -296,6 +296,87 @@
 				}
 			}
 		},
+		"template:admin-domain/crawlers@theme=bandwagon/0:as-modal.SubSteps/1:edit": {
+			"fields": [
+				"blockAiCrawlers (toggle, schema.Boolean)"
+			],
+			"scenarios": {
+				"absent": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"empty": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"hostile": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"typical": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				}
+			}
+		},
+		"template:admin-domain/crawlers@theme=default/0:as-modal.SubSteps/1:edit": {
+			"fields": [
+				"blockAiCrawlers (toggle, schema.Boolean)"
+			],
+			"scenarios": {
+				"absent": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"empty": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"hostile": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"typical": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				}
+			}
+		},
+		"template:admin-domain/crawlers@theme=minimal/0:as-modal.SubSteps/1:edit": {
+			"fields": [
+				"blockAiCrawlers (toggle, schema.Boolean)"
+			],
+			"scenarios": {
+				"absent": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"empty": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"hostile": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				},
+				"typical": {
+					"types": {
+						"blockAiCrawlers": "bool"
+					}
+				}
+			}
+		},
 		"template:admin-domain/defaults@theme=bandwagon/0:as-modal.SubSteps/1:edit": {
 			"fields": [
 				"defaultAnonymous (text, schema.String)",
@@ -2847,10 +2928,11 @@
 				"displayName (text, schema.String)",
 				"emailAddress (text, schema.String)",
 				"groupIds (multiselect, schema.Array)",
-				"inboxTemplate (select, schema.String)",
 				"isBridgeBluesky (toggle, schema.Boolean)",
+				"isDiscoverable (toggle, schema.Boolean)",
 				"isIndexable (toggle, schema.Boolean)",
 				"isOwner (toggle, schema.Boolean)",
+				"isPrimary (toggle, schema.Boolean)",
 				"isPublic (toggle, schema.Boolean)",
 				"outboxTemplate (select, schema.String)",
 				"username (text, schema.String)"
@@ -2861,10 +2943,11 @@
 						"displayName": "string",
 						"emailAddress": "string",
 						"groupIds": "*id.Slice",
-						"inboxTemplate": "string",
 						"isBridgeBluesky": "bool",
+						"isDiscoverable": "bool",
 						"isIndexable": "bool",
 						"isOwner": "bool",
+						"isPrimary": "bool",
 						"isPublic": "bool",
 						"outboxTemplate": "string",
 						"username": "string"
@@ -2875,10 +2958,11 @@
 						"displayName": "string",
 						"emailAddress": "string",
 						"groupIds": "*id.Slice",
-						"inboxTemplate": "string",
 						"isBridgeBluesky": "bool",
+						"isDiscoverable": "bool",
 						"isIndexable": "bool",
 						"isOwner": "bool",
+						"isPrimary": "bool",
 						"isPublic": "bool",
 						"outboxTemplate": "string",
 						"username": "string"
@@ -2887,17 +2971,17 @@
 				"hostile": {
 					"changes": {
 						"displayName": "string alert(1)‮ xxxxxxxxxxxxxx",
-						"inboxTemplate": "string \"alert(1)\\u202e xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (90 bytes, sha256 046860082884)",
 						"outboxTemplate": "string \"alert(1)\\u202e xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (90 bytes, sha256 046860082884)"
 					},
 					"types": {
 						"displayName": "string",
 						"emailAddress": "string",
 						"groupIds": "*id.Slice",
-						"inboxTemplate": "string",
 						"isBridgeBluesky": "bool",
+						"isDiscoverable": "bool",
 						"isIndexable": "bool",
 						"isOwner": "bool",
+						"isPrimary": "bool",
 						"isPublic": "bool",
 						"outboxTemplate": "string",
 						"username": "string"
@@ -2910,10 +2994,11 @@
 						"groupIds": "removed",
 						"groupIds[0]": "objectId 0123456789abcdef01234567",
 						"groupIds[1]": "objectId 0123456789abcdef01234567",
-						"inboxTemplate": "string Sample inboxTemplate",
 						"isBridgeBluesky": "bool true",
+						"isDiscoverable": "bool true",
 						"isIndexable": "bool true",
 						"isOwner": "bool true",
+						"isPrimary": "bool true",
 						"isPublic": "bool true",
 						"outboxTemplate": "string Sample outboxTemplate",
 						"username": "string visitor_name"
@@ -2922,10 +3007,11 @@
 						"displayName": "string",
 						"emailAddress": "string",
 						"groupIds": "*id.Slice",
-						"inboxTemplate": "string",
 						"isBridgeBluesky": "bool",
+						"isDiscoverable": "bool",
 						"isIndexable": "bool",
 						"isOwner": "bool",
+						"isPrimary": "bool",
 						"isPublic": "bool",
 						"outboxTemplate": "string",
 						"username": "string"
@@ -2997,8 +3083,8 @@
 				"displayName (text, schema.String)",
 				"emailAddress (text, schema.String)",
 				"groupIds (multiselect, schema.Array)",
-				"inboxTemplate (select, schema.String)",
 				"isBridgeBluesky (toggle, schema.Boolean)",
+				"isDiscoverable (toggle, schema.Boolean)",
 				"isIndexable (toggle, schema.Boolean)",
 				"isOwner (toggle, schema.Boolean)",
 				"isPrimary (toggle, schema.Boolean)",
@@ -3012,8 +3098,8 @@
 						"displayName": "string",
 						"emailAddress": "string",
 						"groupIds": "*id.Slice",
-						"inboxTemplate": "string",
 						"isBridgeBluesky": "bool",
+						"isDiscoverable": "bool",
 						"isIndexable": "bool",
 						"isOwner": "bool",
 						"isPrimary": "bool",
@@ -3027,8 +3113,8 @@
 						"displayName": "string",
 						"emailAddress": "string",
 						"groupIds": "*id.Slice",
-						"inboxTemplate": "string",
 						"isBridgeBluesky": "bool",
+						"isDiscoverable": "bool",
 						"isIndexable": "bool",
 						"isOwner": "bool",
 						"isPrimary": "bool",
@@ -3040,15 +3126,14 @@
 				"hostile": {
 					"changes": {
 						"displayName": "string alert(1)‮ xxxxxxxxxxxxxx",
-						"inboxTemplate": "string \"alert(1)\\u202e xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (90 bytes, sha256 046860082884)",
 						"outboxTemplate": "string \"alert(1)\\u202e xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (90 bytes, sha256 046860082884)"
 					},
 					"types": {
 						"displayName": "string",
 						"emailAddress": "string",
 						"groupIds": "*id.Slice",
-						"inboxTemplate": "string",
 						"isBridgeBluesky": "bool",
+						"isDiscoverable": "bool",
 						"isIndexable": "bool",
 						"isOwner": "bool",
 						"isPrimary": "bool",
@@ -3064,8 +3149,8 @@
 						"groupIds": "removed",
 						"groupIds[0]": "objectId 0123456789abcdef01234567",
 						"groupIds[1]": "objectId 0123456789abcdef01234567",
-						"inboxTemplate": "string Sample inboxTemplate",
 						"isBridgeBluesky": "bool true",
+						"isDiscoverable": "bool true",
 						"isIndexable": "bool true",
 						"isOwner": "bool true",
 						"isPrimary": "bool true",
@@ -3077,8 +3162,8 @@
 						"displayName": "string",
 						"emailAddress": "string",
 						"groupIds": "*id.Slice",
-						"inboxTemplate": "string",
 						"isBridgeBluesky": "bool",
+						"isDiscoverable": "bool",
 						"isIndexable": "bool",
 						"isOwner": "bool",
 						"isPrimary": "bool",
@@ -4825,7 +4910,7 @@
 				},
 				"hostile": {
 					"changes": {
-						"statusMessage": "string \"alert(1)\\u202e\\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (2010 bytes, sha256 da7a3d8994d4)"
+						"statusMessage": "string \"alert(1)\\u202e\\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (8154 bytes, sha256 f35be94a9c79)"
 					},
 					"types": {
 						"statusMessage": "string"
@@ -4905,7 +4990,7 @@
 					"changes": {
 						"displayName": "string alert(1)‮ xxxxxxxxxxxxxx",
 						"location": "string alert(1)‮\txxxxxxxxxxxxxx",
-						"statusMessage": "string \"alert(1)\\u202e\\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (2010 bytes, sha256 da7a3d8994d4)"
+						"statusMessage": "string \"alert(1)\\u202e\\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (8154 bytes, sha256 f35be94a9c79)"
 					},
 					"types": {
 						"displayName": "string",
@@ -5686,7 +5771,7 @@
 						"data.tags": "string \"alert(1)\\u202e xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (4058 bytes, sha256 2b48a69ac117)",
 						"displayName": "string alert(1)‮ xxxxxxxxxxxxxx",
 						"location": "string alert(1)‮\txxxxxxxxxxxxxx",
-						"statusMessage": "string \"alert(1)\\u202e\\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (2010 bytes, sha256 da7a3d8994d4)"
+						"statusMessage": "string \"alert(1)\\u202e\\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (8154 bytes, sha256 f35be94a9c79)"
 					},
 					"types": {
 						"data.musicbrainzArtistId": "unreadable",
@@ -6420,56 +6505,11 @@
 				}
 			}
 		},
-		"template:bandwagon-outbox/wizard-1/0:if.Otherwise/0:edit": {
+		"template:bandwagon-outbox/wizard-1/0:edit": {
 			"fields": [
 				"displayName (text, schema.String)",
 				"emailAddress (text, schema.String)",
 				"new_password (password, not in schema)",
-				"username (text, schema.String)"
-			],
-			"scenarios": {
-				"absent": {
-					"types": {
-						"displayName": "string",
-						"emailAddress": "string",
-						"username": "string"
-					}
-				},
-				"empty": {
-					"types": {
-						"displayName": "string",
-						"emailAddress": "string",
-						"username": "string"
-					}
-				},
-				"hostile": {
-					"changes": {
-						"displayName": "string alert(1)‮ xxxxxxxxxxxxxx"
-					},
-					"types": {
-						"displayName": "string",
-						"emailAddress": "string",
-						"username": "string"
-					}
-				},
-				"typical": {
-					"changes": {
-						"displayName": "string Sample displayName",
-						"emailAddress": "string visitor@example.com",
-						"username": "string visitor_name"
-					},
-					"types": {
-						"displayName": "string",
-						"emailAddress": "string",
-						"username": "string"
-					}
-				}
-			}
-		},
-		"template:bandwagon-outbox/wizard-1/0:if.Then/0:edit": {
-			"fields": [
-				"displayName (text, schema.String)",
-				"emailAddress (text, schema.String)",
 				"username (text, schema.String)"
 			],
 			"scenarios": {
@@ -6543,7 +6583,7 @@
 						"data": "removed",
 						"data.tags": "string \"alert(1)\\u202e xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (4058 bytes, sha256 2b48a69ac117)",
 						"location": "string alert(1)‮\txxxxxxxxxxxxxx",
-						"statusMessage": "string \"alert(1)\\u202e\\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (2010 bytes, sha256 da7a3d8994d4)"
+						"statusMessage": "string \"alert(1)\\u202e\\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (8154 bytes, sha256 f35be94a9c79)"
 					},
 					"types": {
 						"data.tags": "string",
@@ -7909,6 +7949,7 @@
 		},
 		"template:base-outbox/settings-general-form/0:edit": {
 			"fields": [
+				"accountType (select, schema.String)",
 				"data.tags (text, schema.String)",
 				"displayName (text, schema.String)",
 				"emailAddress (text, schema.String)",
@@ -7919,6 +7960,7 @@
 			"scenarios": {
 				"absent": {
 					"types": {
+						"accountType": "string",
 						"data.tags": "unreadable",
 						"displayName": "string",
 						"emailAddress": "string",
@@ -7929,6 +7971,7 @@
 				},
 				"empty": {
 					"types": {
+						"accountType": "string",
 						"data.tags": "unreadable",
 						"displayName": "string",
 						"emailAddress": "string",
@@ -7943,9 +7986,10 @@
 						"data.tags": "string \"alert(1)\\u202e xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (4058 bytes, sha256 2b48a69ac117)",
 						"displayName": "string alert(1)‮ xxxxxxxxxxxxxx",
 						"location": "string alert(1)‮\txxxxxxxxxxxxxx",
-						"statusMessage": "string \"alert(1)\\u202e\\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (2010 bytes, sha256 da7a3d8994d4)"
+						"statusMessage": "string \"alert(1)\\u202e\\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (8154 bytes, sha256 f35be94a9c79)"
 					},
 					"types": {
+						"accountType": "string",
 						"data.tags": "string",
 						"displayName": "string",
 						"emailAddress": "string",
@@ -7956,6 +8000,7 @@
 				},
 				"typical": {
 					"changes": {
+						"accountType": "string standard",
 						"data": "removed",
 						"data.tags": "string Sample data.tags",
 						"displayName": "string Sample displayName",
@@ -7965,6 +8010,7 @@
 						"username": "string visitor_name"
 					},
 					"types": {
+						"accountType": "string",
 						"data.tags": "string",
 						"displayName": "string",
 						"emailAddress": "string",
@@ -9163,7 +9209,7 @@
 					"changes": {
 						"displayName": "string alert(1)‮ xxxxxxxxxxxxxx",
 						"location": "string alert(1)‮\txxxxxxxxxxxxxx",
-						"statusMessage": "string \"alert(1)\\u202e\\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (2010 bytes, sha256 da7a3d8994d4)"
+						"statusMessage": "string \"alert(1)\\u202e\\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (8154 bytes, sha256 f35be94a9c79)"
 					},
 					"types": {
 						"displayName": "string",
@@ -9810,6 +9856,7 @@
 		},
 		"template:user-outbox/settings-general-form/0:edit": {
 			"fields": [
+				"accountType (select, schema.String)",
 				"data.tags (text, schema.String)",
 				"displayName (text, schema.String)",
 				"emailAddress (text, schema.String)",
@@ -9820,6 +9867,7 @@
 			"scenarios": {
 				"absent": {
 					"types": {
+						"accountType": "string",
 						"data.tags": "unreadable",
 						"displayName": "string",
 						"emailAddress": "string",
@@ -9830,6 +9878,7 @@
 				},
 				"empty": {
 					"types": {
+						"accountType": "string",
 						"data.tags": "unreadable",
 						"displayName": "string",
 						"emailAddress": "string",
@@ -9844,9 +9893,10 @@
 						"data.tags": "string \"alert(1)\\u202e xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (4058 bytes, sha256 2b48a69ac117)",
 						"displayName": "string alert(1)‮ xxxxxxxxxxxxxx",
 						"location": "string alert(1)‮\txxxxxxxxxxxxxx",
-						"statusMessage": "string \"alert(1)\\u202e\\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (2010 bytes, sha256 da7a3d8994d4)"
+						"statusMessage": "string \"alert(1)\\u202e\\txxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"... (8154 bytes, sha256 f35be94a9c79)"
 					},
 					"types": {
+						"accountType": "string",
 						"data.tags": "string",
 						"displayName": "string",
 						"emailAddress": "string",
@@ -9857,6 +9907,7 @@
 				},
 				"typical": {
 					"changes": {
+						"accountType": "string standard",
 						"data": "removed",
 						"data.tags": "string Sample data.tags",
 						"displayName": "string Sample displayName",
@@ -9866,6 +9917,7 @@
 						"username": "string visitor_name"
 					},
 					"types": {
+						"accountType": "string",
 						"data.tags": "string",
 						"displayName": "string",
 						"emailAddress": "string",
@@ -10974,40 +11026,46 @@
 			"fields": [
 				"behavior (select, schema.String)",
 				"folderId (select, schema.String)",
-				"isPublic (toggle, schema.Boolean)"
+				"isPublic (toggle, schema.Boolean)",
+				"relation (select, schema.String)"
 			],
 			"scenarios": {
 				"absent": {
 					"types": {
 						"behavior": "string",
 						"folderId": "string",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"relation": "string"
 					}
 				},
 				"empty": {
 					"types": {
 						"behavior": "string",
 						"folderId": "string",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"relation": "string"
 					}
 				},
 				"hostile": {
 					"types": {
 						"behavior": "string",
 						"folderId": "string",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"relation": "string"
 					}
 				},
 				"typical": {
 					"changes": {
 						"behavior": "string POSTS",
 						"folderId": "objectId 0123456789abcdef01234567",
-						"isPublic": "bool true"
+						"isPublic": "bool true",
+						"relation": "string follow"
 					},
 					"types": {
 						"behavior": "string",
 						"folderId": "string",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"relation": "string"
 					}
 				}
 			}
@@ -11116,7 +11174,10 @@
 						"notificationChannels[0]": "removed",
 						"notificationChannels[1]": "removed",
 						"notificationChannels[2]": "removed",
-						"notificationChannels[3]": "removed"
+						"notificationChannels[3]": "removed",
+						"notificationChannels[4]": "removed",
+						"notificationChannels[5]": "removed",
+						"notificationChannels[6]": "removed"
 					},
 					"types": {
 						"notificationChannels": "*sliceof.String"
@@ -11127,7 +11188,10 @@
 						"notificationChannels[0]": "string ",
 						"notificationChannels[1]": "removed",
 						"notificationChannels[2]": "removed",
-						"notificationChannels[3]": "removed"
+						"notificationChannels[3]": "removed",
+						"notificationChannels[4]": "removed",
+						"notificationChannels[5]": "removed",
+						"notificationChannels[6]": "removed"
 					},
 					"types": {
 						"notificationChannels": "*sliceof.String"
@@ -11142,7 +11206,10 @@
 					"changes": {
 						"notificationChannels[1]": "string DIRECT_MESSAGE",
 						"notificationChannels[2]": "removed",
-						"notificationChannels[3]": "removed"
+						"notificationChannels[3]": "removed",
+						"notificationChannels[4]": "removed",
+						"notificationChannels[5]": "removed",
+						"notificationChannels[6]": "removed"
 					},
 					"types": {
 						"notificationChannels": "*sliceof.String"
@@ -11336,41 +11403,68 @@
 		},
 		"template:user-settings/visibility-form/0:edit": {
 			"fields": [
+				"allowAiTraining (toggle, schema.Boolean)",
+				"allowRecommend (toggle, schema.Boolean)",
 				"isBridgeBluesky (toggle, schema.Boolean)",
+				"isDiscoverable (toggle, schema.Boolean)",
 				"isIndexable (toggle, schema.Boolean)",
-				"isPublic (toggle, schema.Boolean)"
+				"isPublic (toggle, schema.Boolean)",
+				"privacyOptOut (toggle, schema.Boolean)",
+				"quotePolicy (select, schema.String)"
 			],
 			"scenarios": {
 				"absent": {
 					"types": {
+						"allowAiTraining": "bool",
+						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
+						"isDiscoverable": "bool",
 						"isIndexable": "bool",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"privacyOptOut": "bool",
+						"quotePolicy": "string"
 					}
 				},
 				"empty": {
 					"types": {
+						"allowAiTraining": "bool",
+						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
+						"isDiscoverable": "bool",
 						"isIndexable": "bool",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"privacyOptOut": "bool",
+						"quotePolicy": "string"
 					}
 				},
 				"hostile": {
 					"types": {
+						"allowAiTraining": "bool",
+						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
+						"isDiscoverable": "bool",
 						"isIndexable": "bool",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"privacyOptOut": "bool",
+						"quotePolicy": "string"
 					}
 				},
 				"typical": {
 					"changes": {
+						"allowAiTraining": "bool true",
+						"isDiscoverable": "bool true",
 						"isIndexable": "bool true",
 						"isPublic": "bool true"
 					},
 					"types": {
+						"allowAiTraining": "bool",
+						"allowRecommend": "bool",
 						"isBridgeBluesky": "bool",
+						"isDiscoverable": "bool",
 						"isIndexable": "bool",
-						"isPublic": "bool"
+						"isPublic": "bool",
+						"privacyOptOut": "bool",
+						"quotePolicy": "string"
 					}
 				}
 			}
@@ -11767,7 +11861,6 @@
 		"template:bandwagon-album/delete-icon/0:delete-attachments": "not pinned: deletes stored attachments; writes only an empty string",
 		"template:bandwagon-album/delete-paid-attachment/1:delete-attachments": "not pinned: deletes stored attachments; writes only an empty string",
 		"template:bandwagon-album/delete-upload/1:delete-attachments": "not pinned: deletes stored attachments; writes only an empty string",
-		"template:bandwagon-album/delete/0:if.Then/0:with-children.SubSteps": "not pinned: the sub-builder's template belongs to a related Stream, known only at runtime",
 		"template:bandwagon-album/edit-products/0:set-privileges": "not pinned: reads privilege IDs that must exist in the database",
 		"template:bandwagon-album/edit/1:upload-attachments": "not pinned: writes the ID, URL, or filename of an uploaded file",
 		"template:bandwagon-album/like-button/0:set-response": "not pinned: writes a Response record through service.Response",
@@ -11820,7 +11913,7 @@
 		"template:bandwagon-outbox/settings-images-form/3:upload-attachments": "not pinned: writes the ID, URL, or filename of an uploaded file",
 		"template:bandwagon-outbox/sort-children/0:sort": "not pinned: POST keys are database record IDs",
 		"template:bandwagon-outbox/sort-featured/0:sort": "not pinned: POST keys are database record IDs",
-		"template:bandwagon-outbox/wizard-1/3:set-password": "not pinned: hashes and stores a password through the User service",
+		"template:bandwagon-outbox/wizard-1/2:set-password": "not pinned: hashes and stores a password through the User service",
 		"template:bandwagon-outbox/wizard-2/1:upload-attachments": "not pinned: writes the ID, URL, or filename of an uploaded file",
 		"template:bandwagon-outbox/wizard-2/2:upload-attachments": "not pinned: writes the ID, URL, or filename of an uploaded file",
 		"template:bandwagon-song/btn-social-outline/0:set-response": "not pinned: writes a Response record through service.Response",
@@ -11846,20 +11939,23 @@
 		"template:folder/widgets/1:sort-widgets": "not pinned: POST keys are widget IDs on a stored Stream",
 		"template:outbox-message/btn-social-outline/0:set-response": "not pinned: writes a Response record through service.Response",
 		"template:outbox-message/create/0:edit-content": "not pinned: content is converted by service.Content, not set through form or schema",
-		"template:outbox-message/create/2:upload-attachments": "not pinned: writes the ID, URL, or filename of an uploaded file",
-		"template:outbox-message/create/3:set-thumbnail": "not pinned: writes the ID or URL of a stored attachment",
+		"template:outbox-message/create/1:edit-poll": "not pinned: builds the poll with model.NewStreamPoll, not through form or schema",
+		"template:outbox-message/create/3:upload-attachments": "not pinned: writes the ID, URL, or filename of an uploaded file",
+		"template:outbox-message/create/4:set-thumbnail": "not pinned: writes the ID or URL of a stored attachment",
 		"template:outbox-message/delete-attachment/0:delete-attachments": "not pinned: deletes stored attachments; writes only an empty string",
 		"template:outbox-message/delete-attachment/1:set-thumbnail": "not pinned: writes the ID or URL of a stored attachment",
 		"template:outbox-message/edit/0:as-modal.SubSteps/2:edit-content": "not pinned: content is converted by service.Content, not set through form or schema",
 		"template:outbox-message/edit/0:as-modal.SubSteps/5:upload-attachments": "not pinned: writes the ID, URL, or filename of an uploaded file",
 		"template:outbox-message/edit/0:as-modal.SubSteps/6:set-thumbnail": "not pinned: writes the ID or URL of a stored attachment",
 		"template:outbox-message/like-button/0:set-response": "not pinned: writes a Response record through service.Response",
+		"template:outbox-message/poll/0:vote-poll": "not pinned: writes a ballot through the Poll service",
 		"template:outbox-reply/btn-social-outline/0:set-response": "not pinned: writes a Response record through service.Response",
 		"template:outbox-reply/create/0:edit-content": "not pinned: content is converted by service.Content, not set through form or schema",
 		"template:outbox-reply/delete-attachment/0:delete-attachments": "not pinned: deletes stored attachments; writes only an empty string",
 		"template:outbox-reply/delete-attachment/1:set-thumbnail": "not pinned: writes the ID or URL of a stored attachment",
 		"template:outbox-reply/edit/0:as-modal.SubSteps/1:edit-content": "not pinned: content is converted by service.Content, not set through form or schema",
 		"template:outbox-reply/like-button/0:set-response": "not pinned: writes a Response record through service.Response",
+		"template:outbox-reply/poll/0:vote-poll": "not pinned: writes a ballot through the Poll service",
 		"template:redirect/sharing/0:as-modal.SubSteps/0:set-simple-sharing": "not pinned: reads group IDs that must exist in the database",
 		"template:user-inbox/btn-social-outline/0:set-response": "not pinned: writes a Response record through service.Response",
 		"template:user-inbox/folder-sort/0:with-folder.SubSteps@with-folder/0:sort": "not pinned: POST keys are database record IDs",
@@ -11878,6 +11974,9 @@
 		"template:user-outbox/settings-images-form/1:upload-attachments": "not pinned: writes the ID, URL, or filename of an uploaded file",
 		"template:user-outbox/settings-images-form/2:upload-attachments": "not pinned: writes the ID, URL, or filename of an uploaded file",
 		"template:user-outbox/wizard-1/3:set-password": "not pinned: hashes and stores a password through the User service",
-		"template:user-settings/password-form/1:set-password": "not pinned: hashes and stores a password through the User service"
+		"template:user-settings/interests/1:follow-tags": "not pinned: follows hashtags through the TagFollow service",
+		"template:user-settings/password-form/1:set-password": "not pinned: hashes and stores a password through the User service",
+		"template:user-settings/tag-follow/0:follow-tags": "not pinned: follows hashtags through the TagFollow service",
+		"template:user-settings/tag-unfollow/0:follow-tags": "not pinned: follows hashtags through the TagFollow service"
 	}
 }

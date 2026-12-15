@@ -1,0 +1,16 @@
+# Sibling packages the ./tests goldens are generated against.
+#
+# One line per package:  name  repo-url  full-commit-sha
+#
+# tests/fetch-siblings.sh checks each one out at exactly this commit, and the
+# golden files in testdata/ are only valid for these commits. To move a pin, see
+# "Bumping a pin" in README.md.
+
+atlas          https://github.com/EmissarySocial/atlas.git            24cd1c2b3d5231e08601e1e88867aef9dd9106ec
+
+# Held back on purpose. Bandwagon's main branch (fb3dfc1) needs a template step
+# that Emissary does not have yet, so its templates fail to load against this
+# tree. d648138 is the last commit before that. Move it once Emissary catches up.
+bandwagon      https://github.com/EmissarySocial/bandwagon.git        d648138fcf19d9f73b73420cfb92a36fd296f677
+
+qwertylicious  https://github.com/outlaw-dame/qwertylicious.git       114c8431f1d10fd503782833268cb8c3cf70e822

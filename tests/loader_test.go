@@ -25,12 +25,12 @@ type templateGroup struct {
 }
 
 // templateGroups lists every deployment this suite pins.  Each package directory is a
-// sibling checkout of the emissary repository.
+// sibling checkout (see siblings_test.go for where they are found).
 var templateGroups = []templateGroup{
 	{Name: "emissary", Locations: []string{emissaryTemplates}},
-	{Name: "atlas", Locations: []string{emissaryTemplates, "../../atlas"}},
-	{Name: "bandwagon", Locations: []string{emissaryTemplates, "../../bandwagon"}},
-	{Name: "qwertylicious", Locations: []string{emissaryTemplates, "../../qwertylicious"}},
+	{Name: "atlas", Locations: []string{emissaryTemplates, siblingPath("atlas")}},
+	{Name: "bandwagon", Locations: []string{emissaryTemplates, siblingPath("bandwagon")}},
+	{Name: "qwertylicious", Locations: []string{emissaryTemplates, siblingPath("qwertylicious")}},
 }
 
 // emissaryTemplates is the folder that holds every template that ships in the binary
@@ -55,9 +55,9 @@ func loadGroup(t testing.TB, group templateGroup) *loadedGroup {
 
 	t.Helper()
 
-	// RULE: A package that is not checked out beside emissary cannot be pinned here
+	// RULE: A package that is not checked out cannot be pinned here (REQUIRE_SIBLINGS=1 makes that a failure)
 	if missing := group.missingLocation(); missing != "" {
-		t.Skipf("template location %q is not checked out", missing)
+		skipMissingSibling(t, "template location "+missing)
 	}
 
 	loadedGroupsLock.Lock()
