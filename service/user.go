@@ -211,6 +211,12 @@ func (service *User) Save(session data.Session, user *model.User, note string) e
 	// RULE: Languages and regions are stored normalized, each once (the schema checks each value, not repeats)
 	user.NormalizeLanguageFields()
 
+	// RULE: Aliases are checked BEFORE the schema runs, because a schema would truncate a long list or blank a bad
+	// value silently.  A list that is not acceptable refuses the save.
+	if err := user.NormalizeAliasFields(service.host + "/@" + user.UserID.Hex()); err != nil {
+		return derp.Wrap(err, location, "Invalid aliases", user.UserID)
+	}
+
 	isNew := user.IsNew()
 
 	// Special steps to take on initial creation

@@ -174,6 +174,10 @@ func TestUser_CalcProfileFingerprint(t *testing.T) {
 	})
 	changes("isIndexable", func(u *User) { u.IsIndexable = true })
 
+	// The two halves of a Move are published on the actor, so changing either federates an Update
+	changes("alsoKnownAs", func(u *User) { u.AlsoKnownAs = sliceof.String{"https://old.example/users/a"} })
+	changes("movedTo", func(u *User) { u.MovedTo = "https://third.example/users/c" })
+
 	// isDiscoverable changes the fingerprint twice over: toot:discoverable, and the
 	// interactionPolicy.canFeature published from it
 	changes("isDiscoverable", func(u *User) { u.IsDiscoverable = true })
