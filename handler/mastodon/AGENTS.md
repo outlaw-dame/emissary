@@ -105,6 +105,31 @@ Posts a saved Collection brought already show in `GET /api/v1/timelines/home`, b
 - **A name is sent only for a Collection the caller still has saved.** `homeCollectionLabels` asks `SavedCollection.SavedAmong` which of the page's `CollectionIDs` the token's User saved (one query), loads those owners in one more, and names the first saved one in the post's order. A post that names a Collection the caller has not saved, or whose owner is gone, gets `null`, so an id or a name never leaks through a post another saver's Collection brought. The name is the owner's `RecommendsName`, else their display name. It is resolved at read time, so a rename or an unsave shows on the next read.
 - **A client falls back.** The PWA calls this route first and uses `GET /api/v1/timelines/home` when this answers 404 (a server without it). Both carry the same posts.
 
+## For You is Emissary's own route, and it is whatever Subscriptions leaves out
+
+`GET` and `HEAD /api/v1/emissary/timelines/for_you` ([for_you.go](for_you.go)) answers the home timeline's entries plus `reason: {kind, label, source}`. It is not in Mastodon. A client that gets 404 falls back to the home route.
+
+- **What it holds.** Rows from the token user's own newsfeed that are not publication posts and not saved-Collection posts: posts and replies from accounts they follow, boosts, likes, and posts that matched a hashtag they follow. A followed automated account shows here too. Followed publications' own posts and Collection posts go to Subscriptions, and a publication's boost is somebody else's post, so it stays here. `service.ForYouCriteria` and `service.SubscriptionsAPICriteria` ([service/newsfeed_segments.go](../../service/newsfeed_segments.go)) are the only definition. The HTML newsfeed tabs call the same publication test, so the web page and the API cannot disagree.
+- **What it never holds.** Muted rows, disliked rows, and anything from an account the reader did not choose (publication Recommends, staff picks, fediverse popularity, interest matches). Those stay in the suggestion cards. It never reads FediDB.
+- **Ranking is newest first by `rank`, and nothing else.** There is no score, no engagement, no time spent and no inferred interest. The inputs are the user's own follows, followed hashtags, mutes and blocks.
+- **A row with a saved Collection id is Subscriptions, even if it also matched a hashtag.** "No Collection" means `collectionIds` is missing, null or empty, which the query checks as `collectionIds.0` not existing.
+- **Reasons** come from the row alone, through `reasonFor`:
+
+| Origin | kind | label | source |
+|---|---|---|---|
+| PRIMARY, REPLY | `following` | From NAME, who you follow | NAME |
+| ANNOUNCE | `boost` | Boosted by NAME | NAME |
+| LIKE | `reaction` | Liked by NAME | NAME |
+| TAG, or none, with matched tags | `tag` | From #x, a hashtag you follow (or "and N other hashtags") | #x, first alphabetically |
+| TAG with no tags stored | `tag` | From a hashtag you follow | empty |
+
+  NAME is the origin label with markup removed, direction overrides and control characters dropped, spaces collapsed and cut to 80 characters. With no name left, the sentence says "someone you follow". A reason never carries a URL or an id.
+- **Paging reads `limit + 1` rows.** The limit is clamped by `pageLimit` (20 by default, 40 at most). The extra row decides whether `rel="next"` exists, so the last page, a page that is exactly full at the end of the feed, and an empty page never offer a next link. `rel="prev"` is sent whenever the page has rows.
+- **Scoping.** The user is always the token's. The query goes through `QueryByUserID`, and cursors resolve only through the user's own rows, so another user's id as `max_id`, `min_id` or `since_id` is ignored. A `userId` parameter is not read.
+- **Serialization goes through `newsItemsToToots`**, the same as every timeline, so anything done there (content cleanup included) applies here without a second copy.
+- **`segment=subscriptions` on the emissary home route** returns only publication posts and saved-Collection posts, with the same cursors, limit and entries. Any other value, or none, leaves the route as it was. The Mastodon route `/api/v1/timelines/home` ignores it.
+- **Open questions for the product owner.** May For You ever show posts from accounts the user does not follow? (Chosen: no.) Should the live Subscriptions tab narrow to publications and Collections through `segment=subscriptions`? (Chosen: yes.) Should a followed automated account be hideable server side? (Not built.)
+
 ## A reader's languages are set through Emissary's extension, because Mastodon's API has none
 
 Mastodon models two language settings, and neither is what recommendations need: `source[language]` (update_credentials) and `posting:default:language` (`GET /api/v1/preferences`) are the default language of the User's OWN new posts, and `chosen_languages`, the timeline filter, is settable only in Mastodon's web settings (`Settings::Preferences::BaseController` permits it; `Api::V1::Accounts::CredentialsController` does not). So the languages a User reads, and their regions, travel only in Emissary's own fields ([emissary_preferences.go](emissary_preferences.go)):

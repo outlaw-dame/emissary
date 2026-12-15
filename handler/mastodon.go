@@ -302,6 +302,12 @@ func MastodonEmissaryHomeTimeline(serverFactory *server.Factory) echo.HandlerFun
 	return mastodon.GetEmissaryTimeline_Home(serverFactory)
 }
 
+// MastodonEmissaryForYouTimeline returns the handler for the For You timeline: the posts the User chose to
+// follow that Subscriptions leaves out, each with the reason it is there (not in Mastodon)
+func MastodonEmissaryForYouTimeline(serverFactory *server.Factory) echo.HandlerFunc {
+	return mastodon.GetEmissaryTimeline_ForYou(serverFactory)
+}
+
 // MastodonEmissaryPreferences returns the handler that reads the User's reading languages and regions
 // (not in Mastodon, whose chosen_languages has no API)
 func MastodonEmissaryPreferences(serverFactory *server.Factory) echo.HandlerFunc {
