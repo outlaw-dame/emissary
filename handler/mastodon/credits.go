@@ -11,7 +11,7 @@ import (
 
 // creditsCacheControl lets a browser or a CDN keep the answer for an hour.  It names the data sources the
 // administrator switched on, which changes rarely, and it holds nothing about any User.
-const creditsCacheControl = "public, max-age=3600"
+const creditsCacheControl = "public, max-age=3600" // #nosec G101 -- this is an HTTP Cache-Control header value, not a credential
 
 // creditEntity is one data source Emissary reads for this server, with the license its data comes under.
 // Clients show these on a credits page in Settings, not beside suggestions or in feeds.
