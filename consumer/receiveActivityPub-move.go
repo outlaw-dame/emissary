@@ -5,7 +5,6 @@ import (
 
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/service"
-	"github.com/EmissarySocial/emissary/tools/ascache"
 	"github.com/benpate/data"
 	"github.com/benpate/derp"
 	"github.com/benpate/hannibal/streams"
@@ -31,7 +30,7 @@ func ReceiveActivityPubMove(factory *service.Factory, session data.Session, args
 
 	// Load and validate the Target actor
 	client := factory.ActivityStream().AppClient()
-	target, err := client.Load(targetURL, ascache.WithWriteOnly())
+	target, err := service.LoadMoveDocument(client, targetURL)
 
 	if err != nil {
 		return queue.Error(derp.Wrap(err, location, "Loading Target document", "target: "+targetURL))

@@ -158,7 +158,7 @@ func VerifyMove(client streams.Client, oldActorID string) (string, error) {
 
 	const location = "service.VerifyMove"
 
-	old, err := client.Load(oldActorID, ascache.WithWriteOnly())
+	old, err := LoadMoveDocument(client, oldActorID)
 
 	if err != nil {
 		return "", derp.Wrap(err, location, "Loading the old account", oldActorID)
@@ -170,6 +170,20 @@ func VerifyMove(client streams.Client, oldActorID string) (string, error) {
 	}
 
 	return verifyMoveTarget(client, oldActorID, movedToOf(old))
+}
+
+// MoveDocumentMinAge is the shortest time between two reads of one account's document from its own server
+// while a move is being verified.  The cache is keyed by address, so this is a limit per account, shared by
+// every Move and every retry that names it: a hostile server that sends a thousand Moves at one target
+// costs that target one request per interval.  It is short because an account publishes its `movedTo` or
+// `alsoKnownAs` and then the Move a moment later, and a copy read in the last minute, as the cache's
+// default cooldown would serve, is a copy from before it agreed.
+const MoveDocumentMinAge = 5 * time.Second
+
+// LoadMoveDocument reads an account's own document for verifying a move, skipping the cached copy unless
+// that copy was read within MoveDocumentMinAge.  The fresh copy replaces the cached one.
+func LoadMoveDocument(client streams.Client, actorID string) (streams.Document, error) {
+	return client.Load(actorID, ascache.WithWriteOnly(), ascache.WithMinAge(MoveDocumentMinAge))
 }
 
 // recommendationMoveMaxHops is the most moves one verification follows.  An account that moved to an account
@@ -198,7 +212,7 @@ func verifyMoveTarget(client streams.Client, oldActorID string, newActorID strin
 
 		seen[newActorID] = true
 
-		target, err := client.Load(newActorID, ascache.WithWriteOnly())
+		target, err := LoadMoveDocument(client, newActorID)
 
 		if err != nil {
 			return "", derp.Wrap(err, location, "Loading the new account", newActorID)
