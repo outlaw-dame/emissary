@@ -1176,6 +1176,26 @@ func TestClientIP(t *testing.T) {
 	require.Len(t, recorder.reported(), 1)
 }
 
+// TestClientIPIsDirect reports whether the published strategy ignores proxy headers
+func TestClientIPIsDirect(t *testing.T) {
+
+	factory := &factoryCore{}
+	require.False(t, factory.ClientIPIsDirect(), "no strategy is not the direct one")
+
+	factory.rewire(func(value *wiring) { value.clientIPStrategy = realclientip.RemoteAddrStrategy{} })
+	require.True(t, factory.ClientIPIsDirect())
+
+	header, err := realclientip.NewSingleIPHeaderStrategy("X-Real-IP")
+	require.NoError(t, err)
+	factory.rewire(func(value *wiring) { value.clientIPStrategy = header })
+	require.False(t, factory.ClientIPIsDirect())
+
+	trusted, err := realclientip.NewRightmostTrustedCountStrategy("X-Forwarded-For", 1)
+	require.NoError(t, err)
+	factory.rewire(func(value *wiring) { value.clientIPStrategy = trusted })
+	require.False(t, factory.ClientIPIsDirect())
+}
+
 // TestPort verifies that only local domains carry a port, and only when it is not 80
 func TestPort(t *testing.T) {
 

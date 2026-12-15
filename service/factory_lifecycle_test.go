@@ -44,6 +44,11 @@ func (factory *lifecycleServerFactory) ClientIP(_ *http.Request) string {
 	return ""
 }
 
+// ClientIPIsDirect implements the ServerFactory interface. Unused by these tests.
+func (factory *lifecycleServerFactory) ClientIPIsDirect() bool {
+	return true
+}
+
 // DigitalDome implements the ServerFactory interface. Unused by these tests.
 func (factory *lifecycleServerFactory) DigitalDome() *dome.Dome {
 	return nil

@@ -15,39 +15,39 @@ import (
 
 func TestLiveStreams_CapsEachOwnerAndStreamSeparately(t *testing.T) {
 
-	streams := newLiveStreams(2)
+	streams := newLiveStreams(2, 0)
 	alice := primitive.NewObjectID()
 	bob := primitive.NewObjectID()
 
-	first, ok := streams.acquire("notifications", alice)
+	first, ok := streams.acquire("notifications", alice.Hex())
 	require.True(t, ok)
 
-	_, ok = streams.acquire("notifications", alice)
+	_, ok = streams.acquire("notifications", alice.Hex())
 	require.True(t, ok)
 
-	_, ok = streams.acquire("notifications", alice)
+	_, ok = streams.acquire("notifications", alice.Hex())
 	require.False(t, ok, "a third read of the same stream is refused")
 
-	_, ok = streams.acquire("conversations", alice)
+	_, ok = streams.acquire("conversations", alice.Hex())
 	require.True(t, ok, "another stream has its own count")
 
-	_, ok = streams.acquire("notifications", bob)
+	_, ok = streams.acquire("notifications", bob.Hex())
 	require.True(t, ok, "another owner has their own count")
 
 	first()
 	first() // giving a place back twice must not free a second one
 
-	_, ok = streams.acquire("notifications", alice)
+	_, ok = streams.acquire("notifications", alice.Hex())
 	require.True(t, ok, "a released place can be taken again")
 
-	_, ok = streams.acquire("notifications", alice)
+	_, ok = streams.acquire("notifications", alice.Hex())
 	require.False(t, ok, "and only the one place was freed")
 }
 
 func TestLiveStreams_ForgetsOwnersWhoLetGo(t *testing.T) {
 
-	streams := newLiveStreams(2)
-	release, ok := streams.acquire("access", primitive.NewObjectID())
+	streams := newLiveStreams(2, 0)
+	release, ok := streams.acquire("access", primitive.NewObjectID().Hex())
 	require.True(t, ok)
 
 	release()
@@ -56,7 +56,7 @@ func TestLiveStreams_ForgetsOwnersWhoLetGo(t *testing.T) {
 
 func TestLiveStreams_HoldsUnderRace(t *testing.T) {
 
-	streams := newLiveStreams(5)
+	streams := newLiveStreams(5, 0)
 	owner := primitive.NewObjectID()
 
 	var wait sync.WaitGroup
@@ -66,7 +66,7 @@ func TestLiveStreams_HoldsUnderRace(t *testing.T) {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			if _, ok := streams.acquire("notifications", owner); ok {
+			if _, ok := streams.acquire("notifications", owner.Hex()); ok {
 				granted.Store(index, true)
 			}
 		}()
@@ -92,7 +92,7 @@ type probeLog struct {
 
 func (log *probeLog) Read(_ context.Context, _ uint64, _ int) (durablestream.Batch, error) {
 
-	log.held = log.streams.open[liveStreamKey{stream: log.stream, ownerID: log.owner}]
+	log.held = log.streams.open[liveStreamKey{stream: log.stream, owner: log.owner.Hex()}]
 
 	if log.panics {
 		panic("connection torn down mid-read")
@@ -112,7 +112,7 @@ func (noWaker) Subscribe(context.Context) (<-chan struct{}, func()) {
 func (streams *liveStreams) heldBy(stream string, owner primitive.ObjectID) int {
 	streams.mutex.Lock()
 	defer streams.mutex.Unlock()
-	return streams.open[liveStreamKey{stream: stream, ownerID: owner}]
+	return streams.open[liveStreamKey{stream: stream, owner: owner.Hex()}]
 }
 
 func serveProbe(streams *liveStreams, owner primitive.ObjectID, log *probeLog, target string, method string) (*httptest.ResponseRecorder, error) {
@@ -130,7 +130,7 @@ func TestServeLiveStream_ReleasesThePlace(t *testing.T) {
 	const live = "/s?live=long-poll"
 
 	t.Run("normal return", func(t *testing.T) {
-		streams, owner := newLiveStreams(2), primitive.NewObjectID()
+		streams, owner := newLiveStreams(2, 0), primitive.NewObjectID()
 		log := newProbe(streams, owner)
 
 		// the place is held during the read and given back after it
@@ -141,7 +141,7 @@ func TestServeLiveStream_ReleasesThePlace(t *testing.T) {
 	})
 
 	t.Run("early error return", func(t *testing.T) {
-		streams, owner := newLiveStreams(2), primitive.NewObjectID()
+		streams, owner := newLiveStreams(2, 0), primitive.NewObjectID()
 		log := newProbe(streams, owner)
 		log.fail = errors.New("database is down")
 
@@ -152,7 +152,7 @@ func TestServeLiveStream_ReleasesThePlace(t *testing.T) {
 	})
 
 	t.Run("panic", func(t *testing.T) {
-		streams, owner := newLiveStreams(2), primitive.NewObjectID()
+		streams, owner := newLiveStreams(2, 0), primitive.NewObjectID()
 		log := newProbe(streams, owner)
 		log.panics = true
 
@@ -162,7 +162,7 @@ func TestServeLiveStream_ReleasesThePlace(t *testing.T) {
 	})
 
 	t.Run("abandoned by the client", func(t *testing.T) {
-		streams, owner := newLiveStreams(2), primitive.NewObjectID()
+		streams, owner := newLiveStreams(2, 0), primitive.NewObjectID()
 		log := newProbe(streams, owner)
 		log.fail = context.Canceled
 
@@ -173,10 +173,10 @@ func TestServeLiveStream_ReleasesThePlace(t *testing.T) {
 
 func TestServeLiveStream_RefusesAtTheCap(t *testing.T) {
 
-	streams, owner := newLiveStreams(2), primitive.NewObjectID()
+	streams, owner := newLiveStreams(2, 0), primitive.NewObjectID()
 
 	for range 2 {
-		_, ok := streams.acquire("probe", owner)
+		_, ok := streams.acquire("probe", owner.Hex())
 		require.True(t, ok)
 	}
 
@@ -206,10 +206,10 @@ func TestServeLiveStream_RefusesAtTheCap(t *testing.T) {
 
 func TestServeLiveStream_UsersNeverShareACounter(t *testing.T) {
 
-	streams := newLiveStreams(1)
+	streams := newLiveStreams(1, 0)
 	alice, bob := primitive.NewObjectID(), primitive.NewObjectID()
 
-	_, ok := streams.acquire("probe", alice)
+	_, ok := streams.acquire("probe", alice.Hex())
 	require.True(t, ok)
 
 	// Alice is at her cap; Bob is served, and his place is counted against him alone
@@ -225,4 +225,35 @@ func TestServeLiveStream_UsersNeverShareACounter(t *testing.T) {
 	recorder, err = serveProbe(streams, alice, newProbe(streams, alice), "/s?live=long-poll", http.MethodGet)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
+}
+
+func TestLiveStreams_CeilingCapsAllOwnersTogether(t *testing.T) {
+
+	streams := newLiveStreams(5, 3)
+
+	var releases []func()
+
+	for _, owner := range []string{"a", "b", "c"} {
+		release, ok := streams.acquire("sse", owner)
+		require.True(t, ok)
+		releases = append(releases, release)
+	}
+
+	_, ok := streams.acquire("sse", "d")
+	require.False(t, ok, "a new owner is refused once the ceiling is reached")
+
+	_, ok = streams.acquire("sse", "a")
+	require.False(t, ok, "so is an owner who is under their own cap")
+
+	releases[0]()
+	releases[0]() // a second call must not free a second place
+
+	release, ok := streams.acquire("sse", "d")
+	require.True(t, ok, "a released place is available to anyone")
+	release()
+
+	_, ok = streams.acquire("sse", "e")
+	require.True(t, ok)
+	_, ok = streams.acquire("sse", "f")
+	require.False(t, ok, "and the ceiling counts exactly the places held")
 }

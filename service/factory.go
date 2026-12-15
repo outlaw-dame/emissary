@@ -896,6 +896,12 @@ func (factory *Factory) ClientIP(request *http.Request) string {
 	return factory.serverFactory.ClientIP(request)
 }
 
+// ClientIPIsDirect returns TRUE when the server's client-IP strategy reads the connecting address and
+// ignores proxy headers
+func (factory *Factory) ClientIPIsDirect() bool {
+	return factory.serverFactory.ClientIPIsDirect()
+}
+
 // Carpool returns the server's process-wide Carpool, which merges concurrent ActivityStream Loads
 func (factory *Factory) Carpool() *clients.Carpool {
 	return factory.serverFactory.Carpool()

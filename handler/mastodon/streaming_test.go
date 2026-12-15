@@ -3,12 +3,15 @@ package mastodon
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/realtime"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson/primitive"
+	"golang.org/x/net/websocket"
 )
 
 // TestStreamingToken confirms the subprotocol wins over the query, which wins over the header
@@ -91,4 +94,61 @@ func TestStreamingEventsForMessage_Skips(t *testing.T) {
 
 	// Topics the stream does not carry are skipped
 	require.Empty(t, streamingEventsForMessage(nil, nil, auth, withRecord(realtime.NewMessage_Updated(auth.UserID)), subs))
+}
+
+// streamTestSocket serves serveStream (with no Domain: no message is ever sent through it) and dials it
+func streamTestSocket(t *testing.T, broker *realtime.Broker) (*websocket.Conn, <-chan struct{}) {
+	t.Helper()
+
+	finished := make(chan struct{})
+
+	server := httptest.NewServer(websocket.Handler(func(ws *websocket.Conn) {
+		defer close(finished)
+		serveStream(nil, broker, model.NewAuthorization(), ws)
+	}))
+
+	t.Cleanup(server.Close)
+
+	socket, err := websocket.Dial("ws"+strings.TrimPrefix(server.URL, "http"), "", server.URL)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = socket.Close() })
+
+	return socket, finished
+}
+
+// TestServeStream_EndsWhenTheBrokerCloses confirms an open socket ends with the broker, instead of
+// waiting on its ping timer
+func TestServeStream_EndsWhenTheBrokerCloses(t *testing.T) {
+
+	broker := realtime.NewBroker(make(chan realtime.Message))
+	_, finished := streamTestSocket(t, broker)
+
+	select {
+	case <-finished:
+		t.Fatal("the stream ended before the broker closed")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	broker.Close()
+
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stream kept running after the broker closed")
+	}
+}
+
+// TestServeStream_ClosedBrokerEndsAtOnce confirms a socket opened on a closed broker is not left waiting
+func TestServeStream_ClosedBrokerEndsAtOnce(t *testing.T) {
+
+	broker := realtime.NewBroker(make(chan realtime.Message))
+	broker.Close()
+
+	_, finished := streamTestSocket(t, broker)
+
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a socket on a closed broker was left open")
+	}
 }

@@ -23,6 +23,10 @@ type ServerFactory interface {
 	ByHostname(hostname string) (*Factory, error)
 	Email() *ServerEmail
 	ClientIP(request *http.Request) string
+
+	// ClientIPIsDirect returns TRUE when the client IP strategy reads the connecting address (REMOTE-ADDR)
+	// and so ignores proxy headers
+	ClientIPIsDirect() bool
 	DigitalDome() *dome.Dome
 
 	// Carpool returns the process-wide Carpool that merges concurrent ActivityStream Loads.  It

@@ -1,6 +1,7 @@
 package realtime
 
 import (
+	"context"
 	"sync"
 	"testing"
 	"time"
@@ -127,5 +128,136 @@ func TestBroker_TopicFilter(t *testing.T) {
 		t.Fatalf("client received a message for a topic it does not watch: %+v", message)
 	case <-time.After(100 * time.Millisecond):
 		// Success: nothing delivered.
+	}
+}
+
+// TestBroker_SubscribeAndUnsubscribe confirms a subscribed client receives messages and that
+// Unsubscribe stops delivery.
+func TestBroker_SubscribeAndUnsubscribe(t *testing.T) {
+
+	broker := NewBroker(make(chan Message))
+	defer broker.Close()
+
+	userID := primitive.NewObjectID()
+	client := NewClient(nil, userID, TopicNotification)
+
+	if !broker.Subscribe(context.Background(), client) {
+		t.Fatal("Subscribe refused a client on an open broker")
+	}
+
+	broker.Send(NewMessage_Notification(userID))
+
+	select {
+	case <-client.WriteChannel:
+	default:
+		t.Fatal("subscribed client did not receive the message")
+	}
+
+	broker.Unsubscribe(client)
+
+	// Unsubscribe returns once the broker's loop has taken the client, which is slightly before
+	// it has finished removing it, so allow a moment for delivery to stop
+	deadline := time.Now().Add(2 * time.Second)
+
+	for {
+		broker.Send(NewMessage_Notification(userID))
+
+		select {
+		case <-client.WriteChannel:
+			if time.Now().After(deadline) {
+				t.Fatal("unsubscribed client still received messages")
+			}
+			time.Sleep(time.Millisecond)
+			continue
+		default:
+		}
+
+		return
+	}
+}
+
+// returnsWithin runs fn and reports whether it returned before the timeout
+func returnsWithin(timeout time.Duration, fn func()) bool {
+
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+		fn()
+	}()
+
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
+// TestBroker_SubscribeAfterClose confirms attaching to a closed broker returns false instead of
+// blocking forever on the unbuffered AddClient channel (which leaks the caller's goroutine).
+func TestBroker_SubscribeAfterClose(t *testing.T) {
+
+	broker := NewBroker(make(chan Message))
+	broker.Close()
+	broker.Close() // closing twice is harmless
+
+	var subscribed bool
+
+	finished := returnsWithin(2*time.Second, func() {
+		subscribed = broker.Subscribe(context.Background(), NewClient(nil, primitive.NewObjectID(), TopicAll))
+	})
+
+	if !finished {
+		t.Fatal("Subscribe blocked on a closed broker")
+	}
+
+	if subscribed {
+		t.Fatal("Subscribe reported success on a closed broker")
+	}
+
+	select {
+	case <-broker.Done():
+	default:
+		t.Fatal("Done is not closed after Close")
+	}
+}
+
+// TestBroker_UnsubscribeAfterClose confirms detaching from a closed broker does not block.
+func TestBroker_UnsubscribeAfterClose(t *testing.T) {
+
+	broker := NewBroker(make(chan Message))
+	client := NewClient(nil, primitive.NewObjectID(), TopicAll)
+
+	if !broker.Subscribe(context.Background(), client) {
+		t.Fatal("Subscribe failed on an open broker")
+	}
+
+	broker.Close()
+
+	if !returnsWithin(2*time.Second, func() { broker.Unsubscribe(client) }) {
+		t.Fatal("Unsubscribe blocked on a closed broker")
+	}
+}
+
+// TestBroker_SubscribeStopsWhenContextEnds confirms a caller waiting to attach can give up.
+func TestBroker_SubscribeStopsWhenContextEnds(t *testing.T) {
+
+	// A broker whose loop is not running, so nothing ever receives from AddClient
+	broker := &Broker{AddClient: make(chan *Client), RemoveClient: make(chan *Client), closed: make(chan struct{})}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	var subscribed bool
+
+	if !returnsWithin(2*time.Second, func() {
+		subscribed = broker.Subscribe(ctx, NewClient(nil, primitive.NewObjectID(), TopicAll))
+	}) {
+		t.Fatal("Subscribe ignored a cancelled context")
+	}
+
+	if subscribed {
+		t.Fatal("Subscribe reported success after its context ended")
 	}
 }

@@ -1,6 +1,7 @@
 package realtime
 
 import (
+	"context"
 	"sync"
 	"time"
 
@@ -28,14 +29,17 @@ type Broker struct {
 	// Channel that users/streams are pushed into when they change.
 	updateChannel chan Message
 
-	// Channel into which new clients can be pushed
+	// Channel into which new clients can be pushed.  Prefer Subscribe, which gives up
+	// when the broker is closed or the caller's context ends.
 	AddClient chan *Client
 
-	// Channel into which disconnected clients should be pushed
+	// Channel into which disconnected clients should be pushed.  Prefer Unsubscribe, which
+	// gives up when the broker is closed.
 	RemoveClient chan *Client
 
-	// Channel into which the broker should be closed
-	close chan bool
+	// closed is closed when the broker shuts down
+	closed    chan struct{}
+	closeOnce sync.Once
 }
 
 // NewBroker generates a new stream broker.  It returns a pointer: the Broker owns a
@@ -49,7 +53,7 @@ func NewBroker(updateChannel chan Message) *Broker {
 
 		AddClient:    make(chan *Client),
 		RemoveClient: make(chan *Client),
-		close:        make(chan bool),
+		closed:       make(chan struct{}),
 	}
 
 	go result.listen()
@@ -67,7 +71,43 @@ func (b *Broker) Refresh() {
 
 // Close shuts down the Broker and detaches every client
 func (b *Broker) Close() {
-	close(b.close)
+	b.closeOnce.Do(func() { close(b.closed) })
+}
+
+// Done returns a channel that is closed when the broker shuts down.  Long-lived readers
+// select on it so they end with the broker instead of waiting on it forever.
+func (b *Broker) Done() <-chan struct{} {
+	return b.closed
+}
+
+// Subscribe attaches a client to the broker.  It returns false, without attaching, when the
+// broker has been closed or ctx ends first.  Sending on AddClient directly blocks forever once
+// the broker's loop has stopped, which leaks the calling goroutine.
+func (b *Broker) Subscribe(ctx context.Context, client *Client) bool {
+
+	select {
+
+	case b.AddClient <- client:
+		return true
+
+	case <-b.closed:
+		return false
+
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// Unsubscribe detaches a client that Subscribe attached.  It gives up if the broker has been
+// closed, because a closed broker has already dropped every client.
+func (b *Broker) Unsubscribe(client *Client) {
+
+	select {
+
+	case b.RemoveClient <- client:
+
+	case <-b.closed:
+	}
 }
 
 /******************************************
@@ -112,7 +152,7 @@ func (b *Broker) listen() {
 			// RULE: Do NOT close(client.WriteChannel) here.  notifySSE runs in its own
 			// goroutine and may still hold this client in a delivery snapshot; closing
 			// while it sends would panic ("send on closed channel").  The client's handler
-			// exits on its own request context (see handler.serverSentEvent), and the
+			// exits on its own request context (see handler.serveEventStream), and the
 			// channel is garbage-collected once the client is no longer referenced.
 
 		case message := <-b.updateChannel:
@@ -121,7 +161,7 @@ func (b *Broker) listen() {
 			// inside notifySSE) never blocks this connect/disconnect loop.
 			go b.notifySSE(message)
 
-		case <-b.close:
+		case <-b.closed:
 			return
 		}
 	}
