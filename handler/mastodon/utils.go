@@ -90,6 +90,11 @@ func trimPage[T any](items []T, limit int64, rank func(T) int64) ([]T, bool) {
 
 	limit = pageCap(limit)
 
+	// The result is never nil, so callers can index it without a check of their own
+	if items == nil {
+		return []T{}, false
+	}
+
 	if int64(len(items)) <= limit {
 		return items, false
 	}

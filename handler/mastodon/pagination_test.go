@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/EmissarySocial/emissary/model"
+	"github.com/benpate/toot"
 	"github.com/benpate/toot/object"
 	"github.com/benpate/toot/txn"
 	"github.com/stretchr/testify/require"
@@ -30,6 +31,17 @@ func TestTrimPage(t *testing.T) {
 	page, more := trimPage([]int{}, 3, intRank)
 	require.Empty(t, page)
 	require.False(t, more)
+
+	// A nil slice comes back as an empty one that is not nil
+	page, more = trimPage(nil, 3, intRank)
+	require.NotNil(t, page)
+	require.Empty(t, page)
+	require.False(t, more)
+
+	// ...which getPageInfo reads as a page with no cursors
+	ranked, more := trimPage[pageRanker](nil, 3, pageRanker.GetRank)
+	require.NotNil(t, ranked)
+	require.Equal(t, toot.PageInfo{}, getPageInfo(ranked, more))
 
 	// Exactly a page: no extra row, so nothing older
 	page, more = trimPage([]int{3, 2, 1}, 3, intRank)
