@@ -223,7 +223,7 @@ func (service *Bookmark) KindFromNewsFeed(session data.Session, userID primitive
 
 	criteria := exp.Equal("userId", userID).AndEqual("url", url).AndEqual("deleteDate", 0)
 
-	if err := session.Collection("NewsItem").Load(criteria, &item, option.Fields("socialRole")); err != nil {
+	if err := session.Collection("NewsFeed").Load(criteria, &item, option.Fields("socialRole")); err != nil {
 		return ""
 	}
 
