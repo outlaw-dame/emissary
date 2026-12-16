@@ -427,30 +427,12 @@ func (w Inbox) segmentCriteria(segment string) (exp.Expression, error) {
 // You (everything else, including items with no Following at all, such as followed hashtags)
 func newsfeedSegmentCriteria(segment string, publicationIDs []primitive.ObjectID) exp.Expression {
 
-	// RULE: MongoDB refuses $in and $nin with a null list, so no publications is an empty one
-	if publicationIDs == nil {
-		publicationIDs = []primitive.ObjectID{}
-	}
-
-	// A publication's own post: any Following on record as delivering it as PRIMARY (primaryFollowingIds), or,
-	// for items saved before that list existed, a PRIMARY origin
-	publicationPost := exp.Or(
-		exp.In("primaryFollowingIds", publicationIDs),
-		exp.In("origin.followingId", publicationIDs).AndEqual("origin.type", model.OriginTypePrimary),
-	)
-
 	if segment == NewsfeedSegmentSubscriptions {
-		return publicationPost
+		return service.PublicationPostCriteria(publicationIDs)
 	}
 
 	if segment == NewsfeedSegmentForYou {
-		return exp.And(
-			exp.NotIn("primaryFollowingIds", publicationIDs),
-			exp.Or(
-				exp.NotIn("origin.followingId", publicationIDs),
-				exp.NotEqual("origin.type", model.OriginTypePrimary),
-			),
-		)
+		return service.NotPublicationPostCriteria(publicationIDs)
 	}
 
 	return exp.All()

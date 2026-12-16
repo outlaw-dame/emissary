@@ -63,7 +63,15 @@ func GetEmissaryTimeline_Home(serverFactory *server.Factory) echo.HandlerFunc {
 		defer cancel()
 
 		pager := homePager(ctx)
-		newsItems, hasMore, err := queryHomeNewsItems(factory, session, auth, pager)
+		var newsItems []model.NewsItem
+		var hasMore bool
+
+		// segment=subscriptions keeps only what For You leaves out.  Any other value is the whole home timeline.
+		if ctx.QueryParam("segment") == homeSegmentSubscriptions {
+			newsItems, hasMore, err = querySubscriptionsNewsItems(factory, session, auth, pager)
+		} else {
+			newsItems, hasMore, err = queryHomeNewsItems(factory, session, auth, pager)
+		}
 
 		if err != nil {
 			return derp.Wrap(err, location, "Retrieving newsItems", auth.UserID)
@@ -86,6 +94,40 @@ func GetEmissaryTimeline_Home(serverFactory *server.Factory) echo.HandlerFunc {
 
 		return ctx.JSON(http.StatusOK, result)
 	}
+}
+
+// homeSegmentSubscriptions is the value of the home route's `segment` parameter that asks for Subscriptions only
+const homeSegmentSubscriptions = "subscriptions"
+
+// querySubscriptionsNewsItems reads one page of the User's publication posts and saved-Collection posts, with
+// the same cursors, order, limit and next-page rule as the home timeline
+func querySubscriptionsNewsItems(factory *service.Factory, session data.Session, auth model.Authorization, pager txn.QueryPager) ([]model.NewsItem, bool, error) {
+
+	publicationIDs, err := publicationIDsFor(factory, session, auth.UserID)
+
+	if err != nil {
+		return nil, false, derp.Wrap(err, "handler.mastodon.querySubscriptionsNewsItems", "Finding publications", auth.UserID)
+	}
+
+	return querySegmentNewsItems(factory, session, auth, pager, service.SubscriptionsAPICriteria(publicationIDs))
+}
+
+// querySegmentNewsItems reads one page of the token User's NewsItems that match a segment's criteria.  It asks
+// for one row more than the page holds, and that row alone decides whether an older page exists.
+func querySegmentNewsItems(factory *service.Factory, session data.Session, auth model.Authorization, pager txn.QueryPager, segment exp.Expression) ([]model.NewsItem, bool, error) {
+
+	criteria := queryExpressionWithCursors(pager, "rank", newsItemCursor(factory, session, auth.UserID)).And(segment)
+	limit := pageLimit(pager.QueryPage().Limit)
+
+	newsItems, err := factory.NewsFeed().QueryByUserID(session, auth.UserID, criteria, option.SortDesc("rank"), option.MaxRows(peekLimit(limit)))
+
+	if err != nil {
+		return nil, false, err
+	}
+
+	newsItems, hasMore := trimPage(newsItems, limit, model.NewsItem.GetRank)
+
+	return newsItems, hasMore, nil
 }
 
 // homePager reads the paging parameters the home timeline takes.  An unusable limit is left at zero, which

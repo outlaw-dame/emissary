@@ -910,6 +910,8 @@ func makeApplicationRoutes(factory *server.Factory, e *echo.Echo) {
 	// has no field for (handler/mastodon/home_collections.go)
 	e.GET("/api/v1/emissary/timelines/home", handler.MastodonEmissaryHomeTimeline(factory))
 	e.HEAD("/api/v1/emissary/timelines/home", handler.MastodonEmissaryHomeTimeline(factory))
+	e.GET("/api/v1/emissary/timelines/for_you", handler.MastodonEmissaryForYouTimeline(factory)) // Not in Mastodon: posts the User chose to follow, with the reason for each
+	e.HEAD("/api/v1/emissary/timelines/for_you", handler.MastodonEmissaryForYouTimeline(factory))
 
 	// Not in Mastodon: the languages a User reads and the regions they chose, which Mastodon's API cannot set
 	// (its chosen_languages is web-only).  The path is Emissary's own (handler/mastodon/emissary_preferences.go)

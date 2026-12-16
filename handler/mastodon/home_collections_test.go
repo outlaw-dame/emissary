@@ -322,7 +322,7 @@ func hostileRemote(t *testing.T) (string, string) {
 				"id":                base + "/users/mallory",
 				"type":              "Person",
 				"preferredUsername": "mallory",
-				"name":              `Mallory<script>alert("name")</script>`,
+				"name":              "Mallory\u202e" + `<script>alert("name")</script>`,
 				"summary":           `<p>bio</p><iframe src="https://evil.example"></iframe>`,
 				"url":               "javascript:alert('url')",
 				"icon":              map[string]any{"type": "Image", "url": "javascript:alert('icon')"},
