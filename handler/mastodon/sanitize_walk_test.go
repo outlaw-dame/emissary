@@ -115,16 +115,13 @@ func TestSanitizeEntity_WalksWebAddresses(t *testing.T) {
 	require.Equal(t, good, cleaned)
 
 	pack := sanitizeEntity(starterPackEntity{
-		URI: "http:foo", URL: "https://user:pw@example.com/", Source: evilText, Topics: []string{evilText},
-		Attribution: &starterPackCredit{Name: evilText, URL: evilURL},
+		URI: "http:foo", URL: "https://user:pw@example.com/", Reason: evilText, Topics: []string{evilText},
 	}, "").(starterPackEntity)
 
 	require.Equal(t, "", pack.URI)
 	require.Equal(t, "", pack.URL)
-	require.Equal(t, "name", pack.Source)
+	require.Equal(t, "name", pack.Reason)
 	require.Equal(t, []string{"name"}, pack.Topics)
-	require.Equal(t, "name", pack.Attribution.Name)
-	require.Equal(t, "", pack.Attribution.URL)
 
 	credit := sanitizeEntity(creditEntity{URL: evilURL, LicenseURL: evilURL, Note: evilText}, "").(creditEntity)
 	require.Equal(t, "", credit.URL)

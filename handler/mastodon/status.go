@@ -351,7 +351,7 @@ func PostStatus_Translate(serverFactory *server.Factory) func(model.Authorizatio
 		}
 
 		result := object.Translation{
-			Content:                stream.Content.HTML,
+			Content:                streamContent(&stream),
 			DetectedSourceLanguage: "xx",
 			Provider:               "No Translation Available.",
 		}

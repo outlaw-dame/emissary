@@ -76,7 +76,7 @@ func (c cleaner) clean(value any) any {
 		return c.sanitizeCard(typed)
 
 	case object.Translation:
-		typed.Content = convert.MastodonHTML(typed.Content)
+		typed.Content = convert.MastodonStatusHTML(typed.Content)
 		typed.DetectedSourceLanguage = convert.MastodonText(typed.DetectedSourceLanguage)
 		typed.Provider = convert.MastodonText(typed.Provider)
 		return typed
@@ -116,7 +116,7 @@ func (c cleaner) sanitizeStatuses(statuses []object.Status) []object.Status {
 // statuses, media, poll, card, mentions, tags and emoji.
 func (c cleaner) sanitizeStatus(status object.Status) object.Status {
 
-	status.Content = convert.MastodonHTML(status.Content)
+	status.Content = convert.MastodonStatusHTML(status.Content)
 	status.SpoilerText = convert.MastodonText(status.SpoilerText)
 	status.Text = convert.MastodonText(status.Text)
 	status.URL = convert.MastodonURL(status.URL)

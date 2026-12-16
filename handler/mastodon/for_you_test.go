@@ -5,12 +5,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/EmissarySocial/emissary/model"
+	"github.com/benpate/exp"
 	"github.com/benpate/toot/object"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson/primitive"
@@ -784,4 +786,131 @@ func TestSegments_NextLinkOnlyWhenMoreExists(t *testing.T) {
 			require.Empty(t, nextLink(t, recorder), "the last full page has no next link")
 		})
 	}
+}
+
+// newBotFollowing gives the User a Following of an automated account that sends every signal a publication
+// sends (a publication's account type, Subscribe, and Articles), so only its being a bot keeps it out of Subscriptions
+func (test followTestServer) newBotFollowing(t *testing.T, userID primitive.ObjectID) primitive.ObjectID {
+
+	t.Helper()
+
+	session, cancel, err := test.domain.Session(10 * time.Second)
+	require.NoError(t, err)
+	defer cancel()
+
+	following := model.NewFollowing()
+	following.UserID = userID
+	following.ProfileURL = "https://unreachable.invalid/@bot-" + following.FollowingID.Hex()
+	following.AccountType = model.AccountTypeWriter
+	following.Relation = model.FollowingRelationSubscribe
+	following.HasArticles = true
+	following.IsBot = true
+	require.NoError(t, session.Collection("Following").Save(&following, "test"))
+
+	return following.FollowingID
+}
+
+// A bot the reader follows shows up in For You, and never in Subscriptions, even when it would otherwise count as a
+// publication.  A publication the reader follows is still in Subscriptions only.
+func TestForYou_FollowedBotsAreOnlyInForYou(t *testing.T) {
+
+	test := newFollowTestServer(t)
+	alice := test.newUser(t, "alice")
+	bot := test.newBotFollowing(t, alice.UserID)
+	publication := test.newPublicationFollowing(t, alice.UserID)
+
+	post := test.forYouItem(t, alice.UserID, forYouSpec{originType: model.OriginTypePrimary, label: "Weather bot", following: bot, primaryIDs: []primitive.ObjectID{bot}})
+	reply := test.forYouItem(t, alice.UserID, forYouSpec{originType: model.OriginTypeReply, label: "Weather bot", following: bot, primaryIDs: []primitive.ObjectID{bot}})
+	boost := test.forYouItem(t, alice.UserID, forYouSpec{originType: model.OriginTypeAnnounce, label: "Weather bot", following: bot})
+	writing := test.forYouItem(t, alice.UserID, forYouSpec{originType: model.OriginTypePrimary, label: "Writer", following: publication, primaryIDs: []primitive.ObjectID{publication}})
+
+	token := test.tokenFor(t, alice, "read")
+
+	forYou := forYouIDs(forYouEntries(t, test.forYou(http.MethodGet, token, "")))
+	subscriptions := homeIDs(homeEntries(t, test.emissaryHome(token, "segment=subscriptions")))
+
+	require.ElementsMatch(t, []string{post.NewsItemID.Hex(), reply.NewsItemID.Hex(), boost.NewsItemID.Hex()}, forYou, "the bot's posts, replies and boosts are in For You")
+	require.Equal(t, []string{writing.NewsItemID.Hex()}, subscriptions, "only the publication is in Subscriptions")
+}
+
+// A bot that the reader stops following as a bot (its Following no longer says so) is a publication again, which
+// shows the bot flag is what decides.  The flag is read from the stored Following on each request.
+func TestForYou_BotFlagDecidesTheTab(t *testing.T) {
+
+	test := newFollowTestServer(t)
+	alice := test.newUser(t, "alice")
+	followingID := test.newBotFollowing(t, alice.UserID)
+	post := test.forYouItem(t, alice.UserID, forYouSpec{originType: model.OriginTypePrimary, label: "Account", following: followingID, primaryIDs: []primitive.ObjectID{followingID}})
+	token := test.tokenFor(t, alice, "read")
+
+	require.Equal(t, []string{post.NewsItemID.Hex()}, forYouIDs(forYouEntries(t, test.forYou(http.MethodGet, token, ""))))
+	require.Empty(t, homeEntries(t, test.emissaryHome(token, "segment=subscriptions")))
+
+	session, cancel, err := test.domain.Session(10 * time.Second)
+	require.NoError(t, err)
+	defer cancel()
+
+	var following model.Following
+	require.NoError(t, session.Collection("Following").Load(exp.Equal("_id", followingID), &following))
+	following.IsBot = false
+	require.NoError(t, session.Collection("Following").Save(&following, "test"))
+
+	require.Empty(t, forYouEntries(t, test.forYou(http.MethodGet, token, "")))
+	require.Equal(t, []string{post.NewsItemID.Hex()}, homeIDs(homeEntries(t, test.emissaryHome(token, "segment=subscriptions"))))
+}
+
+func homeIDs(entries []homeLabel) []string {
+
+	result := make([]string, 0, len(entries))
+
+	for _, entry := range entries {
+		result = append(result, entry.ID)
+	}
+
+	return result
+}
+
+// Suggestion cards and starter packs hold accounts, never posts, so a followed bot's posts cannot be in them
+func TestSuggestionCards_HoldNoFeedContent(t *testing.T) {
+
+	statusType := reflect.TypeFor[object.Status]()
+
+	var holdsStatus func(kind reflect.Type, seen map[reflect.Type]bool) bool
+
+	holdsStatus = func(kind reflect.Type, seen map[reflect.Type]bool) bool {
+
+		if kind == statusType {
+			return true
+		}
+
+		if seen[kind] {
+			return false
+		}
+
+		seen[kind] = true
+
+		switch kind.Kind() {
+
+		case reflect.Pointer, reflect.Slice, reflect.Array:
+			return holdsStatus(kind.Elem(), seen)
+
+		case reflect.Map:
+			return holdsStatus(kind.Elem(), seen)
+
+		case reflect.Struct:
+			for index := range kind.NumField() {
+				if holdsStatus(kind.Field(index).Type, seen) {
+					return true
+				}
+			}
+		}
+
+		return false
+	}
+
+	for _, kind := range []reflect.Type{reflect.TypeFor[suggestionEntity](), reflect.TypeFor[starterPackEntity]()} {
+		require.False(t, holdsStatus(kind, map[reflect.Type]bool{}), "%s must hold accounts only, never a post", kind)
+	}
+
+	require.True(t, holdsStatus(reflect.TypeFor[homeEntry](), map[reflect.Type]bool{}), "the check does find a post where there is one")
 }

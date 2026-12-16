@@ -93,6 +93,94 @@ func newMastodonPolicy() *bluemonday.Policy {
 	return policy
 }
 
+// articleBlockTag is blockTag for the long-form list.  That list keeps headings, figures, tables and rules
+// as they are, so only the wrappers it removes need a separator.
+var articleBlockTag = regexp.MustCompile(`(?i)<(/?)(div|section|article|aside|header|footer|nav|main|dl|dt|dd|form|fieldset|address|details|summary|center)(?:[\s/](?:[^>"']|"[^"]*"|'[^']*')*)?>`)
+
+var (
+	// An image must be an absolute web address, which also rules out data:, javascript:, blob: and //host forms
+	articleImageSource = regexp.MustCompile(`(?i)^https?://[^\s\x00-\x1f"'<>\\]{1,1000}$`)
+	articleSize        = regexp.MustCompile(`^[0-9]{1,5}$`)
+	imageTag           = regexp.MustCompile(`<img(\s[^>]*)?/?>`)
+
+	articlePolicy = sync.OnceValue(newArticlePolicy)
+)
+
+// newArticlePolicy builds the allowlist for long-form content (an Article, which has headings, pictures
+// and tables).  It keeps everything the Mastodon list keeps and adds the structure of a document.
+// It still has no scripts, styles, frames, forms, SVG or MathML, no style attribute, and no class other
+// than Mastodon's own.  Pictures load from absolute http(s) addresses only (finishArticleImages adds the
+// lazy-loading and no-referrer attributes after the policy has run).
+func newArticlePolicy() *bluemonday.Policy {
+
+	policy := newMastodonPolicy()
+
+	policy.AllowElements("h1", "h2", "h3", "h4", "h5", "h6", "hr", "sub", "sup", "mark", "figure", "figcaption")
+	policy.AllowElements("table", "caption", "thead", "tbody", "tfoot", "tr", "th", "td")
+	policy.AllowElements("img")
+
+	policy.AllowAttrs("src").Matching(articleImageSource).OnElements("img")
+	policy.AllowAttrs("alt", "title").OnElements("img")
+	policy.AllowAttrs("width", "height").Matching(articleSize).OnElements("img")
+	policy.AllowAttrs("colspan", "rowspan").Matching(mastodonDigits).OnElements("td", "th")
+
+	return policy
+}
+
+// finishArticleImages adds the attributes that keep a remote picture from tracking the reader: it loads lazily
+// and sends no referrer.  An image without a source is removed.  The input is the policy's own output, where an
+// attribute value cannot hold a ">" or a quote, so the tag can be matched on its own.
+func finishArticleImages(value string) string {
+
+	if !strings.Contains(value, "<img") {
+		return value
+	}
+
+	return imageTag.ReplaceAllStringFunc(value, func(tag string) string {
+
+		if !strings.Contains(tag, ` src="`) {
+			return ""
+		}
+
+		return `<img loading="lazy" referrerpolicy="no-referrer"` + strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(tag, "<img"), ">"), "/") + ">"
+	})
+}
+
+// MastodonArticleHTML cleans the content of a long-form post (an Article) from another server, or from a
+// local author.  It keeps headings, figures, tables, rules and pictures that MastodonHTML turns into plain
+// paragraphs, and it applies the same caps and the same hostile-input rules (see newArticlePolicy).
+func MastodonArticleHTML(value string) string {
+	return cleanMarkup(value, MastodonMaxHTML, articleRules)
+}
+
+// LongFormMark starts the content of a status that holds long-form markup.  toot's Status has no field to
+// say so, so the builder of the status puts this mark in front of the content (MarkLongForm) and the cleaner
+// of the response reads it (MastodonStatusHTML).  It is a private-use character, which no cleaner lets
+// through, so it never reaches a client.  A remote server that types it into a Note chooses the long-form
+// list for that Note, which it could also do by calling the Note an Article, so it gains nothing.
+const LongFormMark = "\uE002"
+
+// MarkLongForm marks status content as long-form.  Empty content stays empty.
+func MarkLongForm(value string) string {
+
+	if value == "" {
+		return ""
+	}
+
+	return LongFormMark + value
+}
+
+// MastodonStatusHTML cleans the content of a status: with the long-form list when the content is marked
+// (see MarkLongForm), and with Mastodon's list otherwise.
+func MastodonStatusHTML(value string) string {
+
+	if rest, found := strings.CutPrefix(value, LongFormMark); found {
+		return MastodonArticleHTML(rest)
+	}
+
+	return MastodonHTML(value)
+}
+
 // MastodonHTML cleans markup from another server so that it is safe to hand to a Mastodon client.
 // It keeps the allowlist that Mastodon uses (paragraphs, line breaks, links, mentions and hashtags,
 // basic formatting), turns headings into bold paragraphs as Mastodon does, and removes everything else, including scripts, styles, forms, frames, event
@@ -104,6 +192,24 @@ func MastodonHTML(value string) string {
 
 // MastodonHTMLLimit is MastodonHTML with a smaller cap on the input, for fields that Mastodon itself keeps short
 func MastodonHTMLLimit(value string, limit int) string {
+	return cleanMarkup(value, limit, strictMarkup)
+}
+
+// markupRules is everything that differs between the strict list (notes, bios, replies: what Mastodon keeps)
+// and the long-form list (articles).  The cleaning steps are the same for both.
+type markupRules struct {
+	policy       func() *bluemonday.Policy
+	blockTag     *regexp.Regexp // Block elements that this list removes, which need a separator
+	flattenHeads bool           // TRUE to turn headings into bold paragraphs, as Mastodon does
+	finish       func(string) string
+}
+
+var (
+	strictMarkup = markupRules{policy: mastodonPolicy, blockTag: blockTag, flattenHeads: true}
+	articleRules = markupRules{policy: articlePolicy, blockTag: articleBlockTag, finish: finishArticleImages}
+)
+
+func cleanMarkup(value string, limit int, rules markupRules) string {
 
 	if value == "" {
 		return ""
@@ -111,7 +217,7 @@ func MastodonHTMLLimit(value string, limit int) string {
 
 	value = cleanRunes(truncate(value, min(limit, MastodonMaxHTML)))
 
-	if strings.Contains(value, "<h") || strings.Contains(value, "<H") {
+	if rules.flattenHeads && (strings.Contains(value, "<h") || strings.Contains(value, "<H")) {
 		value = headingClose.ReplaceAllString(headingOpen.ReplaceAllString(value, "<p><strong>"), "</strong></p>")
 	}
 
@@ -122,16 +228,20 @@ func MastodonHTMLLimit(value string, limit int) string {
 
 	if strings.Contains(value, "<") {
 
-		if blockTag.MatchString(value) {
+		if rules.blockTag.MatchString(value) {
 			separated = true
-			value = blockTag.ReplaceAllStringFunc(privateEntity.ReplaceAllStringFunc(value, dropPrivateEntity), blockSeparator)
+			value = rules.blockTag.ReplaceAllStringFunc(privateEntity.ReplaceAllStringFunc(value, dropPrivateEntity), blockSeparator)
 		}
 	}
 
-	result := mastodonPolicy().Sanitize(value)
+	result := rules.policy().Sanitize(value)
 
 	if markupDepth(result) > MastodonMaxDepth {
 		result = "<p>" + textPolicy().Sanitize(value) + "</p>"
+	}
+
+	if rules.finish != nil {
+		result = rules.finish(result)
 	}
 
 	if separated {

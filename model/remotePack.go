@@ -13,7 +13,7 @@ import (
 // member is shown only while its stored RemoteProfile may be recommended.
 type RemotePack struct {
 	RemotePackID  primitive.ObjectID `bson:"_id"`
-	SourceURL     string             `bson:"sourceUrl"`             // The pack's own page (unique): its identity, and the link its credit names
+	SourceURL     string             `bson:"sourceUrl"`             // The pack's own page (unique): its identity
 	Source        string             `bson:"source"`                // The discovery source that read it (DiscoverySource* constant)
 	Name          string             `bson:"name"`                  // The pack's name, plain text
 	Description   string             `bson:"description,omitempty"` // The pack's description, plain text
@@ -44,16 +44,4 @@ func NewRemotePack() RemotePack {
 		Members:      make([]string, 0),
 		Topics:       make([]string, 0),
 	}
-}
-
-// RemotePackCredit names the website a source's packs come from, which every page that shows one must credit
-func RemotePackCredit(source string) string {
-
-	switch source {
-
-	case DiscoverySourceFediDevs:
-		return "fedidevs.com"
-	}
-
-	return source
 }

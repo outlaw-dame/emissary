@@ -39,6 +39,14 @@ var creditsBySource = map[string]creditEntity{
 		LicenseURL: "https://creativecommons.org/licenses/by/4.0/",
 		Note:       "Popular accounts on the fediverse help decide which accounts this server suggests.",
 	},
+	model.DiscoverySourceFediDevs: {
+		ID:   model.DiscoverySourceFediDevs,
+		Name: "fedidevs.com",
+		URL:  "https://fedidevs.com",
+		// Its site states no license for its data (its code is MIT, which is not a license for the packs), so
+		// none is named here.  A pack from it carries no credit of its own: this entry is the credit.
+		Note: "Starter packs from fedidevs.com help decide which accounts this server suggests. Its site states no license for its data.",
+	},
 }
 
 // buildCredits returns the credits for the discovery sources a Domain reads, in the order the sources are

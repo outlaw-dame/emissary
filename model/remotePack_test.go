@@ -44,6 +44,4 @@ func TestStarterPack_Remote(t *testing.T) {
 	require.Equal(t, remotePack.RemotePackID.Hex(), pack.ID())
 	require.Equal(t, "Python people", pack.Name())
 	require.Equal(t, primitive.NilObjectID, pack.OwnerID())
-
-	require.Equal(t, "fedidevs.com", RemotePackCredit(DiscoverySourceFediDevs))
 }
