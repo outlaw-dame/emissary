@@ -70,7 +70,7 @@ func listReactors(serverFactory *server.Factory, auth model.Authorization, host 
 		return nil, toot.PageInfo{}, derp.Wrap(err, location, "Querying responses", postURL)
 	}
 
-	responses, hasMore := trimPage(responses, int64(reactorLimit(limit)))
+	responses, hasMore := trimPage(responses, int64(reactorLimit(limit)), responseDate)
 
 	actors := make([]actorRef, 0, len(responses))
 	seen := make(map[string]bool, len(responses))

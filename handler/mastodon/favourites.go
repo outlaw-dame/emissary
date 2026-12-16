@@ -50,7 +50,7 @@ func GetFavourites(serverFactory *server.Factory) func(model.Authorization, txn.
 			return nil, toot.PageInfo{}, derp.Wrap(err, location, "Querying favourites")
 		}
 
-		responses, hasMore := trimPage(responses, limit)
+		responses, hasMore := trimPage(responses, limit, responseDate)
 
 		// A Response only stores the post's URL, so look each one up in the news
 		// feed. A favourite with no NewsItem has nothing to render; skip it.

@@ -277,3 +277,85 @@ func TestGetFavourites_NextLinkBoundaries(t *testing.T) {
 		})
 	}
 }
+
+// publicPost saves a top-level post in a User's outbox that anyone may read, which is what the public
+// timeline and a local account's statuses list
+func (test followTestServer) publicPost(t *testing.T, owner primitive.ObjectID, name string) {
+
+	t.Helper()
+
+	stream := model.NewStream()
+	stream.Label = name
+	stream.TemplateID = "outbox-message"
+	stream.ParentID = owner
+	stream.AttributedTo = model.PersonLink{UserID: owner}
+	stream.PublishDate = time.Now().Add(-time.Hour).Unix()
+	stream.UnPublishDate = time.Now().Add(24 * time.Hour).Unix()
+	test.savedRow(t, "Stream", &stream)
+}
+
+// The caller owns the whole domain, so every post is visible and the test is about paging, not permissions
+func domainOwner(user model.Authorization) model.Authorization {
+	user.DomainOwner = true
+	return user
+}
+
+func TestGetTimeline_Public_NextLinkBoundaries(t *testing.T) {
+
+	for _, test := range pagedListCases {
+		t.Run(test.name, func(t *testing.T) {
+
+			server := newFollowTestServer(t)
+			alice := domainOwner(server.newUser(t, "alice"))
+
+			for index := 0; index < test.items; index++ {
+				server.publicPost(t, alice.UserID, "post "+strconv.Itoa(index))
+			}
+
+			request := txn.GetTimeline_Public{Host: server.hostname, Limit: test.limit}
+			statuses, info, err := GetTimeline_Public(server.server)(alice, request)
+			require.NoError(t, err)
+			requirePage(t, test, len(statuses), info)
+
+			if test.next {
+				request.MaxID = info.MaxID
+				older, _, err := GetTimeline_Public(server.server)(alice, request)
+				require.NoError(t, err)
+				require.NotEmpty(t, older, "a next link never leads to an empty page")
+				require.NotEqual(t, statuses[len(statuses)-1].ID, older[0].ID, "the next page starts after the last post")
+			}
+		})
+	}
+}
+
+func TestGetAccount_Statuses_NextLinkBoundaries(t *testing.T) {
+
+	for _, test := range pagedListCases {
+		t.Run(test.name, func(t *testing.T) {
+
+			server := newFollowTestServer(t)
+			alice := domainOwner(server.newUser(t, "alice"))
+			bob := server.newUser(t, "bob")
+
+			// Posts by someone else do not count toward Alice's next page
+			for _, owner := range []primitive.ObjectID{alice.UserID, bob.UserID} {
+				for index := 0; index < test.items; index++ {
+					server.publicPost(t, owner, "post "+strconv.Itoa(index))
+				}
+			}
+
+			request := txn.GetAccount_Statuses{Host: server.hostname, ID: alice.UserID.Hex(), Limit: test.limit}
+			statuses, info, err := GetAccount_Statuses(server.server)(alice, request)
+			require.NoError(t, err)
+			requirePage(t, test, len(statuses), info)
+
+			if test.next {
+				request.MaxID = info.MaxID
+				older, _, err := GetAccount_Statuses(server.server)(alice, request)
+				require.NoError(t, err)
+				require.NotEmpty(t, older, "a next link never leads to an empty page")
+				require.NotEqual(t, statuses[len(statuses)-1].ID, older[0].ID)
+			}
+		})
+	}
+}

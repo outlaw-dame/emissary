@@ -1,6 +1,7 @@
 package convert
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -145,6 +146,19 @@ func TestMastodonHTML_Bounds(t *testing.T) {
 		require.Contains(t, result, "<p>")
 	})
 
+	t.Run("stray closing tags do not hide the nesting after them", func(t *testing.T) {
+		for name, input := range map[string]string{
+			"closers then openers":   strings.Repeat("</b>", 5000) + strings.Repeat("<b>", 5000) + "x",
+			"closers of other kinds": "<b>" + strings.Repeat("</i><b>", 5000) + "x",
+			"closers between":        strings.Repeat("<b></i>", 5000) + "x",
+			"closers of the same":    strings.Repeat("</blockquote>", 100) + strings.Repeat("<blockquote>", 100) + "x",
+		} {
+			result := MastodonHTML(input)
+			require.LessOrEqual(t, markupDepth(result), 1, name)
+			require.Less(t, len(result), 200, name)
+		}
+	})
+
 	t.Run("nesting at the limit is kept", func(t *testing.T) {
 		input := strings.Repeat("<blockquote>", MastodonMaxDepth) + "ok" + strings.Repeat("</blockquote>", MastodonMaxDepth)
 		require.Equal(t, input, MastodonHTML(input))
@@ -158,9 +172,110 @@ func TestMastodonHTML_Bounds(t *testing.T) {
 		require.LessOrEqual(t, markupDepth(result), MastodonMaxDepth)
 	})
 
+	t.Run("closers that match are counted as in a browser", func(t *testing.T) {
+		require.Equal(t, 2, markupDepth("<b><i></i></b><b></b>"))
+		require.Equal(t, 1, markupDepth("</b><b></b></i>"))
+		require.Equal(t, 2, markupDepth("<b><i></b><u>"), "closing an outer element closes the inner one")
+		require.Equal(t, 1, markupDepth("<br><br><b></b>"))
+	})
+
 	t.Run("invalid UTF-8 and control characters", func(t *testing.T) {
 		require.Equal(t, "<p>ab</p>", MastodonHTML("<p>a\x00\x1b\x7f\xffb</p>"))
 	})
+}
+
+// Block elements are removed, so each leaves a break or a space and the words on either side stay apart
+func TestMastodonHTML_BlockElementsKeepTextApart(t *testing.T) {
+
+	tests := map[string]string{
+		"divs":                  `<div>a</div><div>b</div>`,
+		"div after text":        `a<div>b</div>`,
+		"div before text":       `<div>a</div>b`,
+		"sections":              `<section>s</section><section>t</section>`,
+		"article and aside":     `<article>one</article><aside>two</aside>`,
+		"figure caption":        `<figure><figcaption>cap</figcaption></figure>after`,
+		"header footer":         `<header>h</header><footer>f</footer>`,
+		"table":                 `<table><tr><td>a</td><td>b</td></tr><tr><td>c</td></tr></table>`,
+		"table with attributes": `<table class="x"><tbody><tr><th scope="col">a</th><td colspan="2">b</td></tr></tbody></table>`,
+		"definition list":       `<dl><dt>term</dt><dd>meaning</dd></dl>`,
+		"uppercase":             `<DIV>a</DIV><DIV>b</DIV>`,
+		"hr":                    `a<hr>b`,
+		"self closing hr":       `a<hr/>b`,
+		"quoted bracket":        `<div title=">">a</div><div>b</div>`,
+	}
+
+	// No two words from different elements may fuse: every letter of the input comes out with something between it and the next
+	for name, input := range tests {
+		t.Run(name, func(t *testing.T) {
+			result := MastodonHTML(input)
+			text := regexp.MustCompile(`<[^>]*>`).ReplaceAllString(input, "|")
+
+			for _, pair := range regexp.MustCompile(`[a-z]+\|+[a-z]+`).FindAllString(text, -1) {
+				words := strings.Split(pair, "|")
+				first, last := words[0], words[len(words)-1]
+				require.NotContains(t, result, first+last, result)
+			}
+		})
+	}
+
+	// Exact results for the cases that matter most
+	require.Equal(t, `a<br>b`, MastodonHTML(`<div>a</div><div>b</div>`))
+	require.Equal(t, `a b<br>c`, MastodonHTML(`<table><tr><td>a</td><td>b</td></tr><tr><td>c</td></tr></table>`))
+	require.Equal(t, `s<br>t`, MastodonHTML(`<section>s</section><section>t</section>`))
+	require.Equal(t, `a b`, MastodonHTML(`a<div>b</div>`))
+	require.Equal(t, `<p>x</p>`, MastodonHTML(`<div><p>x</p></div>`), "a wrapper around real content adds nothing at the ends")
+
+	// A character that looks like a separator mark in the input is not one
+	require.Equal(t, "xy z", MastodonHTML("x\uE001y<div>z</div>"))
+
+	// Real paragraph breaks are not changed
+	require.Equal(t, `<p>a</p><p>b</p>`, MastodonHTML(`<p>a</p><p>b</p>`))
+}
+
+// Numeric entities that decode to control or bidi characters are cleaned after they decode
+func TestMastodonHTML_EntitiesDoNotBringBackControlCharacters(t *testing.T) {
+
+	for input, want := range map[string]string{
+		`<p>a&#1;b</p>`:       `<p>ab</p>`,
+		`<p>a&#x7f;b</p>`:     `<p>ab</p>`,
+		`<p>a&#x202e;b</p>`:   `<p>ab</p>`,
+		`<p>a&#8238;b</p>`:    `<p>ab</p>`,
+		`<p>a&#x2066;b</p>`:   `<p>ab</p>`,
+		`<p>a&#0;b</p>`:       "<p>a\ufffdb</p>",
+		`<p>a&#x200d;b</p>`:   "<p>a\u200db</p>",
+		`<p>a&#xfe0f;b</p>`:   "<p>a\ufe0fb</p>",
+		`<p>a&lt;b&amp;c</p>`: `<p>a&lt;b&amp;c</p>`,
+	} {
+		require.Equal(t, want, MastodonHTML(input), input)
+	}
+
+	// The same holds on the path that flattens deep markup
+	deep := strings.Repeat("<blockquote>", 100) + "a&#x202e;b&#1;c"
+	result := MastodonHTML(deep)
+	require.NotContains(t, result, "\u202e")
+	require.NotContains(t, result, "\x01")
+}
+
+func TestMastodonHTMLLimit(t *testing.T) {
+
+	input := "<p>" + strings.Repeat("a", 10*1024) + "</p><p>tail</p>"
+	result := MastodonHTMLLimit(input, 1024)
+	require.LessOrEqual(t, len(result), 1024+16)
+	require.NotContains(t, result, "tail")
+
+	// The limit cannot raise the cap
+	require.LessOrEqual(t, len(MastodonHTMLLimit(strings.Repeat("a", 2*MastodonMaxHTML), 10*MastodonMaxHTML)), MastodonMaxHTML)
+}
+
+func TestMastodonBlurhash(t *testing.T) {
+
+	for _, good := range []string{"LEHV6nWB2yk8pyo0adR*.7kCMdnj", "L6PZfSi_.AyE_3t7t7R**0o#DgR4", "UBL_:rOpGG-oBUNHMdWB~pWBt7WBt7WBM{xu"} {
+		require.Equal(t, good, MastodonBlurhash(good))
+	}
+
+	for _, bad := range []string{"", "short", "<script>alert(1)</script>", "LEHV6nWB2yk8\"onload=x", "LEHV6nWB2yk8 pyo0adR", strings.Repeat("A", 201), "LEHV6nWB2yk8\n"} {
+		require.Equal(t, "", MastodonBlurhash(bad), bad)
+	}
 }
 
 func TestMastodonHTML_Headings(t *testing.T) {
@@ -183,21 +298,31 @@ func TestMastodonHTML_Empty(t *testing.T) {
 
 func TestMastodonText(t *testing.T) {
 
+	// Plain text is not parsed, decoded or escaped.  Only control and bidi override characters go.
 	tests := map[string]string{
 		"":                                    "",
 		"plain name":                          "plain name",
 		"Tom & Jerry":                         "Tom & Jerry",
 		"1 < 2":                               "1 < 2",
 		"<3 love":                             "<3 love",
+		"x<y and y>z":                         "x<y and y>z",
+		"a<b":                                 "a<b",
+		"AT&copy":                             "AT&copy",
+		"&amp;lt;b&amp;gt;":                   "&amp;lt;b&amp;gt;",
 		"line one\nline two":                  "line one\nline two",
-		"<b>bold</b> name":                    "bold name",
-		"<script>alert(1)</script>name":       "name",
-		`<img src=x onerror=alert(1)>alt`:     "alt",
+		"<b>bold</b> name":                    "<b>bold</b> name",
+		`<a href="javascript:alert(1)">x</a>`: `<a href="javascript:alert(1)">x</a>`,
 		"a\x00b\x1bc":                         "abc",
+		"a&#1;b":                              "a&#1;b",
 		"ok \xff\xfe bad bytes":               "ok  bad bytes",
 		"\ufeffzero width mark":               "zero width mark",
-		`<a href="javascript:alert(1)">x</a>`: "x",
+		"gpj.exe\u202etxt":                    "gpj.exetxt",
+		"a\u2066b\u2067c\u2068d\u2069e":       "abcde",
+		"a\u202ab\u202bc\u202cd\u202de":       "abcde",
 		"👩‍👩‍👧 family":                        "👩‍👩‍👧 family",
+		"می\u200cخواهم":                       "می\u200cخواهم",
+		"क्\u200dष":                           "क्\u200dष",
+		"❤\ufe0f \u2764":                      "❤\ufe0f \u2764",
 	}
 
 	for input, expected := range tests {
@@ -205,6 +330,7 @@ func TestMastodonText(t *testing.T) {
 	}
 
 	require.LessOrEqual(t, len(MastodonText(strings.Repeat("x", 10*MastodonMaxText))), MastodonMaxText)
+	require.LessOrEqual(t, len(MastodonString(strings.Repeat("x", 10*MastodonMaxHTML))), MastodonMaxHTML)
 }
 
 func TestMastodonURL(t *testing.T) {
@@ -214,7 +340,8 @@ func TestMastodonURL(t *testing.T) {
 	}
 
 	for _, bad := range []string{
-		"", "javascript:alert(1)", "JaVaScRiPt:alert(1)", "data:text/html,x", "vbscript:x", "file:///etc/passwd",
+		"", "http:foo", "https:///path", "https://user:pass@example.com/", "https://@example.com/", "//example.com/x", "/relative",
+		"https://example.com/\u202e", "javascript:alert(1)", "JaVaScRiPt:alert(1)", "data:text/html,x", "vbscript:x", "file:///etc/passwd",
 		" javascript:alert(1)", "java\tscript:alert(1)", "java\nscript:alert(1)", "https://example.com/\x00",
 		"https://exa mple.com/%zz", "blob:https://example.com/x", "https://example.com/" + strings.Repeat("a", 3000),
 	} {

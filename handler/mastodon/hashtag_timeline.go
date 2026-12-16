@@ -12,7 +12,6 @@ import (
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/server"
 	"github.com/EmissarySocial/emissary/service"
-	"github.com/EmissarySocial/emissary/tools/convert"
 	"github.com/benpate/data"
 	"github.com/benpate/data/option"
 	"github.com/benpate/derp"
@@ -637,9 +636,9 @@ func mergeHashtagStatuses(results [][]object.Status, limit int, onlyMedia bool) 
 // one this API can serve. ok is false for anything that can't be used.
 //
 // RULE: nothing from a remote server may be trusted as-is. IDs are replaced with
-// the encoded URLs used everywhere else (the remote's IDs mean nothing here), HTML
-// is sanitized, and the viewer-specific flags -- which describe the anonymous
-// request that fetched it, not the caller -- are cleared.
+// the encoded URLs used everywhere else (the remote's IDs mean nothing here), and the
+// viewer-specific flags -- which describe the anonymous request that fetched it, not the
+// caller -- are cleared.  Its text is cleaned once, when the response is written.
 func remapRemoteStatus(status object.Status) (object.Status, bool) {
 
 	// A boost has no content of its own, and a post needs URLs to be addressable
@@ -648,7 +647,6 @@ func remapRemoteStatus(status object.Status) (object.Status, bool) {
 	}
 
 	status.ID = model.EncodeRemoteStatusID(status.URI)
-	status.Content = convert.MastodonHTML(status.Content)
 	status.MediaAttachments = safeMediaAttachments(status.MediaAttachments)
 
 	status.Account = remapRemoteAccount(status.Account)
@@ -742,12 +740,11 @@ func convertToInt(value any) int {
 }
 
 // remapRemoteAccount gives an account from another server this API's ID and a
-// fully-qualified acct, and sanitizes its HTML.
+// fully-qualified acct.  Its text is cleaned once, when the response is written (see sanitizeEntity).
 func remapRemoteAccount(account object.Account) object.Account {
 
 	account.ID = model.EncodeRemoteAccountID(account.URL)
 	account.Acct = acctWithHost(account.Acct, account.URL)
-	account.Note = convert.MastodonHTML(account.Note)
 
 	return account
 }

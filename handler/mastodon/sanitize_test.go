@@ -15,7 +15,7 @@ import (
 
 const (
 	evilHTML = `<p>hi</p><script>alert(1)</script><img src=x onerror="alert(2)"><a href="javascript:alert(3)">x</a>`
-	evilText = `<script>alert(1)</script>name`
+	evilText = "\u202ena\x00me\x1b" // plain text: control and bidi override characters go, and nothing else changes
 	evilURL  = "javascript:alert(1)"
 )
 
@@ -25,12 +25,13 @@ func hostileStatus() object.Status {
 	return object.Status{
 		ID:          "1",
 		URL:         evilURL,
+		URI:         evilURL,
 		Content:     evilHTML,
 		SpoilerText: evilText,
 		Text:        evilText,
 		Account:     hostileAccount(),
 		MediaAttachments: []object.MediaAttachment{
-			{ID: "m", Description: evilText, URL: evilURL, PreviewURL: "data:text/html,x", RemoteURL: evilURL},
+			{ID: "m", Description: evilText, URL: evilURL, PreviewURL: "data:text/html,x", RemoteURL: evilURL, Blurhash: evilHTML},
 		},
 		Mentions: []object.StatusMention{{ID: "a", Username: evilText, Acct: evilText, URL: evilURL}},
 		Tags:     []object.StatusTag{{Name: evilText, URL: evilURL}},
@@ -42,7 +43,7 @@ func hostileStatus() object.Status {
 		Card: &object.PreviewCard{
 			URL: evilURL, Title: evilText, Description: evilText, AuthorName: evilText, ProviderName: evilText,
 			AuthorURL: evilURL, ProviderURL: evilURL, HTML: `<iframe src="https://evil.example"></iframe>` + evilHTML,
-			Image: evilURL, EmbedURL: evilURL, ImageDescription: evilText,
+			Image: evilURL, EmbedURL: evilURL, ImageDescription: evilText, Blurhash: evilHTML,
 			Authors: []object.PreviewCardAuthor{{Name: evilText, URL: evilURL, Account: &object.Account{DisplayName: evilText, Note: evilHTML}}},
 		},
 	}
@@ -72,7 +73,7 @@ func requireClean(t *testing.T, body string) {
 
 	t.Helper()
 
-	for _, banned := range []string{"<script", "alert(", "onerror", "javascript:", "data:", "<img", "<iframe", "evil.example"} {
+	for _, banned := range []string{"<script", "alert(", "onerror", "javascript:", "data:", "<img", "<iframe", "evil.example", "\u202e", "\x00", `\u0000`, `\u001b`, "\x1b"} {
 		require.NotContains(t, strings.ToLower(body), banned)
 	}
 }
@@ -142,21 +143,55 @@ func TestSanitizeEntity_EveryField(t *testing.T) {
 	}
 }
 
-func TestSanitizeStatus_KeepsGoodContent(t *testing.T) {
+// realMarkup is a post as Emissary writes it for the API: its own mention and hashtag markup, made by
+// markMentionLinks and markHashtagLinks, plus a link and emoji
+func realMarkup(t *testing.T) string {
 
-	content := `<p><span class="h-card"><a href="https://example.com/@alice" class="u-url mention" rel="nofollow noopener noreferrer" target="_blank">@<span>alice</span></a></span> hi<br>there <a href="https://example.com/tags/go" class="mention hashtag" rel="tag nofollow noopener noreferrer" target="_blank">#<span>go</span></a></p>`
+	t.Helper()
+
+	mentions := []object.StatusMention{{ID: "a", Username: "bob", Acct: "bob@example.com", URL: "https://example.com/@bob"}}
+	tags := []object.StatusTag{{Name: "go", URL: "https://example.net/tags/go"}}
+
+	content := `<p>hi @bob@example.com <a href="https://example.net/old/go">#go</a> see <a href="https://example.org/a?b=1&amp;c=2">this</a> ` + "\U0001F469\u200D\U0001F469\u200D\U0001F467 \u2764\uFE0F \U0001F1EF\U0001F1F5" + `<br>日本語 مرحبا</p>`
+	content = markHashtagLinks(markMentionLinks(content, mentions), tags)
+
+	require.Contains(t, content, `class="u-url mention"`, "the fixture must carry Emissary's mention markup")
+	require.Contains(t, content, `rel="tag"`, "the fixture must carry Emissary's hashtag markup")
+
+	return content
+}
+
+// Emissary's own markup survives cleaning with its text, links, classes and emoji intact.  The links gain the
+// rel and target that every link in the API carries, and a second pass changes nothing.
+func TestSanitizeStatus_KeepsRealMarkup(t *testing.T) {
+
+	const untrusted = `rel="nofollow noreferrer noopener" target="_blank"`
+
+	content := realMarkup(t)
+
+	want := `<p>hi <span class="h-card"><a class="u-url mention" href="https://example.com/@bob" ` + untrusted + `>@<span>bob</span></a></span> ` +
+		`<a href="https://example.net/tags/go" class="mention hashtag" rel="tag nofollow noreferrer noopener" target="_blank">#go</a> ` +
+		`see <a href="https://example.org/a?b=1&amp;c=2" ` + untrusted + `>this</a> ` +
+		"\U0001F469\u200D\U0001F469\u200D\U0001F467 \u2764\uFE0F \U0001F1EF\U0001F1F5<br/>日本語 مرحبا</p>"
 
 	status := object.Status{
-		ID: "1", URL: "https://example.com/@alice/1", Content: content, SpoilerText: "Tom & Jerry",
+		ID: "1", URL: "https://example.com/@alice/1", URI: "https://example.com/users/alice/statuses/1", Content: content, SpoilerText: "Tom & Jerry",
 		Account:          object.Account{DisplayName: "Alice & Bob", Note: "<p>bio</p>", URL: "https://example.com/@alice", Avatar: "https://example.com/a.png"},
-		MediaAttachments: []object.MediaAttachment{{URL: "https://example.com/m.png", Description: "a cat <3"}},
-		Tags:             []object.StatusTag{{Name: "go", URL: "https://example.com/tags/go"}},
-		Mentions:         []object.StatusMention{{ID: "a", Username: "alice", Acct: "alice@example.com", URL: "https://example.com/@alice"}},
+		MediaAttachments: []object.MediaAttachment{{URL: "https://example.com/m.png", Description: "a cat <3", Blurhash: "LEHV6nWB2yk8pyo0adR*.7kCMdnj"}},
+		Tags:             []object.StatusTag{{Name: "go", URL: "https://example.net/tags/go"}},
+		Mentions:         []object.StatusMention{{ID: "a", Username: "bob", Acct: "bob@example.com", URL: "https://example.com/@bob"}},
 	}
 
 	result := cleaner{}.sanitizeStatus(status)
+	require.Equal(t, want, result.Content)
 
+	// Everything but the post's markup comes back exactly as it went in
+	result.Content = content
 	require.Equal(t, status, result)
+
+	// A second pass has nothing left to change
+	again := cleaner{}.sanitizeStatus(cleaner{}.sanitizeStatus(status))
+	require.Equal(t, want, again.Content)
 }
 
 func TestSanitizeStatus_DoesNotChangeItsInput(t *testing.T) {
@@ -282,18 +317,66 @@ func TestJSONSerializer_RestoresDefaultImages(t *testing.T) {
 	require.NotContains(t, recorder.Body.String(), `"avatar":""`)
 }
 
-// Plain text is decoded one level, so an escaped entity in a name shows as the text it spells
-// and never turns into markup that a second decode would create
-func TestSanitizeEntity_TextIsDecodedOnce(t *testing.T) {
+// Plain text is never parsed as markup or decoded: what a person typed is what the client gets, and the client escapes it
+func TestSanitizeEntity_PlainTextIsNotParsed(t *testing.T) {
 
-	for input, want := range map[string]string{
-		"&amp;lt;img&gt;":  "&lt;img>",
-		"a &amp;amp; b":    "a &amp; b",
-		"Fish &amp; Chips": "Fish & Chips",
+	for _, input := range []string{
+		"x<y and y>z", "a<b", "AT&copy", "AT&copy;", "&amp;lt;img&gt;", "a &amp;amp; b", "Fish & Chips",
+		"<script>alert(1)</script>name", "<b>bold</b>", "<3 you", "👩‍👩‍👧 café مرحبا",
 	} {
-		account := sanitizeEntity(object.Account{DisplayName: input}, "").(object.Account)
-		require.Equal(t, want, account.DisplayName, input)
+		status := sanitizeEntity(object.Status{SpoilerText: input, Text: input, Account: object.Account{DisplayName: input}}, "").(object.Status)
+		require.Equal(t, input, status.SpoilerText)
+		require.Equal(t, input, status.Text)
+		require.Equal(t, input, status.Account.DisplayName)
 	}
+
+	// A decoded numeric entity is not a character anyone typed, so it is not decoded either
+	account := sanitizeEntity(object.Account{DisplayName: "a&#1;b&#x202e;c"}, "").(object.Account)
+	require.Equal(t, "a&#1;b&#x202e;c", account.DisplayName)
+}
+
+// Control and bidi override characters go from every plain text field, and the characters that
+// emoji and Persian or Indic names need stay
+func TestSanitizeEntity_PlainTextControlCharacters(t *testing.T) {
+
+	dirty := "a\x00b\u202ec\u2066d\u2069e\x7ff\u0085g"
+	account := sanitizeEntity(object.Account{DisplayName: dirty}, "").(object.Account)
+	require.Equal(t, "abcdefg", account.DisplayName)
+
+	keep := "می\u200cخواهم 👨\u200d👩\u200d👧 क्\u200dष ❤\ufe0f"
+	account = sanitizeEntity(object.Account{DisplayName: keep}, "").(object.Account)
+	require.Equal(t, keep, account.DisplayName)
+}
+
+// The reactor path no longer cleans on its own, so the text is cleaned exactly once, by the serializer
+func TestSanitizeEntity_CleansOnce(t *testing.T) {
+
+	account := sanitizeEntity(object.Account{Note: `<p>&amp;lt;b&amp;gt;</p>`}, "").(object.Account)
+	require.Equal(t, `<p>&amp;lt;b&amp;gt;</p>`, account.Note)
+}
+
+// An account's note is cleaned once for a whole response, however many posts carry it
+func TestSanitizeEntity_RemembersNotes(t *testing.T) {
+
+	note := strings.Repeat(`<p>bio <script>x</script></p>`, 100)
+	statuses := make([]object.Status, 40)
+
+	for index := range statuses {
+		statuses[index].Account.Note = note
+	}
+
+	c := cleaner{notes: map[string]string{}}
+	result := c.walk(statuses).([]object.Status)
+
+	require.Len(t, c.notes, 1)
+
+	for _, status := range result {
+		require.NotContains(t, status.Account.Note, "script")
+		require.Equal(t, result[0].Account.Note, status.Account.Note)
+	}
+
+	// A cleaner made without a memo still works
+	require.NotContains(t, cleaner{}.sanitizeAccount(object.Account{Note: note}).Note, "script")
 }
 
 // A card from a trends route, and a translation, are cleaned like every other entity

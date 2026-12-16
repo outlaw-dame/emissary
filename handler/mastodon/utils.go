@@ -77,13 +77,43 @@ func pageCap(limit int64) int64 {
 
 // trimPage cuts a page read with peekLimit back to limit rows.  The second value is TRUE when the extra
 // row was there, which means an older page exists.
-func trimPage[T any](items []T, limit int64) ([]T, bool) {
+//
+// rank returns the value the page's cursor is made from (see getPageInfo and datePageInfo).
+//
+// A cursor is a rank (usually a create date) and the next page asks for rows strictly below it.  When the
+// extra row has the same rank as the last row of the page, that page would send the client past the extra
+// row and it would never be seen.  So the rows that share the extra row's rank leave the page too, and the
+// next page, which starts below the rank of the row before them, brings them all.  The page can then be
+// shorter than limit.  Only when every row on the page shares one rank is the page left whole, since there
+// is no row to start the next page from.
+func trimPage[T any](items []T, limit int64, rank func(T) int64) ([]T, bool) {
 
-	if limit = pageCap(limit); int64(len(items)) > limit {
-		return items[:limit], true
+	limit = pageCap(limit)
+
+	if int64(len(items)) <= limit {
+		return items, false
 	}
 
-	return items, false
+	end := int(limit)
+
+	if end > 0 {
+		tied := rank(items[end])
+
+		for end > 0 && rank(items[end-1]) == tied {
+			end--
+		}
+
+		if end == 0 {
+			end = int(limit)
+		}
+	}
+
+	return items[:end], true
+}
+
+// responseDate is the cursor of a page of Responses: when each was made
+func responseDate(response model.Response) int64 {
+	return response.CreateDate
 }
 
 // getPageInfo uses the GetRank() interface method to calculate the MaxID and MinID values for a slice

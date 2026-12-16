@@ -42,7 +42,7 @@ func listActorRuleAccounts(serverFactory *server.Factory, auth model.Authorizati
 		return nil, toot.PageInfo{}, derp.Wrap(err, location, "Querying rules")
 	}
 
-	rules, hasMore := trimPage(rules, limit)
+	rules, hasMore := trimPage(rules, limit, model.Rule.GetRank)
 	dates := make([]int64, len(rules))
 
 	for index, rule := range rules {

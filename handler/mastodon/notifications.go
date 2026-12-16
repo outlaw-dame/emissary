@@ -55,7 +55,7 @@ func GetNotifications(serverFactory *server.Factory) func(model.Authorization, t
 			return []object.Notification{}, toot.PageInfo{}, derp.Wrap(err, location, "Querying notifications")
 		}
 
-		notifications, hasMore := trimPage(notifications, limit)
+		notifications, hasMore := trimPage(notifications, limit, model.Notification.GetRank)
 
 		return notificationsToToots(factory, session, auth, notifications), getPageInfo(notifications, hasMore), nil
 	}

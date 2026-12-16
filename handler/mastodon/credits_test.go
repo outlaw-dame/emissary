@@ -85,7 +85,20 @@ func TestCredits_CacheableAndPublic(t *testing.T) {
 		require.Equal(t, http.StatusOK, recorder.Code)
 		require.Equal(t, "public, max-age=3600", recorder.Header().Get("Cache-Control"))
 		require.Equal(t, "*", recorder.Header().Get("Access-Control-Allow-Origin"))
+		require.Equal(t, []string{"Host, X-Forwarded-Host"}, recorder.Header().Values("Vary"), "the answer depends on the Domain, which comes from the host")
 	}
+}
+
+// A Vary header that another layer already set is kept
+func TestCredits_VaryKeepsOtherValues(t *testing.T) {
+
+	e := echo.New()
+	recorder := httptest.NewRecorder()
+	ctx := e.NewContext(httptest.NewRequest(http.MethodGet, "/api/v1/emissary/credits", nil), recorder)
+	ctx.Response().Header().Add("Vary", "Accept-Encoding")
+
+	require.NoError(t, answerCredits(ctx, &model.Domain{}))
+	require.Equal(t, []string{"Accept-Encoding", "Host, X-Forwarded-Host"}, recorder.Header().Values("Vary"))
 }
 
 // TestCredits_NoCreditTextInSuggestions sends a suggestion that FediDB ranked, with every signal set, and

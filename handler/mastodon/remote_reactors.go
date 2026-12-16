@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/EmissarySocial/emissary/model"
-	"github.com/EmissarySocial/emissary/tools/convert"
 	"github.com/benpate/remote"
 	"github.com/benpate/toot/object"
 	"github.com/benpate/uri"
@@ -114,7 +113,7 @@ func remoteReactorAccount(account object.Account, originHost string, ownHost str
 		acct += "@" + originHost
 	}
 
-	// Keep only web addresses for the pictures, and clean the name and bio
+	// Keep only web addresses for the pictures.  The name and bio are cleaned when the response is written.
 	avatar := webURLOrEmpty(account.Avatar)
 	header := webURLOrEmpty(account.Header)
 
@@ -122,9 +121,9 @@ func remoteReactorAccount(account object.Account, originHost string, ownHost str
 		ID:             model.EncodeRemoteAccountID(account.URL),
 		Username:       account.Username,
 		Acct:           acct,
-		DisplayName:    convert.MastodonText(account.DisplayName),
+		DisplayName:    account.DisplayName,
 		URL:            account.URL,
-		Note:           convert.MastodonHTML(account.Note),
+		Note:           account.Note,
 		Avatar:         avatar,
 		AvatarStatic:   avatar,
 		Header:         header,

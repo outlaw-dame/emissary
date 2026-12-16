@@ -20,17 +20,24 @@ import (
 // cleaner holds what the cleaning functions need besides the value itself: the server's own address
 // (e.g. "https://example.com"), used to put the default avatar and header back on an account whose
 // image link had to be dropped.  An empty host leaves such a link blank.
+//
+// A cleaner lives for one response.  It remembers the notes it has cleaned, because a page of posts by
+// one author carries that author's note in every post.
 type cleaner struct {
-	host string
+	host  string
+	notes map[string]string
 }
 
-// sanitizeEntity cleans the entities the Mastodon API returns, wherever they are nested.  A value of
-// any other type is returned as it was.  host is this server's address, see cleaner.
+// sanitizeEntity cleans everything that the Mastodon API writes, wherever it is nested.  The entities
+// from toot are cleaned field by field below.  Any other value (Emissary's own entities, maps, slices
+// of either) is walked by reflection, so a new entity type is cleaned without being listed anywhere
+// (see walk).  host is this server's address, see cleaner.
 func sanitizeEntity(value any, host string) any {
-	return cleaner{host: host}.clean(value)
+	return cleaner{host: host, notes: map[string]string{}}.clean(value)
 }
 
-// clean is the type switch behind sanitizeEntity
+// clean is the type switch behind sanitizeEntity.  It lists the toot entities whose fields need
+// different cleaning (markup, plain text, links), and sends everything else to walk.
 func (c cleaner) clean(value any) any {
 
 	switch typed := value.(type) {
@@ -38,48 +45,14 @@ func (c cleaner) clean(value any) any {
 	case object.Status:
 		return c.sanitizeStatus(typed)
 
-	case *object.Status:
-		if typed == nil {
-			return typed
-		}
-		result := c.sanitizeStatus(*typed)
-		return &result
-
-	case []object.Status:
-		return c.sanitizeStatuses(typed)
-
 	case object.Account:
 		return c.sanitizeAccount(typed)
-
-	case *object.Account:
-		if typed == nil {
-			return typed
-		}
-		result := c.sanitizeAccount(*typed)
-		return &result
-
-	case []object.Account:
-		return c.sanitizeAccounts(typed)
 
 	case object.Notification:
 		return c.sanitizeNotification(typed)
 
-	case []object.Notification:
-		result := make([]object.Notification, len(typed))
-		for index := range typed {
-			result[index] = c.sanitizeNotification(typed[index])
-		}
-		return result
-
 	case object.Conversation:
 		return c.sanitizeConversation(typed)
-
-	case []object.Conversation:
-		result := make([]object.Conversation, len(typed))
-		for index := range typed {
-			result[index] = c.sanitizeConversation(typed[index])
-		}
-		return result
 
 	case object.Context:
 		typed.Ancestors = c.sanitizeStatuses(typed.Ancestors)
@@ -92,17 +65,11 @@ func (c cleaner) clean(value any) any {
 		typed.Hashtags = c.sanitizeTags(typed.Hashtags)
 		return typed
 
-	case []object.Tag:
-		return c.sanitizeTags(typed)
-
 	case object.Tag:
 		return c.sanitizeTag(typed)
 
 	case object.PreviewCard:
 		return c.sanitizeCard(typed)
-
-	case []object.PreviewCard:
-		return sanitizeEach(typed, c.sanitizeCard)
 
 	case object.Translation:
 		typed.Content = convert.MastodonHTML(typed.Content)
@@ -113,86 +80,17 @@ func (c cleaner) clean(value any) any {
 	case object.Poll:
 		return c.sanitizePoll(typed)
 
-	case *object.Poll:
-		if typed == nil {
-			return typed
-		}
-		result := c.sanitizePoll(*typed)
-		return &result
-
 	case object.MediaAttachment:
 		return c.sanitizeMedia(typed)
-
-	case []object.StatusEdit:
-		result := make([]object.StatusEdit, len(typed))
-		for index := range typed {
-			result[index] = c.sanitizeStatusEdit(typed[index])
-		}
-		return result
 
 	case object.StatusEdit:
 		return c.sanitizeStatusEdit(typed)
 
-	case homeEntry:
-		typed.Status = c.sanitizeStatus(typed.Status)
-		return typed
-
-	case []homeEntry:
-		result := make([]homeEntry, len(typed))
-		for index := range typed {
-			result[index] = typed[index]
-			result[index].Status = c.sanitizeStatus(typed[index].Status)
-		}
-		return result
-
-	case collectionWithAccountsEntity:
-		typed.Accounts = c.sanitizeAccounts(typed.Accounts)
-		return typed
-
-	case suggestionEntity:
-		typed.Account = c.sanitizeAccount(typed.Account)
-		return typed
-
-	case []suggestionEntity:
-		result := make([]suggestionEntity, len(typed))
-		for index := range typed {
-			result[index] = typed[index]
-			result[index].Account = c.sanitizeAccount(typed[index].Account)
-			if typed[index].Emissary != nil {
-				extension := *typed[index].Emissary
-				extension.RecommendedBy = c.sanitizeAccounts(extension.RecommendedBy)
-				result[index].Emissary = &extension
-			}
-		}
-		return result
-
-	case starterPackEntity:
-		return c.sanitizeStarterPack(typed)
-
-	case []starterPackEntity:
-		result := make([]starterPackEntity, len(typed))
-		for index := range typed {
-			result[index] = c.sanitizeStarterPack(typed[index])
-		}
-		return result
+	case object.CustomEmoji:
+		return c.sanitizeEmoji(typed)
 	}
 
-	return value
-}
-
-func (c cleaner) sanitizeStarterPack(pack starterPackEntity) starterPackEntity {
-
-	pack.Name = convert.MastodonText(pack.Name)
-	pack.Description = convert.MastodonText(pack.Description)
-	pack.URL = convert.MastodonURL(pack.URL)
-	pack.Accounts = c.sanitizeAccounts(pack.Accounts)
-
-	if pack.Account != nil {
-		account := c.sanitizeAccount(*pack.Account)
-		pack.Account = &account
-	}
-
-	return pack
+	return c.walk(value)
 }
 
 func (c cleaner) sanitizeStatuses(statuses []object.Status) []object.Status {
@@ -218,6 +116,7 @@ func (c cleaner) sanitizeStatus(status object.Status) object.Status {
 	status.SpoilerText = convert.MastodonText(status.SpoilerText)
 	status.Text = convert.MastodonText(status.Text)
 	status.URL = convert.MastodonURL(status.URL)
+	status.URI = convert.MastodonURL(status.URI)
 	status.Account = c.sanitizeAccount(status.Account)
 
 	status.MediaAttachments = sanitizeEach(status.MediaAttachments, c.sanitizeMedia)
@@ -304,13 +203,34 @@ func (c cleaner) sanitizeAccounts(accounts []object.Account) []object.Account {
 	return result
 }
 
+// bio cleans an account's note, once for each distinct note in a response
+func (c cleaner) bio(note string) string {
+
+	if note == "" {
+		return ""
+	}
+
+	if cleaned, ok := c.notes[note]; ok {
+		return cleaned
+	}
+
+	cleaned := convert.MastodonHTMLLimit(note, convert.MastodonMaxBio)
+
+	// The notes of one response are bounded by its size, but a map that is not bounded is a trap for the next caller
+	if c.notes != nil && len(c.notes) < 256 {
+		c.notes[note] = cleaned
+	}
+
+	return cleaned
+}
+
 // sanitizeAccount cleans a profile: names, bio, profile fields, emoji, and every link
 func (c cleaner) sanitizeAccount(account object.Account) object.Account {
 
 	account.Username = convert.MastodonText(account.Username)
 	account.Acct = convert.MastodonText(account.Acct)
 	account.DisplayName = convert.MastodonText(account.DisplayName)
-	account.Note = convert.MastodonHTML(account.Note)
+	account.Note = c.bio(account.Note)
 	account.URL = convert.MastodonURL(account.URL)
 	account.Avatar = convert.MastodonURL(account.Avatar)
 	account.AvatarStatic = convert.MastodonURL(account.AvatarStatic)
@@ -324,7 +244,7 @@ func (c cleaner) sanitizeAccount(account object.Account) object.Account {
 
 	account.Fields = sanitizeEach(account.Fields, func(field object.AccountField) object.AccountField {
 		field.Name = convert.MastodonText(field.Name)
-		field.Value = convert.MastodonHTML(field.Value)
+		field.Value = convert.MastodonHTMLLimit(field.Value, convert.MastodonMaxField)
 		return field
 	})
 
@@ -355,6 +275,7 @@ func (c cleaner) sanitizeMedia(media object.MediaAttachment) object.MediaAttachm
 	media.URL = convert.MastodonURL(media.URL)
 	media.PreviewURL = convert.MastodonURL(media.PreviewURL)
 	media.RemoteURL = convert.MastodonURL(media.RemoteURL)
+	media.Blurhash = convert.MastodonBlurhash(media.Blurhash)
 	return media
 }
 
@@ -371,6 +292,7 @@ func (c cleaner) sanitizeCard(card object.PreviewCard) object.PreviewCard {
 	card.ProviderURL = convert.MastodonURL(card.ProviderURL)
 	card.Image = convert.MastodonURL(card.Image)
 	card.EmbedURL = convert.MastodonURL(card.EmbedURL)
+	card.Blurhash = convert.MastodonBlurhash(card.Blurhash)
 
 	card.Authors = sanitizeEach(card.Authors, func(author object.PreviewCardAuthor) object.PreviewCardAuthor {
 		author.Name = convert.MastodonText(author.Name)

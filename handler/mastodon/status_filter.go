@@ -56,6 +56,11 @@ func streamPageInfo(streams []model.Stream, next int64) toot.PageInfo {
 // kept.  A restrictive filter can read several full batches without keeping a single post, and a cursor
 // based on kept posts would leave the client with no way to continue.  One more read checks that older
 // posts exist, so the page that follows is never empty.
+//
+// Cursors are bare create dates and a read takes posts strictly before one.  Posts that share the extra
+// post's date are moved to the next page (see trimPage).  Posts that share a date across the edge of
+// two reads inside one call are still skipped.  That needs posts created in the same millisecond to fall on
+// a read boundary, and fixing it takes a cursor that is more than a date.
 func collectFiltered(limit int, fetch func(before int64) ([]model.Stream, error), convert func([]model.Stream) []object.Status, keep func(object.Status) bool) ([]model.Stream, []object.Status, int64, error) {
 
 	streams := []model.Stream{}
@@ -121,8 +126,20 @@ func collectFiltered(limit int, fetch func(before int64) ([]model.Stream, error)
 	}
 
 	if len(statuses) > limit {
-		streams, statuses = streams[:limit], statuses[:limit]
-		next = streams[limit-1].CreateDate
+
+		// Posts that share the extra post's time would be skipped by a cursor taken below them (see trimPage)
+		end := limit
+
+		for end > 0 && streams[end-1].CreateDate == streams[limit].CreateDate {
+			end--
+		}
+
+		if end == 0 {
+			end = limit
+		}
+
+		streams, statuses = streams[:end], statuses[:end]
+		next = streams[end-1].CreateDate
 	}
 
 	return streams, statuses, next, nil

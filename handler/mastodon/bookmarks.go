@@ -39,7 +39,7 @@ func GetBookmarks(serverFactory *server.Factory) func(model.Authorization, txn.G
 			return nil, toot.PageInfo{}, derp.Wrap(err, location, "Querying bookmarks")
 		}
 
-		bookmarks, hasMore := trimPage(bookmarks, limit)
+		bookmarks, hasMore := trimPage(bookmarks, limit, func(bookmark model.Bookmark) int64 { return bookmark.CreateDate })
 
 		// Paging cursors come from the bookmarks found, so posts that cannot be loaded do not stall the client
 		dates := make([]int64, len(bookmarks))

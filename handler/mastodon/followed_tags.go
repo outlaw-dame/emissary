@@ -50,7 +50,7 @@ func GetFollowedTags(serverFactory *server.Factory) func(model.Authorization, tx
 			return nil, toot.PageInfo{}, derp.Wrap(err, location, "Querying followed tags")
 		}
 
-		tagFollows, hasMore := trimPage(tagFollows, limit)
+		tagFollows, hasMore := trimPage(tagFollows, limit, model.TagFollow.GetRank)
 
 		result := make([]object.Tag, len(tagFollows))
 		dates := make([]int64, len(tagFollows))

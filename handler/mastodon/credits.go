@@ -13,6 +13,10 @@ import (
 // administrator switched on, which changes rarely, and it holds nothing about any User.
 const creditsCacheControl = "public, max-age=3600" // #nosec G101 -- this is an HTTP Cache-Control header value, not a credential
 
+// creditsVary names the request headers that choose which Domain answers.  The Domain comes from the Host header,
+// or from X-Forwarded-Host when the server is set to trust it, so a shared cache must keep one copy for each.
+const creditsVary = "Host, X-Forwarded-Host" // #nosec G101 -- this is an HTTP Vary header value, not a credential
+
 // creditEntity is one data source Emissary reads for this server, with the license its data comes under.
 // Clients show these on a credits page in Settings, not beside suggestions or in feeds.
 type creditEntity struct {
@@ -53,10 +57,12 @@ func buildCredits(domain *model.Domain) []creditEntity {
 }
 
 // answerCredits writes the credits for a Domain with the public cache header.  Nothing here depends on who
-// asks, so no token is needed.
+// asks, so no token is needed.  The answer does depend on which Domain was asked, so it varies by host.
+// The origin does not matter: the CORS header is the same "*" for every caller.
 func answerCredits(ctx echo.Context, domain *model.Domain) error {
 	setSuggestionsCORS(ctx)
 	ctx.Response().Header().Set("Cache-Control", creditsCacheControl)
+	ctx.Response().Header().Add("Vary", creditsVary)
 	return ctx.JSON(http.StatusOK, buildCredits(domain))
 }
 

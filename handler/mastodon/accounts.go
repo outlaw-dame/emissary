@@ -693,7 +693,7 @@ func accountStatusesFromNewsFeed(factory *service.Factory, session data.Session,
 	}
 
 	// Paging cursors come from the full page, so filtering below can't stall the client
-	newsItems, hasMore := trimPage(newsItems, limit)
+	newsItems, hasMore := trimPage(newsItems, limit, model.NewsItem.GetRank)
 	pageInfo := getPageInfo(newsItems, hasMore)
 	statuses := newsItemsToPosts(factory, session, auth, newsItems)
 

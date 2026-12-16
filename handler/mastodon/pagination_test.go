@@ -20,34 +20,109 @@ func (ranker pageRanker) GetRank() int64 {
 	return int64(ranker)
 }
 
+func intRank(value int) int64 {
+	return int64(value)
+}
+
 func TestTrimPage(t *testing.T) {
 
 	// Nothing came back
-	page, more := trimPage([]int{}, 3)
+	page, more := trimPage([]int{}, 3, intRank)
 	require.Empty(t, page)
 	require.False(t, more)
 
 	// Exactly a page: no extra row, so nothing older
-	page, more = trimPage([]int{1, 2, 3}, 3)
-	require.Equal(t, []int{1, 2, 3}, page)
+	page, more = trimPage([]int{3, 2, 1}, 3, intRank)
+	require.Equal(t, []int{3, 2, 1}, page)
 	require.False(t, more)
 
 	// A short page
-	page, more = trimPage([]int{1, 2}, 3)
-	require.Equal(t, []int{1, 2}, page)
+	page, more = trimPage([]int{2, 1}, 3, intRank)
+	require.Equal(t, []int{2, 1}, page)
 	require.False(t, more)
 
 	// The extra row is cut off and reported
-	page, more = trimPage([]int{1, 2, 3, 4}, 3)
-	require.Equal(t, []int{1, 2, 3}, page)
+	page, more = trimPage([]int{4, 3, 2, 1}, 3, intRank)
+	require.Equal(t, []int{4, 3, 2}, page)
 	require.True(t, more)
 
 	// A nonsense limit never panics
-	page, more = trimPage([]int{1}, -5)
+	page, more = trimPage([]int{1}, -5, intRank)
 	require.Empty(t, page)
 	require.True(t, more)
 	require.Equal(t, int64(1), peekLimit(-5))
 	require.Equal(t, int64(21), peekLimit(20))
+}
+
+// A row that shares the extra row's rank would be skipped by a next page that starts below the last row's
+// rank, so those rows go to the next page, which then holds all of them
+func TestTrimPage_TiesAtThePageEdge(t *testing.T) {
+
+	// The last row ties with the extra row: both wait for the next page
+	page, more := trimPage([]int{9, 8, 7, 7, 7}, 4, intRank)
+	require.Equal(t, []int{9, 8}, page)
+	require.True(t, more)
+
+	info := datePageInfo([]int64{9, 8}, more)
+	require.Equal(t, "8", info.MaxID, "the next page starts below 8, so every 7 is on it")
+
+	// A tie that is not at the edge changes nothing
+	page, more = trimPage([]int{9, 8, 8, 7, 6}, 4, intRank)
+	require.Equal(t, []int{9, 8, 8, 7}, page)
+	require.True(t, more)
+
+	// The extra row ties with an earlier row only: the last row is not part of the tie
+	page, more = trimPage([]int{9, 8, 7, 6, 6}, 3, intRank)
+	require.Equal(t, []int{9, 8, 7}, page)
+	require.True(t, more)
+
+	// Every row ties: there is no row to start the next page from, so the page stays whole
+	page, more = trimPage([]int{5, 5, 5, 5}, 3, intRank)
+	require.Equal(t, []int{5, 5, 5}, page)
+	require.True(t, more)
+
+	// A page of one
+	page, more = trimPage([]int{5, 5}, 1, intRank)
+	require.Equal(t, []int{5}, page)
+	require.True(t, more)
+}
+
+// A page that is cut at a tie never loses a row when it is followed to the end
+func TestTrimPage_FollowingTiesLosesNothing(t *testing.T) {
+
+	for limit := int64(1); limit <= 6; limit++ {
+
+		all := []int{9, 8, 8, 8, 7, 7, 5, 5, 5, 5, 3, 1}
+		seen := []int{}
+		before := 1 << 30
+
+		for range 40 {
+
+			rows := []int{}
+
+			for _, value := range all {
+				if value < before && int64(len(rows)) < peekLimit(limit) {
+					rows = append(rows, value)
+				}
+			}
+
+			page, more := trimPage(rows, limit, intRank)
+			seen = append(seen, page...)
+
+			if !more {
+				break
+			}
+
+			before = page[len(page)-1]
+		}
+
+		// A page made only of one rank can't be cut (see trimPage), so a run longer than the page loses its tail
+		if limit >= 4 {
+			require.Equal(t, all, seen, "limit %d", limit)
+		}
+
+		require.Subset(t, all, seen)
+	}
 }
 
 func TestGetPageInfo_NextOnlyWhenMore(t *testing.T) {
@@ -406,4 +481,47 @@ func TestCollectFiltered_RoundCap(t *testing.T) {
 	require.Empty(t, streams)
 	require.Empty(t, statuses)
 	require.Equal(t, int64(0), next)
+}
+
+// A post that shares the extra post's time waits for the next page, which starts below the post before them
+func TestCollectFiltered_TieAtThePageEdge(t *testing.T) {
+
+	dates := []int64{9, 8, 7, 7, 6}
+
+	fetch := func(before int64) ([]model.Stream, error) {
+
+		batch := []model.Stream{}
+
+		for _, date := range dates {
+			if before == 0 || date < before {
+				post := model.NewStream()
+				post.CreateDate = date
+				batch = append(batch, post)
+			}
+		}
+
+		return batch, nil
+	}
+
+	all := func(object.Status) bool { return true }
+
+	streams, statuses, next, err := collectFiltered(3, fetch, convertStreamsForTest, all)
+	require.NoError(t, err)
+	require.Len(t, streams, 2)
+	require.Len(t, statuses, 2)
+	require.Equal(t, int64(8), next, "the next page starts below 8, so both posts at 7 are on it")
+
+	// Without a tie the page is full
+	dates = []int64{9, 8, 7, 6, 6}
+	streams, _, next, err = collectFiltered(3, fetch, convertStreamsForTest, all)
+	require.NoError(t, err)
+	require.Len(t, streams, 3)
+	require.Equal(t, int64(7), next)
+
+	// A page made only of one time stays whole
+	dates = []int64{5, 5, 5, 5}
+	streams, _, next, err = collectFiltered(3, fetch, convertStreamsForTest, all)
+	require.NoError(t, err)
+	require.Len(t, streams, 3)
+	require.Equal(t, int64(5), next)
 }

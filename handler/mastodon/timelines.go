@@ -127,7 +127,7 @@ func queryHomeNewsItems(factory *service.Factory, session data.Session, auth mod
 		return nil, false, err
 	}
 
-	newsItems, hasMore := trimPage(newsItems, limit)
+	newsItems, hasMore := trimPage(newsItems, limit, model.NewsItem.GetRank)
 
 	return newsItems, hasMore, nil
 }
@@ -174,7 +174,7 @@ func GetTimeline_List(serverFactory *server.Factory) func(model.Authorization, t
 			return nil, toot.PageInfo{}, derp.Wrap(err, location, "Retrieving newsItems")
 		}
 
-		newsItems, hasMore := trimPage(newsItems, limit)
+		newsItems, hasMore := trimPage(newsItems, limit, model.NewsItem.GetRank)
 
 		return newsItemsToToots(factory, session, auth, newsItems), getPageInfo(newsItems, hasMore), nil
 	}

@@ -1,7 +1,6 @@
 package convert
 
 import (
-	"html"
 	"net/url"
 	"regexp"
 	"strings"
@@ -10,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/microcosm-cc/bluemonday"
+	"golang.org/x/net/html"
 )
 
 // The limits below keep the cost of cleaning one value bounded no matter what a remote
@@ -18,6 +18,14 @@ import (
 const (
 	// MastodonMaxHTML is the most bytes of markup kept from one HTML field
 	MastodonMaxHTML = 256 * 1024
+
+	// MastodonMaxBio is the most bytes kept from an account's note.  Mastodon allows 500 characters,
+	// and the same author's note is cleaned again for every post on a page, so this is far lower
+	// than MastodonMaxHTML.
+	MastodonMaxBio = 32 * 1024
+
+	// MastodonMaxField is the most bytes kept from one value in an account's profile fields
+	MastodonMaxField = 8 * 1024
 
 	// MastodonMaxText is the most bytes kept from one plain text field
 	MastodonMaxText = 16 * 1024
@@ -38,6 +46,12 @@ var (
 	// Mastodon has no headings, and shows one as a bold paragraph
 	headingOpen  = regexp.MustCompile(`(?i)<h[1-6](?:\s[^>]*)?>`)
 	headingClose = regexp.MustCompile(`(?i)</h[1-6]\s*>`)
+
+	// Block elements that the policy removes.  Without a separator, the text of two neighbors runs together.
+	blockTag = regexp.MustCompile(`(?i)<(/?)(div|section|article|aside|header|footer|nav|main|figure|figcaption|table|caption|thead|tbody|tfoot|tr|td|th|dl|dt|dd|form|fieldset|address|details|summary|center|hr|h[1-6])(?:[\s/](?:[^>"']|"[^"]*"|'[^']*')*)?>`)
+
+	// Blurhash text is base 83, and a real one is between 6 and about 170 characters
+	blurhashPattern = regexp.MustCompile(`^[0-9A-Za-z#$%*+,\-.:;=?@\[\]^_{|}~]{6,200}$`)
 
 	// The policy is built once and shared.  A bluemonday policy is safe for concurrent use.
 	mastodonPolicy = sync.OnceValue(newMastodonPolicy)
@@ -84,54 +98,139 @@ func newMastodonPolicy() *bluemonday.Policy {
 // attributes and unsafe URLs.  Input is capped at MastodonMaxHTML bytes and nesting at
 // MastodonMaxDepth levels, so the work done for one value stays bounded.
 func MastodonHTML(value string) string {
+	return MastodonHTMLLimit(value, MastodonMaxHTML)
+}
+
+// MastodonHTMLLimit is MastodonHTML with a smaller cap on the input, for fields that Mastodon itself keeps short
+func MastodonHTMLLimit(value string, limit int) string {
 
 	if value == "" {
 		return ""
 	}
 
-	value = cleanRunes(truncate(value, MastodonMaxHTML))
+	value = cleanRunes(truncate(value, min(limit, MastodonMaxHTML)))
 
 	if strings.Contains(value, "<h") || strings.Contains(value, "<H") {
 		value = headingClose.ReplaceAllString(headingOpen.ReplaceAllString(value, "<p><strong>"), "</strong></p>")
 	}
 
+	// The separators are marks until the policy has run, since a space or a <br> put in earlier could
+	// be doubled or sit next to a real one.  A mark that arrives in the input goes first.
+	separated := false
+
+	if strings.Contains(value, "<") {
+
+		if blockTag.MatchString(value) {
+			separated = true
+			value = blockTag.ReplaceAllStringFunc(markReplacer.Replace(value), blockSeparator)
+		}
+	}
+
 	result := mastodonPolicy().Sanitize(value)
 
 	if markupDepth(result) > MastodonMaxDepth {
-		return "<p>" + textPolicy().Sanitize(value) + "</p>"
+		result = "<p>" + textPolicy().Sanitize(value) + "</p>"
 	}
 
-	return result
+	if separated {
+		result = trimBreaks(separatorRun.ReplaceAllStringFunc(result, resolveSeparator))
+	}
+
+	// Numeric entities (&#1;, &#x202e;) decode while the markup is parsed, so this must run after
+	return cleanRunes(result)
+}
+
+// The marks that stand in for a removed block element until the policy has run: a space, and a line break
+const (
+	spaceMark = "\uE000"
+	breakMark = "\uE001"
+)
+
+var (
+	markReplacer = strings.NewReplacer(spaceMark, "", breakMark, "")
+	separatorRun = regexp.MustCompile(` *[` + spaceMark + breakMark + `][` + spaceMark + breakMark + ` ]*`)
+)
+
+// blockSeparator returns the mark that stands in for a block element's tag when the element is removed.
+// Text on each side of a closing tag is kept apart by a line break (a space for table cells), and an
+// opening tag leaves a space, so "a<div>b</div>" does not read "ab".
+func blockSeparator(tag string) string {
+
+	name := strings.ToLower(strings.TrimLeft(tag, "</"))
+	closing := strings.HasPrefix(tag, "</")
+
+	switch {
+	case !closing && !strings.HasPrefix(name, "hr"):
+		return spaceMark
+	case strings.HasPrefix(name, "td"), strings.HasPrefix(name, "th"):
+		return spaceMark
+	}
+
+	return breakMark
+}
+
+// resolveSeparator turns a run of marks (and the spaces around them) into one line break when the run
+// holds a break mark, and into one space otherwise
+func resolveSeparator(run string) string {
+
+	if strings.Contains(run, breakMark) {
+		return "<br>"
+	}
+
+	return " "
+}
+
+// trimBreaks removes the line breaks and spaces that separators leave at either end of a value
+func trimBreaks(value string) string {
+
+	for {
+		trimmed := strings.TrimSpace(value)
+		trimmed = strings.TrimPrefix(trimmed, "<br>")
+		trimmed = strings.TrimSuffix(trimmed, "<br>")
+
+		if trimmed == value {
+			return value
+		}
+
+		value = trimmed
+	}
 }
 
 // MastodonText cleans a value that Mastodon treats as plain text (display names, content warnings,
-// alt text, poll options, and so on).  Markup is removed and the result is not HTML-escaped, since
-// the client does its own escaping.  Control characters are dropped and the length is capped.
+// alt text, poll options, and so on).  Control and bidirectional override characters are dropped
+// and the length is capped.  The value is not parsed as markup and not escaped: it is text, so
+// "a<b" and "AT&copy" keep their characters, and the client escapes what it shows, as Mastodon's
+// own clients do.
 func MastodonText(value string) string {
+	return cleanRunes(truncate(value, MastodonMaxText))
+}
 
-	if value == "" {
-		return ""
-	}
+// MastodonString cleans a string of unknown kind with the rules of MastodonText and a larger cap.
+// It is for values that are written to the API without a field of their own here.
+func MastodonString(value string) string {
+	return cleanRunes(truncate(value, MastodonMaxHTML))
+}
 
-	value = cleanRunes(truncate(value, MastodonMaxText))
+// MastodonBlurhash returns the value if it can be a blurhash, and an empty string for anything else
+func MastodonBlurhash(value string) string {
 
-	// Most plain values have no markup or entities, so skip the parser for them
-	if !strings.ContainsAny(value, "<>&") {
+	if blurhashPattern.MatchString(value) {
 		return value
 	}
 
-	return html.UnescapeString(textPolicy().Sanitize(value))
+	return ""
 }
 
-// MastodonURL returns the value if it is a plain web address, and an empty string for anything else.
-// A scheme other than http and https (javascript:, data:, and so on) is never passed along.
+// MastodonURL returns the value if it is an absolute web address, and an empty string for anything else.
+// It needs the scheme http or https and a host, and it has no user name or password.  A scheme such
+// as javascript: or data: is never passed along.
 func MastodonURL(value string) string {
 
 	if value == "" {
 		return ""
 	}
 
-	if len(value) > 2048 || strings.ContainsFunc(value, unicode.IsControl) {
+	if len(value) > 2048 || strings.ContainsFunc(value, isUnsafeURLRune) {
 		return ""
 	}
 
@@ -143,10 +242,17 @@ func MastodonURL(value string) string {
 
 	switch strings.ToLower(parsed.Scheme) {
 	case "http", "https":
-		return value
+		if parsed.Hostname() != "" && parsed.User == nil {
+			return value
+		}
 	}
 
 	return ""
+}
+
+// isUnsafeURLRune is TRUE for characters that never belong in a web address: controls and bidi marks
+func isUnsafeURLRune(char rune) bool {
+	return unicode.IsControl(char) || isBidi(char) || char == 0xFEFF
 }
 
 // truncate cuts a string to at most limit bytes without splitting a character
@@ -200,33 +306,57 @@ func isStripped(char rune) bool {
 		return false
 	}
 
-	return unicode.IsControl(char) || char == 0xFFFE || char == 0xFFFF || char == 0xFEFF
+	return unicode.IsControl(char) || isBidi(char) || char == 0xFFFE || char == 0xFFFF || char == 0xFEFF
 }
 
-// markupDepth returns the deepest element nesting in markup that the policy has already cleaned
+// isBidi is TRUE for the characters that reorder the text around them: the embeddings and overrides
+// (U+202A to U+202E) and the isolates (U+2066 to U+2069).  They can make "evil.exe" read as
+// "exe.live" in a name or a link.  The joiners (ZWJ, ZWNJ) and variation selectors are not here, so
+// emoji sequences and Persian and Indic names stay whole.
+func isBidi(char rune) bool {
+	return (char >= 0x202A && char <= 0x202E) || (char >= 0x2066 && char <= 0x2069)
+}
+
+// markupDepth returns the deepest element nesting in markup that the policy has already cleaned.
+// It follows the way a browser builds the tree: a closing tag closes the nearest open element of the
+// same name and is ignored when there is none, so a run of stray closing tags cannot hide the
+// nesting that follows them.  It stops counting as soon as the limit is passed.
 func markupDepth(markup string) int {
 
-	depth := 0
+	tokens := html.NewTokenizer(strings.NewReader(markup))
+	open := make([]string, 0, MastodonMaxDepth+1)
 	deepest := 0
 
-	for index := 0; index < len(markup); index++ {
+	for {
+		switch tokens.Next() {
 
-		if markup[index] != '<' {
-			continue
-		}
+		case html.ErrorToken:
+			return deepest
 
-		rest := markup[index+1:]
+		case html.StartTagToken:
+			name, _ := tokens.TagName()
 
-		switch {
-		case strings.HasPrefix(rest, "/"):
-			depth--
-		case strings.HasPrefix(rest, "br"):
-			// A line break has no closing tag
-		default:
-			depth++
-			deepest = max(deepest, depth)
+			if string(name) == "br" {
+				continue
+			}
+
+			open = append(open, string(name))
+
+			deepest = max(deepest, len(open))
+
+			if deepest > MastodonMaxDepth {
+				return deepest
+			}
+
+		case html.EndTagToken:
+			name, _ := tokens.TagName()
+
+			for index := len(open) - 1; index >= 0; index-- {
+				if open[index] == string(name) {
+					open = open[:index]
+					break
+				}
+			}
 		}
 	}
-
-	return deepest
 }
