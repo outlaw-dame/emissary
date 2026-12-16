@@ -62,10 +62,11 @@ func TestRemapRemoteStatus_SanitizesHTML(t *testing.T) {
 	result, ok := remapRemoteStatus(status)
 
 	require.True(t, ok)
-	require.NotContains(t, result.Content, "<script")
-	require.NotContains(t, result.Content, "onerror")
-	require.NotContains(t, result.Account.Note, "<script")
-	require.Contains(t, result.Content, "hi")
+
+	// The remap leaves the text alone: it is cleaned once, when the response is written
+	written := sanitizeEntity(result, "").(object.Status)
+	require.Equal(t, "<p>hi</p>", written.Content)
+	require.Equal(t, "<p>bio</p>", written.Account.Note)
 }
 
 func TestRemapRemoteStatus_KeepsAnAlreadyQualifiedAcct(t *testing.T) {

@@ -65,6 +65,7 @@ func (test followTestServer) revokeAll(t *testing.T, userID primitive.ObjectID) 
 func (test followTestServer) call(handler echo.HandlerFunc, method string, target string, token string, id string) *httptest.ResponseRecorder {
 
 	e := echo.New()
+	e.JSONSerializer = JSONSerializer{} // as server.go installs it
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(method, target, nil)
 	request.Host = test.hostname

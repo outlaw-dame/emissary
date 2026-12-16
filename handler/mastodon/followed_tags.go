@@ -44,11 +44,13 @@ func GetFollowedTags(serverFactory *server.Factory) func(model.Authorization, tx
 
 		limit := followedTagsLimit(t.Limit)
 
-		tagFollows, err := factory.TagFollow().QueryByUser(session, auth.UserID, queryExpression(t), option.MaxRows(limit))
+		tagFollows, err := factory.TagFollow().QueryByUser(session, auth.UserID, queryExpression(t), option.MaxRows(peekLimit(limit)))
 
 		if err != nil {
 			return nil, toot.PageInfo{}, derp.Wrap(err, location, "Querying followed tags")
 		}
+
+		tagFollows, hasMore := trimPage(tagFollows, limit, model.TagFollow.GetRank)
 
 		result := make([]object.Tag, len(tagFollows))
 		dates := make([]int64, len(tagFollows))
@@ -59,6 +61,6 @@ func GetFollowedTags(serverFactory *server.Factory) func(model.Authorization, tx
 		}
 
 		// A cursor is the follow's creation time, which is all the query compares
-		return result, datePageInfo(dates, limit), nil
+		return result, datePageInfo(dates, hasMore), nil
 	}
 }

@@ -42,10 +42,14 @@ func TestFetchRemoteReactors_ReadsAndRebuildsTheOtherServersList(t *testing.T) {
 	gina := accounts[0]
 	require.Equal(t, "Gina@"+host, gina.Acct, "an account on the post's own server gets that server's domain")
 	require.Equal(t, model.EncodeRemoteAccountID("https://fosstodon.org/@Gina"), gina.ID)
-	require.Equal(t, "Gina G", gina.DisplayName, "markup is stripped from names")
+	require.Equal(t, "Gina <b>G</b>", gina.DisplayName, "a name is plain text, so it is kept as sent and the client escapes it")
 	require.Equal(t, "https://cdn.example.com/g.png", gina.Avatar)
 	require.Equal(t, "", gina.Header, "an address that is not a web address is dropped")
-	require.NotContains(t, gina.Note, "<script")
+
+	// The text is cleaned once, when the response is written, so the rebuilt account still holds what was sent
+	require.Contains(t, gina.Note, "<script")
+	written := sanitizeEntity(gina, "").(object.Account)
+	require.Equal(t, "<p>hi</p>", written.Note)
 
 	require.Equal(t, "ElyseMGrasso@wandering.shop", accounts[1].Acct, "a full handle is kept as it is")
 }

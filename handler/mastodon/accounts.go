@@ -3,7 +3,6 @@ package mastodon
 import (
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -543,7 +542,7 @@ func GetAccount_Statuses(serverFactory *server.Factory) func(model.Authorization
 
 		limit := pageLimit(t.Limit)
 
-		streams, statuses, err := collectFiltered(int(limit),
+		streams, statuses, next, err := collectFiltered(int(limit),
 			func(before int64) ([]model.Stream, error) {
 
 				batch := criteria
@@ -566,14 +565,7 @@ func GetAccount_Statuses(serverFactory *server.Factory) func(model.Authorization
 
 		// QueryByUser filters and sorts on createDate, so the paging cursors must be
 		// createDate too -- Stream.GetRank() is its "rank", which getPageInfo would use.
-		pageInfo := toot.PageInfo{}
-
-		if length := len(streams); length > 0 {
-			pageInfo.MaxID = strconv.FormatInt(streams[length-1].CreateDate, 10)
-			pageInfo.MinID = strconv.FormatInt(streams[0].CreateDate, 10)
-		}
-
-		return statuses, pageInfo, nil
+		return statuses, streamPageInfo(streams, next), nil
 	}
 }
 
@@ -689,18 +681,20 @@ func accountStatusesFromNewsFeed(factory *service.Factory, session data.Session,
 		originTypes = append(originTypes, model.OriginTypeReply)
 	}
 
+	limit := pageLimit(t.Limit)
 	criteria := queryExpressionByField(t, "rank").
 		AndEqual("origin.url", accountURL).
 		And(exp.In("origin.type", originTypes))
 
-	newsItems, err := factory.NewsFeed().QueryByUserID(session, auth.UserID, criteria, option.SortDesc("rank"), option.MaxRows(pageLimit(t.Limit)))
+	newsItems, err := factory.NewsFeed().QueryByUserID(session, auth.UserID, criteria, option.SortDesc("rank"), option.MaxRows(peekLimit(limit)))
 
 	if err != nil {
 		return nil, toot.PageInfo{}, derp.Wrap(err, location, "Querying news feed", accountURL)
 	}
 
 	// Paging cursors come from the full page, so filtering below can't stall the client
-	pageInfo := getPageInfo(newsItems)
+	newsItems, hasMore := trimPage(newsItems, limit, model.NewsItem.GetRank)
+	pageInfo := getPageInfo(newsItems, hasMore)
 	statuses := newsItemsToPosts(factory, session, auth, newsItems)
 
 	if t.OnlyMedia {

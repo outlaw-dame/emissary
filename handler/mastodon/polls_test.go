@@ -110,7 +110,7 @@ func TestNullHiddenPollCounts(t *testing.T) {
 		},
 	}
 
-	encoded, err := marshalJSON(object.Status{ID: "1", Poll: &poll})
+	encoded, err := marshalJSON(object.Status{ID: "1", Poll: &poll}, "")
 	require.NoError(t, err)
 	require.Contains(t, string(encoded), `{"title":"a","votes_count":null}`)
 	require.Contains(t, string(encoded), `{"title":"b","votes_count":11}`)

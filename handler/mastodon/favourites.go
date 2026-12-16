@@ -44,11 +44,13 @@ func GetFavourites(serverFactory *server.Factory) func(model.Authorization, txn.
 		}
 
 		limit := pageLimit(t.Limit)
-		responses, err := factory.Response().QueryByUserAndDate(session, auth.UserID, vocab.ActivityTypeLike, maxDate, int(limit))
+		responses, err := factory.Response().QueryByUserAndDate(session, auth.UserID, vocab.ActivityTypeLike, maxDate, int(peekLimit(limit)))
 
 		if err != nil {
 			return nil, toot.PageInfo{}, derp.Wrap(err, location, "Querying favourites")
 		}
+
+		responses, hasMore := trimPage(responses, limit, responseDate)
 
 		// A Response only stores the post's URL, so look each one up in the news
 		// feed. A favourite with no NewsItem has nothing to render; skip it.
@@ -78,7 +80,7 @@ func GetFavourites(serverFactory *server.Factory) func(model.Authorization, txn.
 			dates[index] = response.CreateDate
 		}
 
-		pageInfo := datePageInfo(dates, limit)
+		pageInfo := datePageInfo(dates, hasMore)
 
 		return newsItemsToPosts(factory, session, auth, newsItems), pageInfo, nil
 	}

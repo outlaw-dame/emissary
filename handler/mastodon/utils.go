@@ -59,31 +59,97 @@ func pageLimit(limit int64) int64 {
 	return limit
 }
 
-// getPageInfo uses the GetRank() interface method to calclate
-// the MaxID and MinID values for a slice of tootGetters
-func getPageInfo[In rankGetter](slice []In) toot.PageInfo {
+// peekLimit is how many rows to ask the database for when a page holds limit rows: one extra, so the
+// caller can tell whether anything older exists without guessing from the page being full.
+func peekLimit(limit int64) int64 {
+	return pageCap(limit) + 1
+}
+
+// pageCap keeps a page size at zero or above
+func pageCap(limit int64) int64 {
+
+	if limit < 0 {
+		return 0
+	}
+
+	return limit
+}
+
+// trimPage cuts a page read with peekLimit back to limit rows.  The second value is TRUE when the extra
+// row was there, which means an older page exists.
+//
+// rank returns the value the page's cursor is made from (see getPageInfo and datePageInfo).
+//
+// A cursor is a rank (usually a create date) and the next page asks for rows strictly below it.  When the
+// extra row has the same rank as the last row of the page, that page would send the client past the extra
+// row and it would never be seen.  So the rows that share the extra row's rank leave the page too, and the
+// next page, which starts below the rank of the row before them, brings them all.  The page can then be
+// shorter than limit.  Only when every row on the page shares one rank is the page left whole, since there
+// is no row to start the next page from.
+func trimPage[T any](items []T, limit int64, rank func(T) int64) ([]T, bool) {
+
+	limit = pageCap(limit)
+
+	// The result is never nil, so callers can index it without a check of their own
+	if items == nil {
+		return []T{}, false
+	}
+
+	if int64(len(items)) <= limit {
+		return items, false
+	}
+
+	end := int(limit)
+
+	if end > 0 {
+		tied := rank(items[end])
+
+		for end > 0 && rank(items[end-1]) == tied {
+			end--
+		}
+
+		if end == 0 {
+			end = int(limit)
+		}
+	}
+
+	return items[:end], true
+}
+
+// responseDate is the cursor of a page of Responses: when each was made
+func responseDate(response model.Response) int64 {
+	return response.CreateDate
+}
+
+// getPageInfo uses the GetRank() interface method to calculate the MaxID and MinID values for a slice
+// of rankGetters.  MaxID (the "next" link) is only set when hasMore says older rows exist, so a page that
+// ends exactly on the last row does not send the client off to fetch an empty one.
+func getPageInfo[In rankGetter](slice []In, hasMore bool) toot.PageInfo {
 
 	result := toot.PageInfo{}
 
 	if length := len(slice); length > 0 {
 		last := length - 1
-		result.MaxID = strconv.FormatInt(slice[last].GetRank(), 10)
 		result.MinID = strconv.FormatInt(slice[0].GetRank(), 10)
+
+		if hasMore {
+			result.MaxID = strconv.FormatInt(slice[last].GetRank(), 10)
+		}
 	}
 
 	return result
 }
 
 // datePageInfo builds paging cursors from the create dates of a newest-first page of records. The
-// next page is offered only when the page came back full, since a short page is the end of the list.
-func datePageInfo(dates []int64, limit int64) toot.PageInfo {
+// next page is offered only when hasMore says older records exist.
+func datePageInfo(dates []int64, hasMore bool) toot.PageInfo {
 
 	result := toot.PageInfo{}
 
 	if length := len(dates); length > 0 {
 		result.MinID = strconv.FormatInt(dates[0], 10)
 
-		if int64(length) >= limit {
+		if hasMore {
 			result.MaxID = strconv.FormatInt(dates[length-1], 10)
 		}
 	}

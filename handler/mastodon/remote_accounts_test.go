@@ -121,18 +121,18 @@ func TestCollectActorURLs_ReadsItemsHeldInsideTheCollection(t *testing.T) {
 	require.Equal(t, "", next)
 }
 
-// TestDatePageInfo_OffersTheNextPageOnlyWhenFull confirms a full page links onward and a short page ends the list.
-func TestDatePageInfo_OffersTheNextPageOnlyWhenFull(t *testing.T) {
+// TestDatePageInfo_OffersTheNextPageOnlyWhenMore confirms the next link follows hasMore.
+func TestDatePageInfo_OffersTheNextPageOnlyWhenMore(t *testing.T) {
 
-	full := datePageInfo([]int64{300, 200, 100}, 3)
+	full := datePageInfo([]int64{300, 200, 100}, true)
 	require.Equal(t, "300", full.MinID)
 	require.Equal(t, "100", full.MaxID)
 
-	short := datePageInfo([]int64{300, 200}, 3)
+	short := datePageInfo([]int64{300, 200}, false)
 	require.Equal(t, "300", short.MinID)
 	require.Equal(t, "", short.MaxID, "a short page is the end of the list")
 
-	empty := datePageInfo([]int64{}, 3)
+	empty := datePageInfo([]int64{}, false)
 	require.Equal(t, "", empty.MinID)
 	require.Equal(t, "", empty.MaxID)
 }

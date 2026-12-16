@@ -64,11 +64,13 @@ func listReactors(serverFactory *server.Factory, auth model.Authorization, host 
 		maxDate = parsed
 	}
 
-	responses, err := factory.Response().QueryByObjectAndDate(session, postURL, responseType, maxDate, reactorLimit(limit))
+	responses, err := factory.Response().QueryByObjectAndDate(session, postURL, responseType, maxDate, int(peekLimit(int64(reactorLimit(limit)))))
 
 	if err != nil {
 		return nil, toot.PageInfo{}, derp.Wrap(err, location, "Querying responses", postURL)
 	}
+
+	responses, hasMore := trimPage(responses, int64(reactorLimit(limit)), responseDate)
 
 	actors := make([]actorRef, 0, len(responses))
 	seen := make(map[string]bool, len(responses))
@@ -83,12 +85,13 @@ func listReactors(serverFactory *server.Factory, auth model.Authorization, host 
 		actors = append(actors, actorRef{url: response.Actor, since: time.UnixMilli(response.CreateDate)})
 	}
 
-	pageInfo := toot.PageInfo{}
+	dates := make([]int64, len(responses))
 
-	if length := len(responses); length > 0 {
-		pageInfo.MaxID = strconv.FormatInt(responses[length-1].CreateDate, 10)
-		pageInfo.MinID = strconv.FormatInt(responses[0].CreateDate, 10)
+	for index, response := range responses {
+		dates[index] = response.CreateDate
 	}
+
+	pageInfo := datePageInfo(dates, hasMore)
 
 	accounts := actorsToAccounts(factory, session, auth, actors)
 

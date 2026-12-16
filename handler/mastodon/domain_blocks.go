@@ -48,7 +48,7 @@ func GetDomainBlocks(serverFactory *server.Factory) func(model.Authorization, tx
 			return rule.Trigger
 		})
 
-		return result, getPageInfo(rules), nil
+		return result, getPageInfo(rules, false), nil
 	}
 }
 

@@ -63,7 +63,7 @@ func GetEmissaryTimeline_Home(serverFactory *server.Factory) echo.HandlerFunc {
 		defer cancel()
 
 		pager := homePager(ctx)
-		newsItems, err := queryHomeNewsItems(factory, session, auth, pager)
+		newsItems, hasMore, err := queryHomeNewsItems(factory, session, auth, pager)
 
 		if err != nil {
 			return derp.Wrap(err, location, "Retrieving newsItems", auth.UserID)
@@ -82,7 +82,7 @@ func GetEmissaryTimeline_Home(serverFactory *server.Factory) echo.HandlerFunc {
 			result[index] = homeEntry{Status: statuses[index], Collection: labels[index]}
 		}
 
-		setPageLinkHeader(ctx, getPageInfo(newsItems))
+		setPageLinkHeader(ctx, getPageInfo(newsItems, hasMore))
 
 		return ctx.JSON(http.StatusOK, result)
 	}
