@@ -1,0 +1,398 @@
+package convert
+
+import (
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/microcosm-cc/bluemonday"
+	"golang.org/x/net/html"
+)
+
+// The limits below keep the cost of cleaning one value bounded no matter what a remote
+// server sends.  Anything past them is cut off, not rejected, so one oversized post
+// cannot break a whole timeline.
+const (
+	// MastodonMaxHTML is the most bytes of markup kept from one HTML field
+	MastodonMaxHTML = 256 * 1024
+
+	// MastodonMaxBio is the most bytes kept from an account's note.  Mastodon allows 500 characters,
+	// and the same author's note is cleaned again for every post on a page, so this is far lower
+	// than MastodonMaxHTML.
+	MastodonMaxBio = 32 * 1024
+
+	// MastodonMaxField is the most bytes kept from one value in an account's profile fields
+	MastodonMaxField = 8 * 1024
+
+	// MastodonMaxText is the most bytes kept from one plain text field
+	MastodonMaxText = 16 * 1024
+
+	// MastodonMaxDepth is how deeply markup may nest.  Deeper markup is only ever an attack
+	// on a client's HTML renderer, so it is flattened to plain text.
+	MastodonMaxDepth = 64
+)
+
+// Mastodon's own allowlist for the classes it keeps: microformats, plus the few words it uses itself
+const mastodonClassName = `(?:(?:h|p|u|dt|e)-[a-z0-9-]+|mention|hashtag|ellipsis|invisible|quote-inline)`
+
+var (
+	mastodonClasses = regexp.MustCompile(`^` + mastodonClassName + `(?: ` + mastodonClassName + `)*$`)
+	mastodonDigits  = regexp.MustCompile(`^[0-9]{1,9}$`)
+	mastodonNo      = regexp.MustCompile(`^(?:no|yes)$`)
+
+	// Mastodon has no headings, and shows one as a bold paragraph
+	headingOpen  = regexp.MustCompile(`(?i)<h[1-6](?:\s[^>]*)?>`)
+	headingClose = regexp.MustCompile(`(?i)</h[1-6]\s*>`)
+
+	// Block elements that the policy removes.  Without a separator, the text of two neighbors runs together.
+	blockTag = regexp.MustCompile(`(?i)<(/?)(div|section|article|aside|header|footer|nav|main|figure|figcaption|table|caption|thead|tbody|tfoot|tr|td|th|dl|dt|dd|form|fieldset|address|details|summary|center|hr|h[1-6])(?:[\s/](?:[^>"']|"[^"]*"|'[^']*')*)?>`)
+
+	// Blurhash text is base 83, and a real one is between 6 and about 170 characters
+	blurhashPattern = regexp.MustCompile(`^[0-9A-Za-z#$%*+,\-.:;=?@\[\]^_{|}~]{6,200}$`)
+
+	// The policy is built once and shared.  A bluemonday policy is safe for concurrent use.
+	mastodonPolicy = sync.OnceValue(newMastodonPolicy)
+	textPolicy     = sync.OnceValue(bluemonday.StrictPolicy)
+)
+
+// newMastodonPolicy builds the same allowlist that Mastodon applies to remote posts (its
+// MASTODON_STRICT config): basic text markup and links, and nothing that can run code or load
+// something on its own.
+func newMastodonPolicy() *bluemonday.Policy {
+
+	policy := bluemonday.NewPolicy()
+
+	policy.AllowElements("p", "br", "span", "a", "abbr", "del", "s", "pre", "blockquote", "code", "b", "strong", "u", "i", "em", "ul", "ol", "li", "ruby", "rt", "rp")
+
+	policy.AllowAttrs("href").OnElements("a")
+	policy.AllowAttrs("rel").Matching(bluemonday.SpaceSeparatedTokens).OnElements("a")
+	policy.AllowAttrs("class").Matching(mastodonClasses).OnElements("a", "span")
+	policy.AllowAttrs("translate").Matching(mastodonNo).OnElements("a", "span")
+	policy.AllowAttrs("title").OnElements("abbr")
+	policy.AllowAttrs("cite").OnElements("blockquote")
+	policy.AllowAttrs("start").Matching(mastodonDigits).OnElements("ol")
+	policy.AllowAttrs("reversed").Matching(regexp.MustCompile(`^(?:|reversed)$`)).OnElements("ol")
+	policy.AllowAttrs("value").Matching(mastodonDigits).OnElements("li")
+
+	// Links must be absolute and use a safe scheme.  No javascript:, data: or vbscript: URL gets through.
+	policy.AllowURLSchemes("http", "https", "mailto")
+	policy.AllowRelativeURLs(false)
+
+	// Every link is marked as untrusted.  A rel of "tag" or "me" is kept and these are added to it.
+	policy.RequireNoFollowOnLinks(true)
+	policy.RequireNoReferrerOnLinks(true)
+	policy.AddTargetBlankToFullyQualifiedLinks(true)
+
+	// Drop the contents of these elements, not just their tags
+	policy.SkipElementsContent("script", "style", "svg", "math", "template", "textarea", "title", "head", "iframe", "object", "embed", "noscript", "select", "option")
+
+	return policy
+}
+
+// MastodonHTML cleans markup from another server so that it is safe to hand to a Mastodon client.
+// It keeps the allowlist that Mastodon uses (paragraphs, line breaks, links, mentions and hashtags,
+// basic formatting), turns headings into bold paragraphs as Mastodon does, and removes everything else, including scripts, styles, forms, frames, event
+// attributes and unsafe URLs.  Input is capped at MastodonMaxHTML bytes and nesting at
+// MastodonMaxDepth levels, so the work done for one value stays bounded.
+func MastodonHTML(value string) string {
+	return MastodonHTMLLimit(value, MastodonMaxHTML)
+}
+
+// MastodonHTMLLimit is MastodonHTML with a smaller cap on the input, for fields that Mastodon itself keeps short
+func MastodonHTMLLimit(value string, limit int) string {
+
+	if value == "" {
+		return ""
+	}
+
+	value = cleanRunes(truncate(value, min(limit, MastodonMaxHTML)))
+
+	if strings.Contains(value, "<h") || strings.Contains(value, "<H") {
+		value = headingClose.ReplaceAllString(headingOpen.ReplaceAllString(value, "<p><strong>"), "</strong></p>")
+	}
+
+	// The separators are marks until the policy has run, since a space or a <br> put in earlier could
+	// be doubled or sit next to a real one.  cleanRunes has already dropped any mark typed into the input,
+	// and a mark written as an entity (&#xE001;) is dropped here, so only the marks made below can exist.
+	separated := false
+
+	if strings.Contains(value, "<") {
+
+		if blockTag.MatchString(value) {
+			separated = true
+			value = blockTag.ReplaceAllStringFunc(privateEntity.ReplaceAllStringFunc(value, dropPrivateEntity), blockSeparator)
+		}
+	}
+
+	result := mastodonPolicy().Sanitize(value)
+
+	if markupDepth(result) > MastodonMaxDepth {
+		result = "<p>" + textPolicy().Sanitize(value) + "</p>"
+	}
+
+	if separated {
+		result = trimBreaks(separatorRun.ReplaceAllStringFunc(encodedMark.ReplaceAllString(result, ""), resolveSeparator))
+	}
+
+	// Numeric entities (&#1;, &#x202e;) decode while the markup is parsed, so this must run after
+	return cleanRunes(result)
+}
+
+// The marks that stand in for a removed block element until the policy has run: a space, and a line break
+const (
+	spaceMark = "\uE000"
+	breakMark = "\uE001"
+)
+
+var (
+	separatorRun = regexp.MustCompile(` *[` + spaceMark + breakMark + `][` + spaceMark + breakMark + ` ]*`)
+
+	// privateEntity is a numeric character reference, which the HTML parser turns into a character
+	privateEntity = regexp.MustCompile(`&#(?:[xX][0-9a-fA-F]+|[0-9]+);?`)
+
+	// encodedMark is a mark that a block tag typed inside an attribute value left in a link, after the
+	// policy percent-encoded it
+	encodedMark = regexp.MustCompile(`(?i)%EE%80%8[01]`)
+)
+
+// dropPrivateEntity removes a numeric character reference that would become a private-use character
+func dropPrivateEntity(reference string) string {
+
+	digits := strings.TrimSuffix(reference[2:], ";")
+	base := 10
+
+	if digits[0] == 'x' || digits[0] == 'X' {
+		digits, base = digits[1:], 16
+	}
+
+	if number, err := strconv.ParseUint(digits, base, 32); err == nil && number >= privateUseStart && number <= privateUseEnd {
+		return ""
+	}
+
+	return reference
+}
+
+// isPrivateUse is TRUE for the private-use area of the basic plane, where the separator marks live.  Nothing a
+// post needs is there (it holds icon fonts and the like), and removing it keeps the marks unforgeable.
+func isPrivateUse(char rune) bool {
+	return char >= privateUseStart && char <= privateUseEnd
+}
+
+const (
+	privateUseStart = 0xE000
+	privateUseEnd   = 0xF8FF
+)
+
+// blockSeparator returns the mark that stands in for a block element's tag when the element is removed.
+// Text on each side of a closing tag is kept apart by a line break (a space for table cells), and an
+// opening tag leaves a space, so "a<div>b</div>" does not read "ab".
+func blockSeparator(tag string) string {
+
+	name := strings.ToLower(strings.TrimLeft(tag, "</"))
+	closing := strings.HasPrefix(tag, "</")
+
+	switch {
+	case !closing && !strings.HasPrefix(name, "hr"):
+		return spaceMark
+	case strings.HasPrefix(name, "td"), strings.HasPrefix(name, "th"):
+		return spaceMark
+	}
+
+	return breakMark
+}
+
+// resolveSeparator turns a run of marks (and the spaces around them) into one line break when the run
+// holds a break mark, and into one space otherwise
+func resolveSeparator(run string) string {
+
+	if strings.Contains(run, breakMark) {
+		return "<br>"
+	}
+
+	return " "
+}
+
+// trimBreaks removes the line breaks and spaces that separators leave at either end of a value
+func trimBreaks(value string) string {
+
+	for {
+		trimmed := strings.TrimSpace(value)
+		trimmed = strings.TrimPrefix(trimmed, "<br>")
+		trimmed = strings.TrimSuffix(trimmed, "<br>")
+
+		if trimmed == value {
+			return value
+		}
+
+		value = trimmed
+	}
+}
+
+// MastodonText cleans a value that Mastodon treats as plain text (display names, content warnings,
+// alt text, poll options, and so on).  Control and bidirectional override characters are dropped
+// and the length is capped.  The value is not parsed as markup and not escaped: it is text, so
+// "a<b" and "AT&copy" keep their characters, and the client escapes what it shows, as Mastodon's
+// own clients do.
+func MastodonText(value string) string {
+	return cleanRunes(truncate(value, MastodonMaxText))
+}
+
+// MastodonString cleans a string of unknown kind with the rules of MastodonText and a larger cap.
+// It is for values that are written to the API without a field of their own here.
+func MastodonString(value string) string {
+	return cleanRunes(truncate(value, MastodonMaxHTML))
+}
+
+// MastodonBlurhash returns the value if it can be a blurhash, and an empty string for anything else
+func MastodonBlurhash(value string) string {
+
+	if blurhashPattern.MatchString(value) {
+		return value
+	}
+
+	return ""
+}
+
+// MastodonURL returns the value if it is an absolute web address, and an empty string for anything else.
+// It needs the scheme http or https and a host, and it has no user name or password.  A scheme such
+// as javascript: or data: is never passed along.
+func MastodonURL(value string) string {
+
+	if value == "" {
+		return ""
+	}
+
+	if len(value) > 2048 || strings.ContainsFunc(value, isUnsafeURLRune) {
+		return ""
+	}
+
+	parsed, err := url.Parse(value)
+
+	if err != nil {
+		return ""
+	}
+
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https":
+		if parsed.Hostname() != "" && parsed.User == nil {
+			return value
+		}
+	}
+
+	return ""
+}
+
+// isUnsafeURLRune is TRUE for characters that never belong in a web address: controls and bidi marks
+func isUnsafeURLRune(char rune) bool {
+	return unicode.IsControl(char) || isBidi(char) || char == 0xFEFF
+}
+
+// truncate cuts a string to at most limit bytes without splitting a character
+func truncate(value string, limit int) string {
+
+	if len(value) <= limit {
+		return value
+	}
+
+	for limit > 0 && !utf8.RuneStart(value[limit]) {
+		limit--
+	}
+
+	return value[:limit]
+}
+
+// cleanRunes replaces invalid UTF-8 and drops control characters (null bytes included).  Line
+// breaks and tabs are kept.
+func cleanRunes(value string) string {
+
+	clean := true
+
+	for _, char := range value {
+		if char == utf8.RuneError || isStripped(char) {
+			clean = false
+			break
+		}
+	}
+
+	if clean {
+		return value
+	}
+
+	var builder strings.Builder
+	builder.Grow(len(value))
+
+	for _, char := range strings.ToValidUTF8(value, "") {
+		if !isStripped(char) {
+			builder.WriteRune(char)
+		}
+	}
+
+	return builder.String()
+}
+
+// isStripped returns TRUE for characters that no post needs: C0 and C1 controls, bidi overrides, the
+// private-use area, and the byte-order and non-character code points.
+func isStripped(char rune) bool {
+
+	if char == '\n' || char == '\t' || char == '\r' {
+		return false
+	}
+
+	return unicode.IsControl(char) || isBidi(char) || isPrivateUse(char) || char == 0xFFFE || char == 0xFFFF || char == 0xFEFF
+}
+
+// isBidi is TRUE for the characters that reorder the text around them: the embeddings and overrides
+// (U+202A to U+202E) and the isolates (U+2066 to U+2069).  They can make "evil.exe" read as
+// "exe.live" in a name or a link.  The joiners (ZWJ, ZWNJ) and variation selectors are not here, so
+// emoji sequences and Persian and Indic names stay whole.
+func isBidi(char rune) bool {
+	return (char >= 0x202A && char <= 0x202E) || (char >= 0x2066 && char <= 0x2069)
+}
+
+// markupDepth returns the deepest element nesting in markup that the policy has already cleaned.
+// It follows the way a browser builds the tree: a closing tag closes the nearest open element of the
+// same name and is ignored when there is none, so a run of stray closing tags cannot hide the
+// nesting that follows them.  It stops counting as soon as the limit is passed.
+func markupDepth(markup string) int {
+
+	tokens := html.NewTokenizer(strings.NewReader(markup))
+	open := make([]string, 0, MastodonMaxDepth+1)
+	deepest := 0
+
+	for {
+		switch tokens.Next() {
+
+		case html.ErrorToken:
+			return deepest
+
+		case html.StartTagToken:
+			name, _ := tokens.TagName()
+
+			if string(name) == "br" {
+				continue
+			}
+
+			open = append(open, string(name))
+
+			deepest = max(deepest, len(open))
+
+			if deepest > MastodonMaxDepth {
+				return deepest
+			}
+
+		case html.EndTagToken:
+			name, _ := tokens.TagName()
+
+			for index := len(open) - 1; index >= 0; index-- {
+				if open[index] == string(name) {
+					open = open[:index]
+					break
+				}
+			}
+		}
+	}
+}

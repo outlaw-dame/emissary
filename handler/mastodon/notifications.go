@@ -48,13 +48,16 @@ func GetNotifications(serverFactory *server.Factory) func(model.Authorization, t
 		criteria := queryExpressionWithCursors(t, "createDate", notificationCursor(factory, session, auth.UserID)).AndIn("type", mastodonVisibleNotificationTypes())
 		criteria = withNotificationTypeFilters(criteria, t.Types, t.ExcludeTypes)
 
-		notifications, err := factory.Notification().QueryByUserID(session, auth.UserID, criteria, option.MaxRows(pageLimit(t.Limit)))
+		limit := pageLimit(t.Limit)
+		notifications, err := factory.Notification().QueryByUserID(session, auth.UserID, criteria, option.MaxRows(peekLimit(limit)))
 
 		if err != nil {
 			return []object.Notification{}, toot.PageInfo{}, derp.Wrap(err, location, "Querying notifications")
 		}
 
-		return notificationsToToots(factory, session, auth, notifications), getPageInfo(notifications), nil
+		notifications, hasMore := trimPage(notifications, limit, model.Notification.GetRank)
+
+		return notificationsToToots(factory, session, auth, notifications), getPageInfo(notifications, hasMore), nil
 	}
 }
 

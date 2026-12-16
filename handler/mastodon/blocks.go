@@ -1,7 +1,6 @@
 package mastodon
 
 import (
-	"strconv"
 	"sync"
 	"time"
 
@@ -36,18 +35,21 @@ func listActorRuleAccounts(serverFactory *server.Factory, auth model.Authorizati
 
 	defer cancel()
 
-	rules, err := factory.Rule().QueryActorRulesByAction(session, auth.UserID, action, queryExpression(pager), option.MaxRows(pageLimit(limit)))
+	limit = pageLimit(limit)
+	rules, err := factory.Rule().QueryActorRulesByAction(session, auth.UserID, action, queryExpression(pager), option.MaxRows(peekLimit(limit)))
 
 	if err != nil {
 		return nil, toot.PageInfo{}, derp.Wrap(err, location, "Querying rules")
 	}
 
-	pageInfo := toot.PageInfo{}
+	rules, hasMore := trimPage(rules, limit, model.Rule.GetRank)
+	dates := make([]int64, len(rules))
 
-	if length := len(rules); length > 0 {
-		pageInfo.MaxID = strconv.FormatInt(rules[length-1].CreateDate, 10)
-		pageInfo.MinID = strconv.FormatInt(rules[0].CreateDate, 10)
+	for index, rule := range rules {
+		dates[index] = rule.CreateDate
 	}
+
+	pageInfo := datePageInfo(dates, hasMore)
 
 	return ruleActorsToAccounts(factory, session, auth, rules), pageInfo, nil
 }

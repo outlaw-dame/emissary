@@ -35,7 +35,7 @@ func TestStreamingToken(t *testing.T) {
 // TestNewStreamingEvent confirms the payload is a JSON string that decodes to the entity
 func TestNewStreamingEvent(t *testing.T) {
 
-	event, err := newStreamingEvent(streamUser, "update", map[string]string{"id": "123"})
+	event, err := newStreamingEvent("", streamUser, "update", map[string]string{"id": "123"})
 	require.NoError(t, err)
 
 	encoded, err := json.Marshal(event)

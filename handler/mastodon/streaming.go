@@ -203,7 +203,7 @@ func streamingEventsForMessage(factory *service.Factory, session data.Session, a
 			return nil
 		}
 
-		return appendStreamingEvent(nil, streamUser, "update", statuses[0])
+		return appendStreamingEvent(nil, factory.Host(), streamUser, "update", statuses[0])
 
 	case realtime.TopicNotification:
 
@@ -232,7 +232,7 @@ func streamingEventsForMessage(factory *service.Factory, session data.Session, a
 		var events []streamingEvent
 
 		if notificationStream != "" {
-			events = appendStreamingEvent(events, notificationStream, "notification", notificationToToot(factory, session, auth, notification))
+			events = appendStreamingEvent(events, factory.Host(), notificationStream, "notification", notificationToToot(factory, session, auth, notification))
 		}
 
 		if wantsConversation && notification.Type == model.NotificationTypeDirect && notification.Subtype != model.NotificationSubtypeMLS {
@@ -278,13 +278,13 @@ func appendConversationEvent(events []streamingEvent, factory *service.Factory, 
 		return events
 	}
 
-	return appendStreamingEvent(events, streamDirect, "conversation", conversation)
+	return appendStreamingEvent(events, factory.Host(), streamDirect, "conversation", conversation)
 }
 
 // appendStreamingEvent encodes an entity as an event and adds it to the list, reporting and skipping one that fails to encode
-func appendStreamingEvent(events []streamingEvent, stream string, name string, entity any) []streamingEvent {
+func appendStreamingEvent(events []streamingEvent, host string, stream string, name string, entity any) []streamingEvent {
 
-	event, err := newStreamingEvent(stream, name, entity)
+	event, err := newStreamingEvent(host, stream, name, entity)
 
 	if err != nil {
 		derp.Report(err)
@@ -317,9 +317,9 @@ type streamingEvent struct {
 }
 
 // newStreamingEvent encodes an entity into a streamingEvent for the named stream
-func newStreamingEvent(stream string, event string, entity any) (streamingEvent, error) {
+func newStreamingEvent(host string, stream string, event string, entity any) (streamingEvent, error) {
 
-	payload, err := marshalJSON(entity)
+	payload, err := marshalJSON(entity, host)
 
 	if err != nil {
 		return streamingEvent{}, derp.Wrap(err, "handler.mastodon.newStreamingEvent", "Encoding payload", event)

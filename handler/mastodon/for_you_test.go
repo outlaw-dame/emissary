@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/EmissarySocial/emissary/model"
+	"github.com/benpate/toot/object"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
@@ -353,21 +354,29 @@ func TestReasonFor(t *testing.T) {
 		item     model.NewsItem
 		expected forYouReason
 	}{
-		{"html", item(model.OriginTypePrimary, `<img src=x onerror=alert(1)>Mara <b>O</b>`, nil), forYouReason{"following", "From Mara O, who you follow", "Mara O"}},
-		{"script", item(model.OriginTypeAnnounce, `<script>alert(1)</script>Theo`, nil), forYouReason{"boost", "Boosted by Theo", "Theo"}},
+		// A label is plain text, like a Mastodon display name: it is not parsed, escaped or unescaped, and the client shows it as text
+		{"markup is text", item(model.OriginTypePrimary, `<img src=x onerror=alert(1)>Mara <b>O</b>`, nil), forYouReason{"following", "From <img src=x onerror=alert(1)>Mara <b>O</b>, who you follow", "<img src=x onerror=alert(1)>Mara <b>O</b>"}},
 		{"ampersand", item(model.OriginTypeLike, "Tom & Jerry", nil), forYouReason{"reaction", "Liked by Tom & Jerry", "Tom & Jerry"}},
+		{"entity is not decoded", item(model.OriginTypeLike, "Tom &amp; Jerry", nil), forYouReason{"reaction", "Liked by Tom &amp; Jerry", "Tom &amp; Jerry"}},
+		{"quotes", item(model.OriginTypeAnnounce, `Dana "D" O'Neil`, nil), forYouReason{"boost", `Boosted by Dana "D" O'Neil`, `Dana "D" O'Neil`}},
+		{"zero width space and byte order mark", item(model.OriginTypePrimary, "Ma\u200Bra\uFEFF Ok\u200Bafor", nil), forYouReason{"following", "From Mara Okafor, who you follow", "Mara Okafor"}},
+		{"direction marks", item(model.OriginTypePrimary, "Ma\u200Era\u200F\u061C", nil), forYouReason{"following", "From Mara, who you follow", "Mara"}},
+		{"emoji joined by zero width joiners", item(model.OriginTypeAnnounce, "Fam \U0001F468\u200D\U0001F469\u200D\U0001F467", nil), forYouReason{"boost", "Boosted by Fam \U0001F468\u200D\U0001F469\u200D\U0001F467", "Fam \U0001F468\u200D\U0001F469\u200D\U0001F467"}},
+		{"variation selector", item(model.OriginTypeAnnounce, "Heart \u2764\uFE0F", nil), forYouReason{"boost", "Boosted by Heart \u2764\uFE0F", "Heart \u2764\uFE0F"}},
+		{"persian name with a non-joiner", item(model.OriginTypePrimary, "\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645", nil), forYouReason{"following", "From \u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645, who you follow", "\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645"}},
+		{"devanagari with a joiner", item(model.OriginTypePrimary, "\u0915\u094D\u200D\u0937", nil), forYouReason{"following", "From \u0915\u094D\u200D\u0937, who you follow", "\u0915\u094D\u200D\u0937"}},
 		{"right to left override", item(model.OriginTypePrimary, "Mara\u202Eevil\u202C \u2066x\u2069", nil), forYouReason{"following", "From Maraevil x, who you follow", "Maraevil x"}},
 		{"control characters", item(model.OriginTypePrimary, "Ma\x00ra\x07\u0085\u009f  \n\t Okafor", nil), forYouReason{"following", "From Mara Okafor, who you follow", "Mara Okafor"}},
 		{"very long", item(model.OriginTypePrimary, long, nil), forYouReason{"following", "From " + long[:80] + ", who you follow", long[:80]}},
 		{"long of wide runes", item(model.OriginTypeAnnounce, strings.Repeat("é", 500), nil), forYouReason{"boost", "Boosted by " + strings.Repeat("é", 80), strings.Repeat("é", 80)}},
 		{"empty name", item(model.OriginTypePrimary, "", nil), forYouReason{"following", "From someone you follow", ""}},
-		{"only markup", item(model.OriginTypeAnnounce, "<b></b>\u202E", nil), forYouReason{"boost", "Boosted by someone you follow", ""}},
+		{"only invisible characters", item(model.OriginTypeAnnounce, "\u200B\u202E\uFEFF \x00", nil), forYouReason{"boost", "Boosted by someone you follow", ""}},
 		{"reply", item(model.OriginTypeReply, "Mara", nil), forYouReason{"following", "From Mara, who you follow", "Mara"}},
 		{"one tag", item(model.OriginTypeTag, "", []string{"writing"}), forYouReason{"tag", "From #writing, a hashtag you follow", "#writing"}},
 		{"two tags", item("", "", []string{"b", "a"}), forYouReason{"tag", "From #a and 1 other hashtag you follow", "#a"}},
 		{"three tags", item(model.OriginTypeTag, "ignored name", []string{"c", "a", "b"}), forYouReason{"tag", "From #a and 2 other hashtags you follow", "#a"}},
 		{"no tags stored", item(model.OriginTypeTag, "", nil), forYouReason{"tag", "From a hashtag you follow", ""}},
-		{"hostile tag", item(model.OriginTypeTag, "", []string{"<b>x</b>\u202E"}), forYouReason{"tag", "From #x, a hashtag you follow", "#x"}},
+		{"hostile tag", item(model.OriginTypeTag, "", []string{"x\u202E\u200B"}), forYouReason{"tag", "From #x, a hashtag you follow", "#x"}},
 	}
 
 	for _, testCase := range tests {
@@ -488,4 +497,291 @@ func TestForYou_UsesTheSharedSerializer(t *testing.T) {
 	require.Contains(t, forYou, "reason")
 	delete(forYou, "reason")
 	require.Equal(t, home, forYou)
+}
+
+// For You writes through the real serializer, so remote text is cleaned in it as it is on the home route: the
+// status (content, spoiler, links, media, author) and the reason both.  The post is a hostile one (script, an
+// onerror image, javascript: links, an author name with a direction override).
+func TestForYou_CleansRemoteContent(t *testing.T) {
+
+	test := newFollowTestServer(t)
+	alice := test.newUser(t, "alice")
+	actorURL, postURL := hostileRemote(t)
+
+	session, cancel, err := test.domain.Session(10 * time.Second)
+	require.NoError(t, err)
+	defer cancel()
+
+	newsItem := model.NewNewsItem()
+	newsItem.UserID = alice.UserID
+	newsItem.URL = postURL
+	newsItem.Origin.URL = actorURL
+	newsItem.Origin.Type = model.OriginTypePrimary
+	newsItem.Origin.Label = "Mallory\u202E\x00"
+	newsItem.PublishDate = time.Now().Unix()
+	require.NoError(t, test.domain.NewsFeed().Save(session, &newsItem, "test"))
+
+	token := test.tokenFor(t, alice, "read")
+	recorder := test.forYou(http.MethodGet, token, "")
+	body := recorder.Body.String()
+
+	requireClean(t, body)
+	require.NotContains(t, body, "<svg")
+	require.NotContains(t, body, "<style")
+
+	var entries []struct {
+		object.Status
+		Reason forYouReason `json:"reason"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &entries))
+	require.Len(t, entries, 1)
+
+	status := entries[0].Status
+	require.Regexp(t, `^<p>hello<br/?>world `, status.Content, "the post is there, cleaned, not dropped")
+	require.Equal(t, "cw", status.SpoilerText)
+	require.Equal(t, "Mallory", status.Account.DisplayName)
+	require.Len(t, status.MediaAttachments, 1)
+	require.Equal(t, "alt", status.MediaAttachments[0].Description)
+	require.Equal(t, forYouReason{Kind: "following", Label: "From Mallory, who you follow", Source: "Mallory"}, entries[0].Reason)
+
+	// And it is the same post, field for field, that the home route sends
+	decode := func(recorder *httptest.ResponseRecorder) map[string]any {
+		var list []map[string]any
+		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &list))
+		require.Len(t, list, 1)
+
+		if account, ok := list[0]["account"].(map[string]any); ok {
+			delete(account, "created_at")
+		}
+
+		return list[0]
+	}
+
+	home := decode(test.emissaryHome(token, ""))
+	forYou := decode(recorder)
+	delete(forYou, "reason")
+	require.Equal(t, home, forYou)
+}
+
+// What the user's own feed holds for private and direct posts is what For You and home both send.  A row only
+// exists for a post that was delivered to this user (a followers-only post of someone they follow, a message
+// addressed to them), and a row is read only by its owner's token.  NewsItem has no visibility of its own: the
+// post's audience comes from the post, and For You marks it the same way home does, so a client can keep it
+// out of anything it shares.
+func TestForYou_PrivatePostsAreTheOwnersAlone(t *testing.T) {
+
+	test := newFollowTestServer(t)
+	alice := test.newUser(t, "alice")
+	bob := test.newUser(t, "bob")
+
+	var base string
+
+	remote := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+
+		writer.Header().Set("Content-Type", "application/activity+json")
+
+		document := map[string]any{
+			"@context":     "https://www.w3.org/ns/activitystreams",
+			"id":           base + request.URL.Path,
+			"type":         "Note",
+			"attributedTo": base + "/users/mara",
+			"published":    "2026-09-18T09:00:00Z",
+			"content":      "<p>post</p>",
+		}
+
+		switch request.URL.Path {
+		case "/users/mara":
+			document["type"] = "Person"
+			document["preferredUsername"] = "mara"
+			document["inbox"] = base + "/users/mara/inbox"
+			document["outbox"] = base + "/users/mara/outbox"
+			delete(document, "attributedTo")
+			delete(document, "content")
+		case "/posts/public":
+			document["to"] = []string{"https://www.w3.org/ns/activitystreams#Public"}
+		case "/posts/followers":
+			document["to"] = []string{base + "/users/mara/followers"}
+		case "/posts/direct":
+			document["to"] = []string{"https://alice.example/users/alice"}
+		default:
+			writer.WriteHeader(http.StatusNotFound)
+			return
+		}
+
+		_ = json.NewEncoder(writer).Encode(document)
+	}))
+
+	t.Cleanup(remote.Close)
+	base = remote.URL
+
+	session, cancel, err := test.domain.Session(10 * time.Second)
+	require.NoError(t, err)
+	defer cancel()
+
+	var ids []string
+
+	for _, name := range []string{"public", "followers", "direct"} {
+		newsItem := model.NewNewsItem()
+		newsItem.UserID = alice.UserID
+		newsItem.URL = base + "/posts/" + name
+		newsItem.Origin.URL = base + "/users/mara"
+		newsItem.Origin.Type = model.OriginTypePrimary
+		newsItem.Origin.Label = "Mara"
+		newsItem.PublishDate = time.Now().Unix()
+		require.NoError(t, test.domain.NewsFeed().Save(session, &newsItem, "test"))
+		ids = append(ids, newsItem.NewsItemID.Hex())
+	}
+
+	aliceToken := test.tokenFor(t, alice, "read")
+
+	visibility := func(recorder *httptest.ResponseRecorder) map[string]string {
+
+		var list []struct {
+			ID         string `json:"id"`
+			Visibility string `json:"visibility"`
+		}
+
+		require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &list))
+
+		result := make(map[string]string, len(list))
+
+		for _, entry := range list {
+			result[entry.ID] = entry.Visibility
+		}
+
+		return result
+	}
+
+	forYou := visibility(test.forYou(http.MethodGet, aliceToken, ""))
+	home := visibility(test.emissaryHome(aliceToken, ""))
+
+	// The owner sees all three, marked by their audience, and home says the same
+	require.Equal(t, map[string]string{ids[0]: "public", ids[1]: "private", ids[2]: "direct"}, forYou)
+	require.Equal(t, home, forYou)
+
+	// Nobody else reads any of them: not another user's token, and not another user's cursor
+	bobToken := test.tokenFor(t, bob, "read")
+	require.JSONEq(t, `[]`, test.forYou(http.MethodGet, bobToken, "").Body.String())
+
+	for _, id := range ids {
+		recorder := test.forYou(http.MethodGet, bobToken, "max_id="+id+"&min_id="+id+"&since_id="+id)
+		require.JSONEq(t, `[]`, recorder.Body.String())
+	}
+
+	require.Equal(t, http.StatusUnauthorized, test.forYou(http.MethodGet, "", "").Code)
+}
+
+// An id of the user's own row works as a cursor: max_id pages to older rows and min_id and since_id to newer
+// ones, always without the row itself.  (Another user's id is ignored, see TestForYou_OnlyTheTokenUsersItems.)
+func TestForYou_OwnIDIsACursor(t *testing.T) {
+
+	test := newFollowTestServer(t)
+	alice := test.newUser(t, "alice")
+
+	// ids[0] is the newest
+	var ids []string
+
+	for index := 0; index < 5; index++ {
+		item := test.forYouItem(t, alice.UserID, forYouSpec{originType: model.OriginTypePrimary, label: "Mara"})
+		ids = append([]string{item.NewsItemID.Hex()}, ids...)
+	}
+
+	token := test.tokenFor(t, alice, "read")
+
+	older := forYouIDs(forYouEntries(t, test.forYou(http.MethodGet, token, "max_id="+ids[2])))
+	require.Equal(t, ids[3:], older)
+
+	for _, parameter := range []string{"min_id", "since_id"} {
+		newer := forYouIDs(forYouEntries(t, test.forYou(http.MethodGet, token, parameter+"="+ids[2])))
+		require.ElementsMatch(t, ids[:2], newer, parameter)
+	}
+
+	// The oldest row as max_id leaves nothing, and the newest as min_id leaves nothing
+	require.JSONEq(t, `[]`, test.forYou(http.MethodGet, token, "max_id="+ids[4]).Body.String())
+	require.JSONEq(t, `[]`, test.forYou(http.MethodGet, token, "min_id="+ids[0]).Body.String())
+}
+
+// Every segment sends rel="next" only when an older row exists, however the feed divides into pages.  The
+// boundary is a feed that is an exact multiple of the limit: the last page is full and has nothing behind it.
+func TestSegments_NextLinkOnlyWhenMoreExists(t *testing.T) {
+
+	test := newFollowTestServer(t)
+
+	type route struct {
+		name string
+		spec func(publication primitive.ObjectID) forYouSpec
+		get  func(token string, query string) *httptest.ResponseRecorder
+	}
+
+	person := primitive.NewObjectID()
+
+	routes := []route{
+		{
+			"for you",
+			func(primitive.ObjectID) forYouSpec {
+				return forYouSpec{originType: model.OriginTypePrimary, label: "Mara", following: person}
+			},
+			func(token string, query string) *httptest.ResponseRecorder {
+				return test.forYou(http.MethodGet, token, query)
+			},
+		},
+		{
+			"subscriptions",
+			func(publication primitive.ObjectID) forYouSpec {
+				return forYouSpec{originType: model.OriginTypePrimary, label: "Writer", following: publication, primaryIDs: []primitive.ObjectID{publication}}
+			},
+			func(token string, query string) *httptest.ResponseRecorder {
+				return test.emissaryHome(token, "segment=subscriptions&"+query)
+			},
+		},
+		{
+			"home",
+			func(primitive.ObjectID) forYouSpec {
+				return forYouSpec{originType: model.OriginTypePrimary, label: "Mara", following: person}
+			},
+			func(token string, query string) *httptest.ResponseRecorder {
+				return test.emissaryHome(token, query)
+			},
+		},
+	}
+
+	for _, route := range routes {
+		t.Run(route.name, func(t *testing.T) {
+
+			user := test.newUser(t, "reader"+strings.ReplaceAll(route.name, " ", ""))
+			publication := test.newPublicationFollowing(t, user.UserID)
+
+			for index := 0; index < 4; index++ {
+				test.forYouItem(t, user.UserID, route.spec(publication))
+			}
+
+			token := test.tokenFor(t, user, "read")
+
+			// Exactly the whole feed on one page: nothing behind it
+			recorder := route.get(token, "limit=4")
+			require.Len(t, forYouEntries(t, recorder), 4)
+			require.Empty(t, nextLink(t, recorder), "a page that ends the feed has no next link")
+
+			// One short of the feed: the fourth row is behind it
+			recorder = route.get(token, "limit=3")
+			require.Len(t, forYouEntries(t, recorder), 3)
+			query := nextLink(t, recorder)
+			require.NotEmpty(t, query)
+
+			recorder = route.get(token, query)
+			require.Len(t, forYouEntries(t, recorder), 1)
+			require.Empty(t, nextLink(t, recorder))
+
+			// Two full pages of two: the second ends the feed exactly
+			recorder = route.get(token, "limit=2")
+			require.Len(t, forYouEntries(t, recorder), 2)
+			query = nextLink(t, recorder)
+			require.NotEmpty(t, query)
+
+			recorder = route.get(token, query)
+			require.Len(t, forYouEntries(t, recorder), 2)
+			require.Empty(t, nextLink(t, recorder), "the last full page has no next link")
+		})
+	}
 }

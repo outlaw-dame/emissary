@@ -3,6 +3,7 @@ package mastodon
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
 	"regexp"
 	"strings"
 
@@ -38,10 +39,11 @@ func NullHiddenPollCounts(body []byte) []byte {
 	return hiddenPollCount.ReplaceAll(body, []byte(`"votes_count":${1}null${2}`))
 }
 
-// marshalJSON encodes a value for the Mastodon API, with hidden poll counts as null
-func marshalJSON(value any) ([]byte, error) {
+// marshalJSON encodes a value for the Mastodon API, cleaned of unsafe remote text, with hidden poll counts as null.
+// host is this server's address (see cleaner).
+func marshalJSON(value any, host string) ([]byte, error) {
 
-	result, err := json.Marshal(value)
+	result, err := json.Marshal(sanitizeEntity(value, host))
 
 	if err != nil {
 		return nil, err
@@ -55,9 +57,15 @@ func marshalJSON(value any) ([]byte, error) {
 // encoded exactly as echo's default does, streamed and untouched.
 type JSONSerializer struct {
 	echo.DefaultJSONSerializer
+
+	// Host returns the address of the domain a request was made to (e.g. "https://example.com").  It
+	// is how an account whose image link had to be dropped gets the default avatar or header back.
+	// When nil, or when it returns "", such an image is left blank.
+	Host func(request *http.Request) string
 }
 
-// Serialize encodes the value as echo does, then, on an /api/ route, nulls any hidden poll count
+// Serialize encodes the value as echo does, then, on an /api/ route, cleans remote text first and
+// nulls any hidden poll count afterwards
 func (serializer JSONSerializer) Serialize(ctx echo.Context, value any, indent string) error {
 
 	if !isMastodonAPIPath(ctx) {
@@ -71,12 +79,22 @@ func (serializer JSONSerializer) Serialize(ctx echo.Context, value any, indent s
 		encoder.SetIndent("", indent)
 	}
 
-	if err := encoder.Encode(value); err != nil {
+	if err := encoder.Encode(sanitizeEntity(value, serializer.hostFor(ctx))); err != nil {
 		return err
 	}
 
 	_, err := ctx.Response().Write(NullHiddenPollCounts(buffer.Bytes()))
 	return err
+}
+
+// hostFor returns the address of the domain that the request is for, or "" when it is not known
+func (serializer JSONSerializer) hostFor(ctx echo.Context) string {
+
+	if serializer.Host == nil {
+		return ""
+	}
+
+	return serializer.Host(ctx.Request())
 }
 
 // isMastodonAPIPath returns TRUE for a request to the Mastodon API, by its route or, for a request

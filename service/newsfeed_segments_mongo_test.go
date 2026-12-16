@@ -1,9 +1,13 @@
 package service
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/EmissarySocial/emissary/model"
+	indexsync "github.com/EmissarySocial/emissary/queries/sync"
+	mongodb "github.com/benpate/data-mongo"
 	"github.com/benpate/exp"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson"
@@ -97,4 +101,94 @@ func TestNewsFeedSegments_SplitEveryItemOnce(t *testing.T) {
 		_ = matches(PublicationPostCriteria(nil))
 		_ = matches(NotPublicationPostCriteria(nil))
 	})
+}
+
+// A page of any feed segment is read in rank order from idx_NewsFeed_User_Rank: MongoDB stops after the rows the
+// page needs, and does not examine the User's whole feed to sort it.  The filters are the ones the handlers send,
+// built the way NewsFeed.Query builds them.
+func TestNewsFeedSegments_PageIsServedByTheRankIndex(t *testing.T) {
+
+	database := newDomainTestDatabase(t)
+	ctx := t.Context()
+
+	require.NoError(t, indexsync.NewsFeed(ctx, database))
+
+	userID := primitive.NewObjectID()
+	publication := primitive.NewObjectID()
+	publications := []primitive.ObjectID{publication}
+
+	const rows = 3000
+
+	documents := make([]any, 0, rows*2)
+
+	for index := range rows {
+		for _, owner := range []primitive.ObjectID{userID, primitive.NewObjectID()} {
+			documents = append(documents, bson.M{
+				"_id":        primitive.NewObjectID(),
+				"userId":     owner,
+				"rank":       int64(index + 1),
+				"deleteDate": int64(0),
+				"stateId":    model.NewsItemStateUnread,
+				"origin":     bson.M{"followingId": primitive.NewObjectID(), "type": "PRIMARY"},
+			})
+		}
+	}
+
+	_, err := database.Collection("NewsFeed").InsertMany(ctx, documents)
+	require.NoError(t, err)
+
+	filters := map[string]exp.Expression{
+		"home":          exp.All(),
+		"for you":       ForYouCriteria(publications),
+		"subscriptions": SubscriptionsAPICriteria(publications),
+	}
+
+	for name, segment := range filters {
+		t.Run(name, func(t *testing.T) {
+
+			criteria := exp.And(exp.LessThan("rank", int64(rows-100)), segment).AndEqual("userId", userID)
+			filter := mongodb.ExpressionToBSON(notDeleted(criteria))
+
+			var explained bson.M
+			require.NoError(t, database.RunCommand(ctx, bson.D{
+				{Key: "explain", Value: bson.D{
+					{Key: "find", Value: "NewsFeed"},
+					{Key: "filter", Value: filter},
+					{Key: "sort", Value: bson.D{{Key: "rank", Value: -1}}},
+					{Key: "limit", Value: 21},
+				}},
+				{Key: "verbosity", Value: "executionStats"},
+			}).Decode(&explained))
+
+			// Only the winning plan counts: the plans MongoDB tried and dropped sort in memory
+			planner, ok := explained["queryPlanner"].(bson.M)
+			require.True(t, ok)
+			plan, err := json.Marshal(planner["winningPlan"])
+			require.NoError(t, err)
+			require.True(t, strings.Contains(string(plan), `"indexName":"idx_NewsFeed_User_Rank"`), "winning plan: %s", plan)
+			require.False(t, strings.Contains(string(plan), `"SORT"`), "the index supplies the order, winning plan: %s", plan)
+
+			stats, ok := explained["executionStats"].(bson.M)
+			require.True(t, ok)
+
+			// Segments that match nothing here (Subscriptions has no publication rows) walk further, but never the whole feed
+			require.Less(t, toInt(stats["totalDocsExamined"]), int64(rows), name)
+
+			if name != "subscriptions" {
+				require.EqualValues(t, 21, toInt(stats["nReturned"]))
+				require.LessOrEqual(t, toInt(stats["totalDocsExamined"]), int64(21), name)
+			}
+		})
+	}
+}
+
+// toInt reads a count from an explain document, which the driver decodes as int32 or int64
+func toInt(value any) int64 {
+	switch typed := value.(type) {
+	case int32:
+		return int64(typed)
+	case int64:
+		return typed
+	}
+	return -1
 }

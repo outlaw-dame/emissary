@@ -280,7 +280,7 @@ func GetList_Accounts(serverFactory *server.Factory) func(model.Authorization, t
 		})
 
 		// Return results to caller
-		return result, getPageInfo(followingSummaries), nil
+		return result, getPageInfo(followingSummaries, false), nil
 	}
 }
 

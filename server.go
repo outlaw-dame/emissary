@@ -182,6 +182,14 @@ func main() {
 		// Add routes for standard web server
 		makeStandardRoutes(serverFactory, e)
 
+		// Now that domains are known, the Mastodon API can name this server in the images it fills in
+		e.JSONSerializer = mastodon.JSONSerializer{Host: func(request *http.Request) string {
+			if domain, err := serverFactory.ByHostname(serverFactory.Hostname(request)); err == nil {
+				return domain.Host()
+			}
+			return ""
+		}}
+
 		// Prepare HTTP and HTTPS servers using the new configuration
 		go startHTTP(serverFactory, e)
 		go startHTTPS(serverFactory, e)
@@ -885,6 +893,11 @@ func makeApplicationRoutes(factory *server.Factory, e *echo.Echo) {
 	// path is Emissary's own, so a stock client never meets it (handler/mastodon/starter_packs.go)
 	e.GET("/api/v1/emissary/starter_packs", handler.MastodonStarterPacks(factory))
 	e.HEAD("/api/v1/emissary/starter_packs", handler.MastodonStarterPacks(factory))
+
+	// Not in Mastodon: the data sources this server uses and their licenses, public and cacheable, for a credits
+	// page in a client's Settings (handler/mastodon/credits.go)
+	e.GET("/api/v1/emissary/credits", handler.MastodonCredits(factory))
+	e.HEAD("/api/v1/emissary/credits", handler.MastodonCredits(factory))
 
 	// Not in Mastodon: saving a Collection to come back to.  The path is Emissary's own, and a save records the
 	// User's interest only (handler/mastodon/saved_collections.go)

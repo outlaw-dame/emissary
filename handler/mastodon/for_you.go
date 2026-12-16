@@ -12,9 +12,7 @@ import (
 	"github.com/EmissarySocial/emissary/service"
 	"github.com/EmissarySocial/emissary/tools/convert"
 	"github.com/benpate/data"
-	"github.com/benpate/data/option"
 	"github.com/benpate/derp"
-	"github.com/benpate/toot"
 	"github.com/labstack/echo/v4"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
@@ -79,21 +77,11 @@ func GetEmissaryTimeline_ForYou(serverFactory *server.Factory) echo.HandlerFunc 
 		}
 
 		pager := homePager(ctx)
-		limit := pageLimit(pager.Limit)
 
-		criteria := queryExpressionWithCursors(pager, "rank", newsItemCursor(factory, session, auth.UserID)).
-			And(service.ForYouCriteria(publicationIDs))
-
-		newsItems, err := factory.NewsFeed().QueryByUserID(session, auth.UserID, criteria, option.SortDesc("rank"), option.MaxRows(limit+1))
+		newsItems, hasMore, err := querySegmentNewsItems(factory, session, auth, pager, service.ForYouCriteria(publicationIDs))
 
 		if err != nil {
 			return derp.Wrap(err, location, "Retrieving newsItems", auth.UserID)
-		}
-
-		hasNext := int64(len(newsItems)) > limit
-
-		if hasNext {
-			newsItems = newsItems[:limit]
 		}
 
 		statuses := newsItemsToToots(factory, session, auth, newsItems)
@@ -106,17 +94,7 @@ func GetEmissaryTimeline_ForYou(serverFactory *server.Factory) echo.HandlerFunc 
 			}
 		}
 
-		pageInfo := toot.PageInfo{}
-
-		if len(newsItems) > 0 {
-			pageInfo.MinID = strconv.FormatInt(newsItems[0].Rank, 10)
-
-			if hasNext {
-				pageInfo.MaxID = strconv.FormatInt(newsItems[len(newsItems)-1].Rank, 10)
-			}
-		}
-
-		setPageLinkHeader(ctx, pageInfo)
+		setPageLinkHeader(ctx, getPageInfo(newsItems, hasMore))
 
 		return ctx.JSON(http.StatusOK, result)
 	}
@@ -207,30 +185,26 @@ func tagReason(tags []string) forYouReason {
 	}
 }
 
-// cleanReasonName makes remote text safe to show in a sentence: markup removed, control and direction
-// override characters dropped, whitespace collapsed, and cut to forYouNameLimit characters
+// cleanReasonName makes remote text fit in a sentence.  It is plain text, as Mastodon's names are: nothing is
+// escaped and no markup is parsed, so a client shows it as text.  Control characters, direction overrides and
+// marks, the zero width space and the byte order mark are dropped, whitespace is collapsed, and the result is
+// cut to forYouNameLimit characters.  The zero width joiner and non-joiner and the variation selectors stay,
+// because emoji sequences and Persian, Indic and other scripts need them to be spelled correctly.
 func cleanReasonName(value string) string {
-
-	value = convert.SanitizeText(value)
-
-	// bluemonday escapes what it keeps.  Turn back the entities that cannot start markup, so "Tom & Jerry"
-	// is not sent as "Tom &amp; Jerry".  Angle brackets stay escaped, so the name is safe even if a client
-	// puts it in HTML.
-	value = unescapeReasonText(value)
 
 	cleaned := strings.Map(func(r rune) rune {
 		switch {
 		case r >= 0x202A && r <= 0x202E, r >= 0x2066 && r <= 0x2069:
 			return -1 // Bidirectional overrides and isolates
-		case r == 0x200E, r == 0x200F, r == 0x061C, r == 0x200B, r == 0x200C, r == 0x200D, r == 0xFEFF:
-			return -1 // Direction marks and zero width characters
+		case r == 0x200E, r == 0x200F, r == 0x061C, r == 0x200B, r == 0xFEFF:
+			return -1 // Direction marks, zero width space and byte order mark
 		case unicode.IsSpace(r):
 			return ' '
 		case unicode.IsControl(r):
 			return -1 // C0 and C1
 		}
 		return r
-	}, value)
+	}, convert.MastodonText(value))
 
 	cleaned = strings.Join(strings.Fields(cleaned), " ")
 
@@ -239,9 +213,4 @@ func cleanReasonName(value string) string {
 	}
 
 	return cleaned
-}
-
-// unescapeReasonText undoes the entity escaping SanitizeText applies to ampersands and quotes
-func unescapeReasonText(value string) string {
-	return strings.NewReplacer("&amp;", "&", "&#34;", "\"", "&#39;", "'").Replace(value)
 }
