@@ -92,11 +92,15 @@ func TestBroker_Send(t *testing.T) {
 	userID := primitive.NewObjectID()
 	client := NewClient(nil, userID, TopicNotification)
 
-	// AddClient is unbuffered: once this send returns, listen() has registered the client.
+	// AddClient is unbuffered, but listen() registers the client after receiving it,
+	// so wait for the loop to come back around before sending.
 	broker.AddClient <- client
+	settle(t, broker)
 
 	broker.Send(NewMessage_Notification(userID))
 
+	// Send delivers on this goroutine, so the buffer is already filled and a single
+	// non-blocking read is deterministic.
 	select {
 	case message := <-client.WriteChannel:
 		if message.Topic != TopicNotification {
@@ -145,34 +149,44 @@ func TestBroker_SubscribeAndUnsubscribe(t *testing.T) {
 		t.Fatal("Subscribe refused a client on an open broker")
 	}
 
+	// Subscribe returns when the loop has received the client, not when it has registered it
+	settle(t, broker)
+
 	broker.Send(NewMessage_Notification(userID))
 
 	select {
 	case <-client.WriteChannel:
-	default:
+	case <-time.After(2 * time.Second):
 		t.Fatal("subscribed client did not receive the message")
 	}
 
 	broker.Unsubscribe(client)
 
-	// Unsubscribe returns once the broker's loop has taken the client, which is slightly before
-	// it has finished removing it, so allow a moment for delivery to stop
-	deadline := time.Now().Add(2 * time.Second)
+	// Unsubscribe returns once the loop has taken the client, before it has removed it
+	broker.Unsubscribe(client)
+	settle(t, broker)
 
-	for {
-		broker.Send(NewMessage_Notification(userID))
+	broker.Send(NewMessage_Notification(userID))
 
-		select {
-		case <-client.WriteChannel:
-			if time.Now().After(deadline) {
-				t.Fatal("unsubscribed client still received messages")
-			}
-			time.Sleep(time.Millisecond)
-			continue
-		default:
-		}
+	select {
+	case <-client.WriteChannel:
+		t.Fatal("unsubscribed client still received messages")
+	default:
+	}
+}
 
-		return
+// settle returns once the broker's loop has finished every add/remove handed to it so far.
+// The loop handles one request at a time, so receiving a further request proves the previous
+// one (registration or removal, which happens after the channel receive) is complete.
+func settle(t *testing.T, broker *Broker) {
+	t.Helper()
+
+	barrier := NewClient(nil, primitive.NewObjectID(), TopicAll)
+
+	select {
+	case broker.AddClient <- barrier:
+	case <-time.After(2 * time.Second):
+		t.Fatal("broker loop did not accept a request")
 	}
 }
 
