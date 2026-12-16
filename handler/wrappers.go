@@ -313,12 +313,17 @@ func WithAPIFactory(serverFactory *server.Factory, fn WithFunc0) echo.HandlerFun
 		// Create a database transaction and wrap the callback function in it.
 		// factory.WithTransaction (not factory.Server().WithTransaction) attaches the
 		// post-commit task spool, so queue tasks publish only after the commit.
-		_, err = factory.WithTransaction(ctx.Request().Context(), func(session data.Session) (any, error) {
+		// The driver can run the callback more than once, so each run must be able to read the body again
+		callback, err := replayBody(ctx.Request(), func(session data.Session) (any, error) {
 			sterankoContext := factory.Steranko(session).Context(ctx)
 			return nil, fn(sterankoContext, factory, session)
 		})
 
 		if err != nil {
+			return derp.Wrap(err, location, "Reading request body")
+		}
+
+		if _, err = factory.WithTransaction(ctx.Request().Context(), callback); err != nil {
 			return derp.Wrap(err, location, "Executing inner handler function")
 		}
 

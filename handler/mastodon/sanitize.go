@@ -1,6 +1,10 @@
 package mastodon
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
+
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/tools/convert"
 	"github.com/benpate/toot/object"
@@ -271,12 +275,29 @@ func (c cleaner) sanitizePoll(poll object.Poll) object.Poll {
 
 func (c cleaner) sanitizeMedia(media object.MediaAttachment) object.MediaAttachment {
 
+	media.ID = cleanMediaID(media.ID)
 	media.Description = convert.MastodonText(media.Description)
 	media.URL = convert.MastodonURL(media.URL)
 	media.PreviewURL = convert.MastodonURL(media.PreviewURL)
 	media.RemoteURL = convert.MastodonURL(media.RemoteURL)
 	media.Blurhash = convert.MastodonBlurhash(media.Blurhash)
 	return media
+}
+
+// cleanMediaID keeps a media id that is plain text.  A document without an id of its own is given its address
+// as the id (see mediaAttachments), so a "javascript:" address that was blanked as a URL would otherwise still
+// come out as the id.  An id that looks like an address but is not a web address becomes a short hash of itself,
+// which is stable and says nothing about where the file is.
+func cleanMediaID(id string) string {
+
+	id = convert.MastodonText(id)
+
+	if !strings.Contains(id, ":") || convert.MastodonURL(id) != "" {
+		return id
+	}
+
+	sum := sha256.Sum256([]byte(id))
+	return hex.EncodeToString(sum[:8])
 }
 
 func (c cleaner) sanitizeCard(card object.PreviewCard) object.PreviewCard {

@@ -426,3 +426,25 @@ func TestSanitizeAccount_CapsNotesAndFields(t *testing.T) {
 	require.Equal(t, memo.bio(long(3*convert.MastodonMaxBio)), memo.bio(long(3*convert.MastodonMaxBio)))
 	require.LessOrEqual(t, len(memo.bio(long(3*convert.MastodonMaxBio))), convert.MastodonMaxBio+8)
 }
+
+// A document with no id of its own gets its address as the media id (see mediaAttachments), so an unsafe
+// address must not come back as an id after it was blanked as a URL.  A web address, or any other id, is kept.
+func TestSanitizeMedia_IDMadeFromAnUnsafeAddress(t *testing.T) {
+
+	for _, unsafe := range []string{evilURL, "data:text/html,<script>alert(1)</script>", " JavaScript:alert(1)", "vbscript:msgbox(1)"} {
+		result := cleaner{}.sanitizeMedia(object.MediaAttachment{ID: unsafe, URL: unsafe, PreviewURL: unsafe})
+		require.Empty(t, result.URL)
+		require.NotContains(t, strings.ToLower(result.ID), "script", unsafe)
+		require.NotContains(t, strings.ToLower(result.ID), ":", unsafe)
+		require.NotEmpty(t, result.ID, "the media keeps an opaque id: %q", unsafe)
+	}
+
+	// The same address always gives the same id, and different addresses give different ids
+	first := cleaner{}.sanitizeMedia(object.MediaAttachment{ID: evilURL}).ID
+	require.Equal(t, first, cleaner{}.sanitizeMedia(object.MediaAttachment{ID: evilURL}).ID)
+	require.NotEqual(t, first, cleaner{}.sanitizeMedia(object.MediaAttachment{ID: "javascript:alert(2)"}).ID)
+
+	for _, safe := range []string{"https://example.com/m.png", "6b2205c82c7a3ee657dfa016", "a1b2c3"} {
+		require.Equal(t, safe, cleaner{}.sanitizeMedia(object.MediaAttachment{ID: safe}).ID)
+	}
+}

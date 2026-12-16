@@ -122,7 +122,7 @@ func TestBookmark_KindFromTheFeed(t *testing.T) {
 	article.URL = "https://remote.example/articles/1"
 	article.SocialRole = "Article"
 	article.CreateDate = 1
-	_, err := database.Collection("NewsItem").InsertOne(ctx, article)
+	_, err := database.Collection("NewsFeed").InsertOne(ctx, article)
 	require.NoError(t, err)
 
 	note := model.NewNewsItem()
@@ -130,7 +130,7 @@ func TestBookmark_KindFromTheFeed(t *testing.T) {
 	note.URL = "https://remote.example/notes/1"
 	note.SocialRole = "Note"
 	note.CreateDate = 1
-	_, err = database.Collection("NewsItem").InsertOne(ctx, note)
+	_, err = database.Collection("NewsFeed").InsertOne(ctx, note)
 	require.NoError(t, err)
 
 	require.NoError(t, service.Set(session, userID, article.URL))
