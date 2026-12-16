@@ -149,3 +149,43 @@ func TestBookmark_KindFromTheFeed(t *testing.T) {
 	require.Len(t, articles, 1)
 	require.True(t, articles[0].IsUnavailable())
 }
+
+// TestBookmark_KindFromNewsFeed_OnlyThisUsersLiveItems checks the feed lookup is scoped to the User and skips
+// deleted items: another User's copy of the same URL, or a deleted one, must not decide the kind
+func TestBookmark_KindFromNewsFeed_OnlyThisUsersLiveItems(t *testing.T) {
+
+	database := newDomainTestDatabase(t)
+	session := newStreamTokenSession(t, database)
+	service := &Bookmark{}
+	ctx := context.Background()
+
+	reader := primitive.NewObjectID()
+	other := primitive.NewObjectID()
+
+	insert := func(userID primitive.ObjectID, url string, role string, deleteDate int64) {
+		item := model.NewNewsItem()
+		item.UserID = userID
+		item.URL = url
+		item.SocialRole = role
+		item.CreateDate = 1
+		item.DeleteDate = deleteDate
+		_, err := database.Collection("NewsFeed").InsertOne(ctx, item)
+		require.NoError(t, err)
+	}
+
+	// Only the other User has this URL, and as an article
+	insert(other, "https://remote.example/theirs", "Article", 0)
+
+	// This User deleted the item; a live copy belongs to the other User with the opposite role
+	insert(reader, "https://remote.example/removed", "Article", 5)
+	insert(other, "https://remote.example/removed", "Note", 0)
+
+	// This User has a live copy, and the other User's differs
+	insert(reader, "https://remote.example/shared", "Article", 0)
+	insert(other, "https://remote.example/shared", "Note", 0)
+
+	require.Equal(t, "", service.KindFromNewsFeed(session, reader, "https://remote.example/theirs"), "another User's item is not visible")
+	require.Equal(t, "", service.KindFromNewsFeed(session, reader, "https://remote.example/removed"), "a deleted item is not visible")
+	require.Equal(t, model.BookmarkKindArticle, service.KindFromNewsFeed(session, reader, "https://remote.example/shared"))
+	require.Equal(t, model.BookmarkKindNote, service.KindFromNewsFeed(session, other, "https://remote.example/shared"))
+}
