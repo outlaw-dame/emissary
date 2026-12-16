@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -25,6 +26,35 @@ type forYouShaped struct {
 	Related []object.Account `json:"related"`
 	Extra   map[string]any   `json:"extra"`
 	Tags    []string         `json:"topics"`
+}
+
+// walkEntry and walkForYou have the shape of homeEntry and forYouEntry: a lowercase type that embeds a toot
+// Status, embedded in an entity with a reason.  json writes the Status fields flat in the outer object.
+type walkEntry struct {
+	object.Status
+	Segment string `json:"segment"`
+	hidden  string
+}
+
+type walkForYou struct {
+	walkEntry
+	Reason string `json:"reason"`
+}
+
+type walkForYouPointer struct {
+	*walkEntry
+	Reason string `json:"reason"`
+}
+
+// walkSkipped is embedded with a "-" tag, which json leaves out of the answer
+type walkSkipped struct {
+	walkEntry `json:"-"`
+	Reason    string `json:"reason"`
+}
+
+// walkNested is embedded under a json name, so json writes it as an object of its own
+type walkNested struct {
+	walkEntry `json:"entry"`
 }
 
 type walkNode struct {
@@ -249,4 +279,195 @@ func TestHandlers_WriteOnlyThroughTheCleaningWriter(t *testing.T) {
 	}
 
 	require.Empty(t, found, "these write an answer without the serializer that cleans it: use ctx.JSON, or add the file to allowedBypass with the reason")
+}
+
+// requireFlatClean encodes a value the way the serializer will and checks the hostile Status inside came out cleaned, at the top level
+func requireFlatClean(t *testing.T, value any, wantReason string) {
+
+	t.Helper()
+
+	recorder := httptest.NewRecorder()
+	ctx := echo.New().NewContext(httptest.NewRequest(http.MethodGet, "/api/v1/emissary/for_you", nil), recorder)
+	require.NoError(t, JSONSerializer{}.Serialize(ctx, value, ""))
+	requireClean(t, recorder.Body.String())
+
+	decoded := map[string]any{}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &decoded))
+	require.Equal(t, "<p>hi</p>x", decoded["content"], "the Status inside the embed is written flat and cleaned")
+	require.Equal(t, "", decoded["url"])
+	require.Equal(t, wantReason, decoded["reason"])
+}
+
+// The shape of the real forYouEntry: a lowercase embedded type that embeds a Status.  encoding/json writes its fields flat,
+// so the walker has to go into it though the type name is not exported.
+func TestSanitizeEntity_WalksUnexportedEmbeds(t *testing.T) {
+
+	entry := walkForYou{walkEntry: walkEntry{Status: hostileStatus(), Segment: evilText}, Reason: evilText}
+
+	t.Run("value", func(t *testing.T) {
+		requireFlatClean(t, entry, "name")
+		require.Equal(t, "name", sanitizeEntity(entry, "").(walkForYou).Segment)
+	})
+
+	t.Run("pointer to entry", func(t *testing.T) {
+		requireFlatClean(t, &entry, "name")
+	})
+
+	t.Run("slice of entries", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		ctx := echo.New().NewContext(httptest.NewRequest(http.MethodGet, "/api/v1/emissary/for_you", nil), recorder)
+		require.NoError(t, JSONSerializer{}.Serialize(ctx, []walkForYou{entry, entry}, ""))
+		requireClean(t, recorder.Body.String())
+		require.Equal(t, 2, strings.Count(recorder.Body.String(), `"content":"\u003cp\u003ehi\u003c/p\u003ex"`))
+	})
+
+	t.Run("slice of pointers, with a nil", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		ctx := echo.New().NewContext(httptest.NewRequest(http.MethodGet, "/api/v1/emissary/for_you", nil), recorder)
+		require.NoError(t, JSONSerializer{}.Serialize(ctx, []*walkForYou{&entry, nil}, ""))
+		requireClean(t, recorder.Body.String())
+		require.Contains(t, recorder.Body.String(), "null")
+	})
+
+	t.Run("embedded pointer", func(t *testing.T) {
+		pointer := walkForYouPointer{walkEntry: &walkEntry{Status: hostileStatus(), Segment: evilText}, Reason: evilText}
+		requireFlatClean(t, pointer, "name")
+		requireFlatClean(t, []walkForYouPointer{pointer}[0], "name")
+
+		// A nil embedded pointer is left alone
+		require.Nil(t, sanitizeEntity(walkForYouPointer{Reason: evilText}, "").(walkForYouPointer).walkEntry)
+	})
+
+	t.Run("map and interface holding an entry", func(t *testing.T) {
+		body := encode(t, map[string]any{"entries": []any{entry}, "one": &entry})
+		requireClean(t, body)
+	})
+
+	t.Run("embedded under a json name", func(t *testing.T) {
+		nested := walkNested{walkEntry: walkEntry{Status: hostileStatus()}}
+		requireClean(t, encode(t, nested))
+		require.Equal(t, "<p>hi</p>x", sanitizeEntity(nested, "").(walkNested).Content)
+	})
+
+	t.Run("embedded with a dash tag is not written, so it is not walked", func(t *testing.T) {
+		skipped := walkSkipped{walkEntry: walkEntry{Status: hostileStatus()}, Reason: evilText}
+		result := sanitizeEntity(skipped, "").(walkSkipped)
+		require.Equal(t, "name", result.Reason)
+		require.Equal(t, evilHTML, result.Content, "left as it was: json never writes it")
+
+		written, err := json.Marshal(result)
+		require.NoError(t, err)
+		require.JSONEq(t, `{"reason":"name"}`, string(written))
+	})
+}
+
+func TestSanitizeEntity_UnexportedEmbedKeepsInputAndPrivateFields(t *testing.T) {
+
+	entry := walkForYouPointer{walkEntry: &walkEntry{Status: hostileStatus(), Segment: evilText, hidden: evilText}, Reason: evilText}
+	result := sanitizeEntity(entry, "").(walkForYouPointer)
+
+	// The input, and the struct its embedded pointer points to, are not touched
+	require.Equal(t, evilHTML, entry.Content)
+	require.Equal(t, evilText, entry.Segment)
+	require.NotSame(t, entry.walkEntry, result.walkEntry)
+
+	// A private field is copied across and never written
+	require.Equal(t, evilText, result.hidden)
+
+	written, err := json.Marshal(result)
+	require.NoError(t, err)
+	require.NotContains(t, string(written), "hidden")
+}
+
+// Keys are text too: a map written to a client has them cleaned
+func TestSanitizeEntity_CleansMapKeys(t *testing.T) {
+
+	result := sanitizeEntity(map[string]string{evilText: "v"}, "").(map[string]string)
+	require.Equal(t, map[string]string{"name": "v"}, result)
+
+	counts := sanitizeEntity(map[string]int{evilText: 3}, "").(map[string]int)
+	require.Equal(t, map[string]int{"name": 3}, counts)
+
+	deep := sanitizeEntity(map[string]any{"a": map[string][]string{evilText: {evilText}}}, "").(map[string]any)
+	require.Equal(t, map[string]any{"a": map[string][]string{"name": {"name"}}}, deep)
+
+	// Types that cannot hold text are not copied
+	numbers := map[int]int{1: 2}
+	require.Equal(t, numbers, sanitizeEntity(numbers, ""))
+}
+
+// A json.RawMessage is bytes, and the walker does not read inside it.  That is safe only while no response holds
+// remote text in one, so this fails the day one is added to a type that is written to a client.
+func TestHandlers_CarryNoRawJSON(t *testing.T) {
+
+	raw := reflect.TypeFor[json.RawMessage]()
+
+	var holdsRaw func(kind reflect.Type, seen map[reflect.Type]bool) bool
+
+	holdsRaw = func(kind reflect.Type, seen map[reflect.Type]bool) bool {
+
+		if kind == raw {
+			return true
+		}
+
+		if seen[kind] {
+			return false
+		}
+
+		seen[kind] = true
+
+		switch kind.Kind() {
+		case reflect.Pointer, reflect.Slice, reflect.Array:
+			return holdsRaw(kind.Elem(), seen)
+
+		case reflect.Map:
+			return holdsRaw(kind.Key(), seen) || holdsRaw(kind.Elem(), seen)
+
+		case reflect.Struct:
+			for index := range kind.NumField() {
+				if holdsRaw(kind.Field(index).Type, seen) {
+					return true
+				}
+			}
+		}
+
+		return false
+	}
+
+	for kind := range entityTypes {
+		require.False(t, holdsRaw(kind, map[reflect.Type]bool{}), "%s holds a json.RawMessage, which the cleaner does not read", kind)
+	}
+
+	// The types declared in this package: any type that names RawMessage is a candidate for a response
+	paths, err := filepath.Glob("*.go")
+	require.NoError(t, err)
+
+	files := token.NewFileSet()
+
+	for _, path := range paths {
+
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+
+		file, err := parser.ParseFile(files, path, nil, 0)
+		require.NoError(t, err, path)
+
+		ast.Inspect(file, func(node ast.Node) bool {
+
+			if spec, ok := node.(*ast.TypeSpec); ok {
+				ast.Inspect(spec.Type, func(inner ast.Node) bool {
+					if selector, ok := inner.(*ast.SelectorExpr); ok && selector.Sel.Name == "RawMessage" {
+						t.Errorf("%s: type %s holds a json.RawMessage, which the cleaner does not read", path, spec.Name.Name)
+					}
+					return true
+				})
+			}
+
+			return true
+		})
+	}
+
+	// The check itself works
+	require.True(t, holdsRaw(reflect.TypeFor[struct{ Items []map[string]json.RawMessage }](), map[reflect.Type]bool{}))
 }

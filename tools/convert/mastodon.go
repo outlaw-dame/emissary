@@ -3,6 +3,7 @@ package convert
 import (
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode"
@@ -115,14 +116,15 @@ func MastodonHTMLLimit(value string, limit int) string {
 	}
 
 	// The separators are marks until the policy has run, since a space or a <br> put in earlier could
-	// be doubled or sit next to a real one.  A mark that arrives in the input goes first.
+	// be doubled or sit next to a real one.  cleanRunes has already dropped any mark typed into the input,
+	// and a mark written as an entity (&#xE001;) is dropped here, so only the marks made below can exist.
 	separated := false
 
 	if strings.Contains(value, "<") {
 
 		if blockTag.MatchString(value) {
 			separated = true
-			value = blockTag.ReplaceAllStringFunc(markReplacer.Replace(value), blockSeparator)
+			value = blockTag.ReplaceAllStringFunc(privateEntity.ReplaceAllStringFunc(value, dropPrivateEntity), blockSeparator)
 		}
 	}
 
@@ -133,7 +135,7 @@ func MastodonHTMLLimit(value string, limit int) string {
 	}
 
 	if separated {
-		result = trimBreaks(separatorRun.ReplaceAllStringFunc(result, resolveSeparator))
+		result = trimBreaks(separatorRun.ReplaceAllStringFunc(encodedMark.ReplaceAllString(result, ""), resolveSeparator))
 	}
 
 	// Numeric entities (&#1;, &#x202e;) decode while the markup is parsed, so this must run after
@@ -147,8 +149,42 @@ const (
 )
 
 var (
-	markReplacer = strings.NewReplacer(spaceMark, "", breakMark, "")
 	separatorRun = regexp.MustCompile(` *[` + spaceMark + breakMark + `][` + spaceMark + breakMark + ` ]*`)
+
+	// privateEntity is a numeric character reference, which the HTML parser turns into a character
+	privateEntity = regexp.MustCompile(`&#(?:[xX][0-9a-fA-F]+|[0-9]+);?`)
+
+	// encodedMark is a mark that a block tag typed inside an attribute value left in a link, after the
+	// policy percent-encoded it
+	encodedMark = regexp.MustCompile(`(?i)%EE%80%8[01]`)
+)
+
+// dropPrivateEntity removes a numeric character reference that would become a private-use character
+func dropPrivateEntity(reference string) string {
+
+	digits := strings.TrimSuffix(reference[2:], ";")
+	base := 10
+
+	if digits[0] == 'x' || digits[0] == 'X' {
+		digits, base = digits[1:], 16
+	}
+
+	if number, err := strconv.ParseUint(digits, base, 32); err == nil && number >= privateUseStart && number <= privateUseEnd {
+		return ""
+	}
+
+	return reference
+}
+
+// isPrivateUse is TRUE for the private-use area of the basic plane, where the separator marks live.  Nothing a
+// post needs is there (it holds icon fonts and the like), and removing it keeps the marks unforgeable.
+func isPrivateUse(char rune) bool {
+	return char >= privateUseStart && char <= privateUseEnd
+}
+
+const (
+	privateUseStart = 0xE000
+	privateUseEnd   = 0xF8FF
 )
 
 // blockSeparator returns the mark that stands in for a block element's tag when the element is removed.
@@ -298,15 +334,15 @@ func cleanRunes(value string) string {
 	return builder.String()
 }
 
-// isStripped returns TRUE for characters that no post needs: C0 and C1 controls, and the
-// byte-order and non-character code points.
+// isStripped returns TRUE for characters that no post needs: C0 and C1 controls, bidi overrides, the
+// private-use area, and the byte-order and non-character code points.
 func isStripped(char rune) bool {
 
 	if char == '\n' || char == '\t' || char == '\r' {
 		return false
 	}
 
-	return unicode.IsControl(char) || isBidi(char) || char == 0xFFFE || char == 0xFFFF || char == 0xFEFF
+	return unicode.IsControl(char) || isBidi(char) || isPrivateUse(char) || char == 0xFFFE || char == 0xFFFF || char == 0xFEFF
 }
 
 // isBidi is TRUE for the characters that reorder the text around them: the embeddings and overrides

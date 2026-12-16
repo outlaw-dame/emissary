@@ -370,3 +370,67 @@ func BenchmarkMastodonHTML_Huge(b *testing.B) {
 		MastodonHTML(post)
 	}
 }
+
+// The private-use marks that stand in for removed block tags cannot be forged, whether typed, written as an entity, or hidden in a link
+func TestMastodonHTML_SeparatorMarksCannotBeForged(t *testing.T) {
+
+	for name, input := range map[string]struct{ input, want string }{
+		"typed break mark":         {"a\uE001b<div>c</div>", "ab c"},
+		"typed space mark":         {"a\uE000b<div>c</div>", "ab c"},
+		"hex entity, break":        {"<p>a&#xE001;b</p><div>c</div>", "<p>ab</p> c"},
+		"hex entity, lowercase":    {"<p>a&#xe000;b</p><div>c</div>", "<p>ab</p> c"},
+		"hex entity, no semicolon": {"<p>a&#xE001</p><div>c</div>", "<p>a</p> c"},
+		"decimal entity":           {"<p>a&#57345;b</p><div>c</div>", "<p>ab</p> c"},
+		"leading zeros":            {"<p>a&#x0000E001;b</p><div>c</div>", "<p>ab</p> c"},
+		"end of the area":          {"<p>a&#xF8FF;b</p><div>c</div>", "<p>ab</p> c"},
+		"entity without block tag": {"<p>a&#xE001;b</p>", "<p>ab</p>"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			result := MastodonHTML(input.input)
+			require.NotContains(t, result, "\uE001")
+			require.NotContains(t, result, "\uE000")
+			require.NotContains(t, result, "<br>", "a forged mark makes no line break")
+			require.Equal(t, input.want, result)
+		})
+	}
+
+	t.Run("hex entity without block tag", func(t *testing.T) {
+		require.Equal(t, "<p>ab</p>", MastodonHTML("<p>a&#xE001;b</p>"))
+	})
+
+	// The characters either side of the private-use area are not touched
+	require.Equal(t, "<p>a\uD7FFb\uF900c</p>", MastodonHTML("<p>a\uD7FFb\uF900c</p><div>"))
+
+	// A block tag typed inside a link leaves no mark in it
+	for _, input := range []string{`<a href="http://a/<div>x">y</a>`, `<a href="http://a/</div>x">y</a>`, `<a href="http://a/<hr>x">y</a>`, `<a href="http://a/<td>x">y</a>`} {
+		result := MastodonHTML(input)
+		require.NotContains(t, strings.ToLower(result), "%ee%80", input)
+		require.NotContains(t, result, "\uE000")
+		require.NotContains(t, result, "\uE001")
+	}
+}
+
+func TestMastodonText_DropsPrivateUse(t *testing.T) {
+	require.Equal(t, "ab", MastodonText("a\uE000\uE001\uF8FFb"))
+	require.Equal(t, "a\uD7FF\uF900b", MastodonText("a\uD7FF\uF900b"))
+	require.Equal(t, "ab", MastodonString("a\uE123b"))
+}
+
+func TestDropPrivateEntity(t *testing.T) {
+
+	for input, want := range map[string]string{
+		"&#xE000;":       "",
+		"&#XF8FF":        "",
+		"&#57344;":       "",
+		"&#63743":        "",
+		"&#xDFFF;":       "&#xDFFF;",
+		"&#xF900;":       "&#xF900;",
+		"&#57343;":       "&#57343;",
+		"&#63744;":       "&#63744;",
+		"&#65;":          "&#65;",
+		"&#99999999999;": "&#99999999999;",
+		"&#x1F600;":      "&#x1F600;",
+	} {
+		require.Equal(t, want, dropPrivateEntity(input), input)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/EmissarySocial/emissary/model"
+	"github.com/EmissarySocial/emissary/tools/convert"
 	"github.com/benpate/toot/object"
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
@@ -395,4 +396,33 @@ func TestSanitizeEntity_CardAndTranslation(t *testing.T) {
 	require.NotContains(t, translation.Content, "script")
 	require.NotContains(t, translation.Content, "onerror")
 	require.Equal(t, "name", translation.Provider)
+}
+
+// A note and a profile field are cut at their own, lower limits, not at the general one for a post
+func TestSanitizeAccount_CapsNotesAndFields(t *testing.T) {
+
+	long := func(size int) string {
+		return "<p>" + strings.Repeat("a", size) + "</p>"
+	}
+
+	account := cleaner{}.sanitizeAccount(object.Account{
+		Note:   long(3 * convert.MastodonMaxBio),
+		Fields: []object.AccountField{{Name: "n", Value: long(3 * convert.MastodonMaxField)}},
+	})
+
+	// The closing tag the cleaner adds back is the only thing over the cap
+	require.LessOrEqual(t, len(account.Note), convert.MastodonMaxBio+8)
+	require.Greater(t, len(account.Note), convert.MastodonMaxBio-8, "a note under the cap is kept whole")
+	require.LessOrEqual(t, len(account.Fields[0].Value), convert.MastodonMaxField+8)
+	require.Greater(t, len(account.Fields[0].Value), convert.MastodonMaxField-8)
+
+	// Anything under the cap is untouched
+	short := cleaner{}.sanitizeAccount(object.Account{Note: long(1000), Fields: []object.AccountField{{Value: long(1000)}}})
+	require.Equal(t, long(1000), short.Note)
+	require.Equal(t, long(1000), short.Fields[0].Value)
+
+	// The same cap holds when the note comes from the memo
+	memo := cleaner{notes: map[string]string{}}
+	require.Equal(t, memo.bio(long(3*convert.MastodonMaxBio)), memo.bio(long(3*convert.MastodonMaxBio)))
+	require.LessOrEqual(t, len(memo.bio(long(3*convert.MastodonMaxBio))), convert.MastodonMaxBio+8)
 }

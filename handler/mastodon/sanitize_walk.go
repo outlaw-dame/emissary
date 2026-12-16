@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"unsafe"
 
 	"github.com/EmissarySocial/emissary/tools/convert"
 	"github.com/benpate/toot/object"
@@ -15,6 +16,12 @@ import (
 // is walked by reflection instead: a copy is built, every string in it is cleaned, and every toot entity
 // inside it (an Account in a suggestion, the Status embedded in a home entry) is handed to its own cleaner.
 // Nothing needs to be registered, and a type from another branch is covered the moment it is merged.
+//
+// What the walker covers is what encoding/json writes: exported fields, and the exported fields of an embedded
+// struct, even when the embedded type has a lowercase name (forYouEntry embeds homeEntry, and json writes
+// homeEntry's fields flat).  Map keys are cleaned as well as values.  A json.RawMessage is bytes, so it is
+// NOT cleaned, and no response may carry remote text in one: TestHandlers_CarryNoRawJSON fails when a
+// type written to a client holds one.
 
 // ownPackage is the import path of this package.  Only its types have fields named url and uri that
 // hold a web address; toot's own types are cleaned by name above, and a field like Instance_V1's uri
@@ -94,18 +101,49 @@ func holdsText(kind reflect.Type, seen map[reflect.Type]bool) bool {
 	case reflect.String, reflect.Interface:
 		return true
 
-	case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
+	case reflect.Pointer, reflect.Slice, reflect.Array:
 		return holdsText(kind.Elem(), seen)
+
+	case reflect.Map:
+		return holdsText(kind.Key(), seen) || holdsText(kind.Elem(), seen)
 
 	case reflect.Struct:
 		for index := range kind.NumField() {
-			if field := kind.Field(index); field.IsExported() && holdsText(field.Type, seen) {
+			if field := kind.Field(index); isWritten(field) && holdsText(field.Type, seen) {
 				return true
 			}
 		}
 	}
 
 	return false
+}
+
+// isWritten is TRUE for a field that the walker must clean: any exported field, and an embedded struct (or pointer to
+// one) whose type name is lowercase.  encoding/json writes the exported fields of such an embed as if they
+// belonged to the outer struct, unless its tag is "-".
+func isWritten(field reflect.StructField) bool {
+
+	if field.IsExported() {
+		return true
+	}
+
+	if !field.Anonymous || field.Tag.Get("json") == "-" {
+		return false
+	}
+
+	kind := field.Type
+
+	if kind.Kind() == reflect.Pointer {
+		kind = kind.Elem()
+	}
+
+	return kind.Kind() == reflect.Struct
+}
+
+// settable returns a value that can be read and set even though it is an unexported embedded field.  The
+// value must be addressable, and the walker only calls this on a copy it made itself.
+func settable(value reflect.Value) reflect.Value {
+	return reflect.NewAt(value.Type(), unsafe.Pointer(value.UnsafeAddr())).Elem() // #nosec G103 -- reflect cannot set an unexported embedded field any other way
 }
 
 // isWebAddressField is TRUE for a field of one of this package's entities that holds a web address
@@ -200,7 +238,7 @@ func (c cleaner) walkValue(value reflect.Value, webAddress bool, depth int) refl
 		entries := value.MapRange()
 
 		for entries.Next() {
-			result.SetMapIndex(entries.Key(), c.walkValue(entries.Value(), false, depth+1))
+			result.SetMapIndex(c.walkValue(entries.Key(), false, depth+1), c.walkValue(entries.Value(), false, depth+1))
 		}
 
 		return result
@@ -213,12 +251,19 @@ func (c cleaner) walkValue(value reflect.Value, webAddress bool, depth int) refl
 
 			field := kind.Field(index)
 
-			// Unexported fields are not written to JSON, and cannot be set
-			if !field.IsExported() || !needsWalk(field.Type) {
+			// Other unexported fields are not written to JSON, and cannot be set
+			if !isWritten(field) || !needsWalk(field.Type) {
 				continue
 			}
 
-			result.Field(index).Set(c.walkValue(value.Field(index), isWebAddressField(kind, field), depth+1))
+			// result is a copy of value, so it is read from and written to in place
+			target := result.Field(index)
+
+			if !field.IsExported() {
+				target = settable(target)
+			}
+
+			target.Set(c.walkValue(target, isWebAddressField(kind, field), depth+1))
 		}
 
 		return result
