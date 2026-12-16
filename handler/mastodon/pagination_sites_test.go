@@ -283,9 +283,22 @@ func TestGetFavourites_NextLinkBoundaries(t *testing.T) {
 func (test followTestServer) publicPost(t *testing.T, owner primitive.ObjectID, name string) {
 
 	t.Helper()
+	test.publicPostWith(t, owner, name, "")
+}
+
+// publicPostWith is publicPost with a body.  An empty body leaves the post's content as it was.
+func (test followTestServer) publicPostWith(t *testing.T, owner primitive.ObjectID, name string, body string) {
+
+	t.Helper()
 
 	stream := model.NewStream()
 	stream.Label = name
+
+	if body != "" {
+		stream.Content = model.NewHTMLContent(body)
+		stream.SocialRole = "Note"
+	}
+
 	stream.TemplateID = "outbox-message"
 	stream.ParentID = owner
 	stream.AttributedTo = model.PersonLink{UserID: owner}

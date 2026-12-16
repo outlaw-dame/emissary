@@ -28,11 +28,10 @@ func TestGetCredits_FindsTheDomainByHost(t *testing.T) {
 
 	server := newFollowTestServer(t)
 
-	// A fresh Domain reads the default sources, which include FediDB
+	// A fresh Domain reads the default sources, which include FediDB and fedidevs.com
 	recorder, err := server.creditsFor(http.MethodGet, server.hostname)
 	require.NoError(t, err)
-	require.Len(t, decodeCredits(t, recorder), 1)
-	require.Equal(t, "fedidb", decodeCredits(t, recorder)[0].ID)
+	require.Equal(t, []string{"fedidb", "fedidevs"}, creditIDs(decodeCredits(t, recorder)))
 	require.Equal(t, "public, max-age=3600", recorder.Header().Get("Cache-Control"))
 	require.Contains(t, recorder.Header().Values("Vary"), "Host, X-Forwarded-Host")
 
@@ -44,7 +43,7 @@ func TestGetCredits_FindsTheDomainByHost(t *testing.T) {
 	// The host may be in capital letters: the lookup normalizes it
 	recorder, err = server.creditsFor(http.MethodGet, "LOCALHOST")
 	require.NoError(t, err)
-	require.Len(t, decodeCredits(t, recorder), 1)
+	require.Equal(t, []string{"fedidb", "fedidevs"}, creditIDs(decodeCredits(t, recorder)))
 
 	// A host that no Domain serves gets an error and no credits
 	recorder, err = server.creditsFor(http.MethodGet, "elsewhere.example")

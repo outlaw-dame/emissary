@@ -8,6 +8,7 @@ import (
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/server"
 	"github.com/EmissarySocial/emissary/service"
+	"github.com/EmissarySocial/emissary/tools/convert"
 	"github.com/benpate/data"
 	"github.com/benpate/derp"
 	"github.com/benpate/exp"
@@ -403,7 +404,7 @@ func tootStream(factory *service.Factory, session data.Session, stream *model.St
 	status.Mentions = mentionsForStream(stream, func(acct string) string {
 		return knownProfileURL(factory, session, stream.ParentID, acct)
 	})
-	status.Content = markMentionLinks(markHashtagLinks(status.Content, status.Tags), status.Mentions)
+	status.Content = streamStatusContent(status.Content, status.Tags, status.Mentions)
 	status.MediaAttachments = streamMediaAttachments(factory, session, stream)
 	applyLocalPoll(factory, session, &status, stream)
 
@@ -412,6 +413,13 @@ func tootStream(factory *service.Factory, session data.Session, stream *model.St
 	}
 
 	return status
+}
+
+// streamStatusContent returns the content of a status built from a Stream, with its hashtag and mention links.
+// A Stream's status carries no long-form mark (applyArticle replaces an article's content with a short post),
+// so any private-use character in the content, which could be a forged mark, is removed.
+func streamStatusContent(content string, tags []object.StatusTag, mentions []object.StatusMention) string {
+	return convert.StripPrivateUse(markMentionLinks(markHashtagLinks(content, tags), mentions))
 }
 
 // streamMediaAttachments returns a Stream's own uploaded media (see PostMedia/attachStatusMedia),

@@ -25,38 +25,34 @@ const (
 // topics match hashtags they follow.  Mastodon defines no way to list Collections by topic, so this is Emissary's
 // own entity at Emissary's own path, and nothing in it pretends to be a Mastodon value.  The list itself, as
 // Mastodon describes it, is at GET /api/v1/collections/{collection_id}.
+//
+// The only person credited on a pack is the one who made it: Account, the publication that keeps a local list.
+// A pack from another website (fedidevs.com) names no one here, and that website is credited on the credits
+// page (GET /api/v1/emissary/credits), where the licenses are, not on the pack.
 type starterPackEntity struct {
-	ID             string             `json:"id"`                        // The pack's ID: a local list's Collection ID, or a remote pack's own ID
-	URI            string             `json:"uri"`                       // A local list's FEP-7aa9 FeaturedCollection id, or a remote pack's page
-	URL            string             `json:"url"`                       // Where the pack is shown: the owner's profile, or the remote pack's page
-	Name           string             `json:"name"`                      // The pack's name
-	Description    string             `json:"description"`               // The pack's description (plain text), or ""
-	Account        *object.Account    `json:"account,omitempty"`         // The publication that keeps a local list; absent for a remote pack, whose curator is not known here
-	Source         string             `json:"source"`                    // "local" for a Recommends list on this server, or the website a remote pack comes from
-	Attribution    *starterPackCredit `json:"attribution,omitempty"`     // Whom a client must credit when it shows a remote pack
-	Topics         []string           `json:"topics"`                    // The pack's topics, without "#"
-	TopicsDerived  bool               `json:"topics_derived,omitempty"`  // TRUE when the topics were derived from a remote pack's name and description, because its source sets none
-	TopicsInferred bool               `json:"topics_inferred,omitempty"` // TRUE when the topics were inferred from the members' featured hashtags, because nothing else names any
-	MatchedTags    []string           `json:"matched_tags"`              // The hashtags the User follows whose topic is one of the pack's (the same tag or a synonym), in the User's spelling, without "#"
-	MatchedTopics  []string           `json:"matched_topics,omitempty"`  // The topics through which matched_tags matched, such as "ai" for a followed #MachineLearning
-	RelatedTags    []string           `json:"related_tags,omitempty"`    // The hashtags the User follows whose topic is only related to one of the pack's
-	Reason         string             `json:"reason"`                    // A plain-text sentence, such as "Based on your interest in #Writing"
-	Language       *string            `json:"language"`                  // The pack's language as its curator set it (as Mastodon's Collection `language`: ISO 639-1, or null)
-	Languages      []string           `json:"languages,omitempty"`       // The languages the pack is in, when known: the curator's language, the curator's own languages, the remote page's, or most of its members'
-	LanguagesFrom  string             `json:"languages_from,omitempty"`  // Where `languages` came from: "list", "owner", "source", or "members"
-	LanguageMatch  string             `json:"language_match,omitempty"`  // "match" or "other": whether the pack is in one of the reader's languages, when both are known
-	MemberCount    int                `json:"members_count"`             // How many accounts follow (the length of `accounts`)
-	Accounts       []object.Account   `json:"accounts"`                  // The accounts on the pack that may be suggested to the User, in the pack's order
+	ID             string           `json:"id"`                        // The pack's ID: a local list's Collection ID, or a remote pack's own ID
+	URI            string           `json:"uri"`                       // A local list's FEP-7aa9 FeaturedCollection id, or a remote pack's page
+	URL            string           `json:"url"`                       // Where the pack is shown: the owner's profile, or the remote pack's page
+	Name           string           `json:"name"`                      // The pack's name
+	Description    string           `json:"description"`               // The pack's description (plain text), or ""
+	Account        *object.Account  `json:"account,omitempty"`         // The publication that keeps a local list; absent for a remote pack, whose curator is not known here
+	Topics         []string         `json:"topics"`                    // The pack's topics, without "#"
+	TopicsDerived  bool             `json:"topics_derived,omitempty"`  // TRUE when the topics were derived from a remote pack's name and description, because its source sets none
+	TopicsInferred bool             `json:"topics_inferred,omitempty"` // TRUE when the topics were inferred from the members' featured hashtags, because nothing else names any
+	MatchedTags    []string         `json:"matched_tags"`              // The hashtags the User follows whose topic is one of the pack's (the same tag or a synonym), in the User's spelling, without "#"
+	MatchedTopics  []string         `json:"matched_topics,omitempty"`  // The topics through which matched_tags matched, such as "ai" for a followed #MachineLearning
+	RelatedTags    []string         `json:"related_tags,omitempty"`    // The hashtags the User follows whose topic is only related to one of the pack's
+	Reason         string           `json:"reason"`                    // A plain-text sentence, such as "Based on your interest in #Writing"
+	Language       *string          `json:"language"`                  // The pack's language as its curator set it (as Mastodon's Collection `language`: ISO 639-1, or null)
+	Languages      []string         `json:"languages,omitempty"`       // The languages the pack is in, when known: the curator's language, the curator's own languages, the remote page's, or most of its members'
+	LanguagesFrom  string           `json:"languages_from,omitempty"`  // Where `languages` came from: "list", "owner", "source", or "members"
+	LanguageMatch  string           `json:"language_match,omitempty"`  // "match" or "other": whether the pack is in one of the reader's languages, when both are known
+	MemberCount    int              `json:"members_count"`             // How many accounts follow (the length of `accounts`)
+	Accounts       []object.Account `json:"accounts"`                  // The accounts on the pack that may be suggested to the User, in the pack's order
 }
 
-// starterPackSourceLocal names a pack kept on this server
-const starterPackSourceLocal = "local"
-
-// starterPackCredit names the website a remote pack comes from, and its page, which a client must link
-type starterPackCredit struct {
-	Name string `json:"name"` // The website, such as "fedidevs.com"
-	URL  string `json:"url"`  // The pack's page there
-}
+// starterPackReasonUntopiced is the reason for a remote pack that names no topic
+const starterPackReasonUntopiced = "A suggested starter pack"
 
 // GetStarterPacks serves GET /api/v1/emissary/starter_packs: the Recommends lists whose topics match hashtags
 // the User follows, best first (most matched hashtags, then most members), each with the accounts on it that
@@ -135,7 +131,6 @@ func buildStarterPacks(host string, list service.StarterPackList) []starterPackE
 		entity := starterPackEntity{
 			ID:             pack.ID(),
 			Name:           pack.Name(),
-			Source:         starterPackSourceLocal,
 			Topics:         slices.Clone(pack.Topics),
 			TopicsDerived:  pack.TopicsDerived,
 			TopicsInferred: pack.TopicsInferred,
@@ -155,16 +150,14 @@ func buildStarterPacks(host string, list service.StarterPackList) []starterPackE
 		}
 
 		if pack.IsRemote() {
-			credit := model.RemotePackCredit(pack.Remote.Source)
 			entity.URI = pack.Remote.SourceURL
 			entity.URL = pack.Remote.SourceURL
 			entity.Description = pack.Remote.Description
-			entity.Source = credit
-			entity.Attribution = &starterPackCredit{Name: credit, URL: pack.Remote.SourceURL}
 
-			// A pack with no topic is sent only on request, and says where it is from instead of why
+			// A pack with no topic is sent only on request, so there is no interest to name.  Where its pack
+			// comes from is credited on the credits page (GET /api/v1/emissary/credits), not on the pack.
 			if entity.Reason == "" {
-				entity.Reason = "A starter pack from " + credit
+				entity.Reason = starterPackReasonUntopiced
 			}
 		} else {
 			owner := pack.Owner

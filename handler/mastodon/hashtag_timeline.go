@@ -12,6 +12,7 @@ import (
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/server"
 	"github.com/EmissarySocial/emissary/service"
+	"github.com/EmissarySocial/emissary/tools/convert"
 	"github.com/benpate/data"
 	"github.com/benpate/data/option"
 	"github.com/benpate/derp"
@@ -647,6 +648,7 @@ func remapRemoteStatus(status object.Status) (object.Status, bool) {
 	}
 
 	status.ID = model.EncodeRemoteStatusID(status.URI)
+	status.Content = convert.StripPrivateUse(status.Content)
 	status.MediaAttachments = safeMediaAttachments(status.MediaAttachments)
 
 	status.Account = remapRemoteAccount(status.Account)

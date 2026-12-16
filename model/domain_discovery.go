@@ -34,7 +34,7 @@ const (
 	DiscoverySourceCastopod    = "castopod"    // The Castopod podcast index
 	DiscoverySourceMicroblog   = "microblog"   // Micro.blog's Discover feed
 	DiscoverySourceInkwell     = "inkwell"     // inkwell.social's sitemap of writers
-	DiscoverySourceFediDevs    = "fedidevs"    // fedidevs.com's starter packs, a repository of packs (credit it wherever a pack is shown)
+	DiscoverySourceFediDevs    = "fedidevs"    // fedidevs.com's starter packs, a repository of packs (credited on the credits page, not on a pack)
 )
 
 // DiscoverySourceNames returns every discovery source, in the order they are scheduled

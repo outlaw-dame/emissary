@@ -350,13 +350,16 @@ func PostStatus_Translate(serverFactory *server.Factory) func(model.Authorizatio
 			return object.Translation{}, derp.Wrap(err, location, "Viewing stream")
 		}
 
-		result := object.Translation{
-			Content:                stream.Content.HTML,
-			DetectedSourceLanguage: "xx",
-			Provider:               "No Translation Available.",
-		}
+		return untranslated(&stream), nil
+	}
+}
 
-		return result, nil
+// untranslated returns a Stream's own text as its "translation", since Emissary has no translation service.
+func untranslated(stream *model.Stream) object.Translation {
+	return object.Translation{
+		Content:                streamContent(stream),
+		DetectedSourceLanguage: "xx",
+		Provider:               "No Translation Available.",
 	}
 }
 

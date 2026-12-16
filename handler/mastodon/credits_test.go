@@ -42,14 +42,25 @@ func decodeCredits(t *testing.T, recorder *httptest.ResponseRecorder) []creditEn
 	return result
 }
 
+// creditIDs returns the IDs of the credits, in order
+func creditIDs(list []creditEntity) []string {
+
+	result := make([]string, len(list))
+
+	for index, credit := range list {
+		result[index] = credit.ID
+	}
+
+	return result
+}
+
 // TestCredits_FediDBListedWhenEnabled lists FediDB with its license, both by default and when named
 func TestCredits_FediDBListedWhenEnabled(t *testing.T) {
 
-	for _, sources := range []string{"", "fedidb", "directory, fedidb"} {
+	for _, sources := range []string{"", "fedidb", "directory, fedidb", "fedidb, fedidevs"} {
 
 		list := decodeCredits(t, creditsRequest(t, http.MethodGet, domainWithSources(sources)))
 
-		require.Len(t, list, 1, sources)
 		require.Equal(t, creditEntity{
 			ID:         "fedidb",
 			Name:       "FediDB",
@@ -57,8 +68,41 @@ func TestCredits_FediDBListedWhenEnabled(t *testing.T) {
 			License:    "CC BY 4.0",
 			LicenseURL: "https://creativecommons.org/licenses/by/4.0/",
 			Note:       list[0].Note,
-		}, list[0])
+		}, list[0], sources)
 		require.NotEmpty(t, list[0].Note)
+	}
+}
+
+// TestCredits_FediDevsListedWhenEnabled lists fedidevs.com by default and when the Domain names it, and says
+// plainly that its data has no stated license
+func TestCredits_FediDevsListedWhenEnabled(t *testing.T) {
+
+	for sources, want := range map[string][]string{
+		"":                   {"fedidb", "fedidevs"},
+		"fedidevs":           {"fedidevs"},
+		"directory,fedidevs": {"fedidevs"},
+		"fedidb, fedidevs":   {"fedidb", "fedidevs"},
+		" FediDevs ":         {"fedidevs"},
+	} {
+		list := decodeCredits(t, creditsRequest(t, http.MethodGet, domainWithSources(sources)))
+		require.Equal(t, want, creditIDs(list), sources)
+
+		credit := list[len(list)-1]
+		require.Equal(t, "fedidevs", credit.ID)
+		require.Equal(t, "fedidevs.com", credit.Name)
+		require.Equal(t, "https://fedidevs.com", credit.URL)
+		require.Empty(t, credit.License, "no license is stated for its data, and none is invented")
+		require.Empty(t, credit.LicenseURL)
+		require.Equal(t, "Starter packs from fedidevs.com help decide which accounts this server suggests. Its site states no license for its data.", credit.Note)
+	}
+}
+
+// TestCredits_FediDevsOmittedWhenDisabled leaves fedidevs.com out when the Domain names other sources or none
+func TestCredits_FediDevsOmittedWhenDisabled(t *testing.T) {
+
+	for _, sources := range []string{"fedidb", "directory", "none", "directory, fedidb"} {
+		list := decodeCredits(t, creditsRequest(t, http.MethodGet, domainWithSources(sources)))
+		require.NotContains(t, creditIDs(list), "fedidevs", sources)
 	}
 }
 
