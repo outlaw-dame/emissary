@@ -167,11 +167,14 @@ func finishArticleImages(value string) string {
 }
 
 // articleImageAllowed returns TRUE when a reader's device may load a picture from this address.  The reader's
-// browser makes the request, not this server, so the point is to keep an author on another server from
-// aiming a reader's device at an address on the reader's own network (the cloud metadata address, a router,
-// a local admin page).  An address is allowed when it is https, has no user name or password, and names a
-// public host: not an IP address in any notation (a browser reads "2130706433", "0x7f.1" and "017.0.0.1" as
-// IPv4 addresses), not a single-label name, and not a local name (see uri.IsLocalHostname).
+// browser makes the request, not this server.  An address is allowed when it is https, has no user name or
+// password, and names a public host: not an IP address in any notation (a browser reads "2130706433", "0x7f.1"
+// and "017.0.0.1" as IPv4 addresses), not a single-label name, and not a local name (see uri.IsLocalHostname).
+//
+// This only checks the name.  It cannot see where the name resolves, and the author chooses the name, so
+// "evil.example.com" with an A record of 192.168.1.1 passes, as do "printer.lan", "router.home.arpa" and
+// "nas.corp".  A client that must keep a post away from the reader's own network has to proxy the pictures or
+// check the resolved address.
 func articleImageAllowed(address string) bool {
 
 	parsed, err := url.Parse(address)

@@ -419,7 +419,8 @@ func TestMastodonStatusHTML(t *testing.T) {
 	})
 }
 
-// A reader's device loads these pictures, so an address on the reader's own network must never reach it
+// A reader's device loads these pictures, so literal addresses and well-known local names never reach it.
+// A name that merely resolves to a private address is not caught here (see articleImageAllowed).
 func TestMastodonArticleHTML_ImageAddressPolicy(t *testing.T) {
 
 	allowed := []string{
