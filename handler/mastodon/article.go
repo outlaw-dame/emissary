@@ -26,24 +26,32 @@ func isArticle(stream *model.Stream) bool {
 
 // longFormContent marks the content of a remote post that is an Article, so that the response cleaner keeps its
 // headings, pictures and tables (see convert.MarkLongForm).  The mark comes from the document's own type, which
-// the server holding it states, and everything else stays on Mastodon's list.
+// the server holding it states, and everything else stays on Mastodon's list.  Private-use characters are
+// stripped first, so the author cannot type the mark into a post that is not an Article.
 func longFormContent(document streams.Document, content string) string {
 
 	if document.Type() == vocab.ObjectTypeArticle {
 		return convert.MarkLongForm(content)
 	}
 
-	return content
+	return convert.StripPrivateUse(content)
+}
+
+// documentContent returns the content of a status built from a remote post, with its hashtag links, marked as
+// long-form when the post is an Article (see longFormContent).
+func documentContent(document streams.Document, tags []object.StatusTag) string {
+	return longFormContent(document, markHashtagLinks(document.Content(), tags))
 }
 
 // streamContent returns a Stream's HTML for a reader, marked as long-form when the Stream is an article.
+// Private-use characters are stripped first, so an author cannot type the mark into a post that is not an article.
 func streamContent(stream *model.Stream) string {
 
 	if isArticle(stream) {
 		return convert.MarkLongForm(stream.Content.HTML)
 	}
 
-	return stream.Content.HTML
+	return convert.StripPrivateUse(stream.Content.HTML)
 }
 
 // applyArticle turns a Stream's status into the closest thing a Mastodon client can show for an

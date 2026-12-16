@@ -76,7 +76,7 @@ func TestMastodonArticleHTML_FigureAndTable(t *testing.T) {
 func TestMastodonArticleHTML_Images(t *testing.T) {
 
 	t.Run("every image loads lazily and sends no referrer", func(t *testing.T) {
-		result := MastodonArticleHTML(`<img src="https://a.example/1.png"><img src="HTTP://a.example/2.png">`)
+		result := MastodonArticleHTML(`<img src="https://a.example/1.png"><img src="HTTPS://a.example/2.png">`)
 		require.Equal(t, 2, strings.Count(result, `<img loading="lazy" referrerpolicy="no-referrer" src="`), result)
 	})
 
@@ -417,4 +417,167 @@ func TestMastodonStatusHTML(t *testing.T) {
 		require.NotContains(t, MastodonHTMLLimit(MarkLongForm(article), MastodonMaxBio), "<h2")
 		require.NotContains(t, MastodonHTML(MarkLongForm(article)), LongFormMark)
 	})
+}
+
+// A reader's device loads these pictures, so an address on the reader's own network must never reach it
+func TestMastodonArticleHTML_ImageAddressPolicy(t *testing.T) {
+
+	allowed := []string{
+		"https://cdn.example.com/a.png",
+		"https://cdn.example.com:8443/a.png?size=2&x=1",
+		"https://CDN.Example.COM./a.png",      // a trailing dot is the same public host
+		"https://xn--bcher-kva.example/a.png", // punycode
+		"https://bücher.example/a.png",        // the same name, written as Unicode
+		"https://a-b.example.co.uk/x/y.jpg",
+		"https://1password.example/logo.png", // a first label that starts with a digit is a name
+	}
+
+	for _, address := range allowed {
+		t.Run("allows "+address, func(t *testing.T) {
+			result := MastodonArticleHTML(`<img src="` + address + `">`)
+			require.Contains(t, result, "<img ", result)
+		})
+	}
+
+	refused := []string{
+		// the scheme
+		"http://cdn.example.com/a.png",
+		"HTTP://cdn.example.com/a.png",
+		// user names and passwords
+		"https://user:pw@cdn.example.com/a.png",
+		"https://user@cdn.example.com/a.png",
+		"https://cdn.example.com@evil.example/a.png",
+		"https://:@cdn.example.com/a.png",
+		// loopback, private, link-local and unspecified IPv4
+		"https://127.0.0.1/a.png",
+		"https://127.1/a.png",
+		"https://10.0.0.5/a.png",
+		"https://172.16.0.1/a.png",
+		"https://192.168.1.1/a.png",
+		"https://169.254.169.254/latest/meta-data/",
+		"https://100.64.0.1/a.png",
+		"https://0.0.0.0/a.png",
+		"https://0/a.png",
+		"https://255.255.255.255/a.png",
+		// public IPv4 is refused too: only names are allowed
+		"https://93.184.216.34/a.png",
+		// IPv6, with and without brackets and ports
+		"https://[::1]/a.png",
+		"https://[::1]:8443/a.png",
+		"https://[::]/a.png",
+		"https://[fe80::1]/a.png",
+		"https://[fc00::1]/a.png",
+		"https://[fd12:3456::1]/a.png",
+		"https://[::ffff:127.0.0.1]/a.png",
+		"https://[::ffff:7f00:1]/a.png",
+		"https://[2001:db8::1]/a.png",
+		"https://[2606:2800:220:1:248:1893:25c8:1946]/a.png",
+		"https://::1/a.png",
+		// numbers a browser reads as IPv4: decimal, hex, octal, mixed and short forms
+		"https://2130706433/a.png",
+		"https://3232235777/a.png",
+		"https://0x7f000001/a.png",
+		"https://0x7f.0.0.1/a.png",
+		"https://0X7F.1/a.png",
+		"https://017700000001/a.png",
+		"https://0177.0.0.1/a.png",
+		"https://0177.0000.0000.0001/a.png",
+		"https://127.0.0.1./a.png",
+		"https://169.254.43518/a.png",
+		"https://0xa9.0xfe.0xa9.0xfe/a.png",
+		"https://example.0x7f/a.png",
+		"https://example.1/a.png",
+		"https://example.com.1/a.png",
+		// local and internal names
+		"https://localhost/a.png",
+		"https://localhost./a.png",
+		"https://LOCALHOST/a.png",
+		"https://app.localhost/a.png",
+		"https://printer.local/a.png",
+		"https://printer.local./a.png",
+		"https://db.internal/a.png",
+		"https://host.docker.internal/a.png",
+		"https://router/a.png",
+		"https://intranet/a.png",
+		// shapes that are not names
+		"https:///a.png",
+		"https://./a.png",
+		"https://.example.com/a.png",
+		"https://exa mple.com/a.png",
+		"https://example.com%2f@evil.example/a.png",
+		"https://%31%32%37.0.0.1/a.png",
+		"https://exa_mple.com/a.png",
+		"https://" + strings.Repeat("a", 64) + ".example/a.png",
+	}
+
+	for _, address := range refused {
+		t.Run("refuses "+address, func(t *testing.T) {
+			require.False(t, articleImageAllowed(address), address)
+			require.NotContains(t, MastodonArticleHTML(`<img src="`+address+`">`), "<img", address)
+		})
+	}
+}
+
+// A refused picture leaves its alt text behind, as text and not as markup
+func TestMastodonArticleHTML_RefusedImageKeepsAltText(t *testing.T) {
+
+	result := MastodonArticleHTML(`<p>See <img src="http://169.254.169.254/x.png" alt="a harbor at dawn"> here</p>`)
+	require.Equal(t, `<p>See a harbor at dawn here</p>`, result)
+
+	result = MastodonArticleHTML(`<p><img src="https://127.0.0.1/x.png" alt="&lt;script&gt;alert(1)&lt;/script&gt;"></p>`)
+	require.NotContains(t, result, "<script")
+	require.NotContains(t, result, "<img")
+}
+
+// One post cannot send a reader's device to an unlimited number of pictures
+func TestMastodonArticleHTML_ImageCount(t *testing.T) {
+
+	build := func(count int) string {
+		var builder strings.Builder
+
+		for index := 0; index < count; index++ {
+			builder.WriteString(`<img src="https://cdn.example.com/` + strings.Repeat("x", index%3) + `.png" alt="pic` + string(rune('a'+index%26)) + `">`)
+		}
+
+		return builder.String()
+	}
+
+	t.Run("keeps the first twenty", func(t *testing.T) {
+		result := MastodonArticleHTML(build(ArticleMaxImages))
+		require.Equal(t, ArticleMaxImages, strings.Count(result, "<img "), result)
+	})
+
+	t.Run("removes the rest and keeps their alt text", func(t *testing.T) {
+		result := MastodonArticleHTML(build(ArticleMaxImages + 5))
+		require.Equal(t, ArticleMaxImages, strings.Count(result, "<img "), result)
+		require.True(t, strings.HasSuffix(result, "picupicvpicwpicxpicy"), result)
+	})
+
+	t.Run("refused pictures do not use up the count", func(t *testing.T) {
+		result := MastodonArticleHTML(strings.Repeat(`<img src="http://a.example/x.png">`, 50) + build(ArticleMaxImages))
+		require.Equal(t, ArticleMaxImages, strings.Count(result, "<img "), result)
+	})
+
+	t.Run("many pictures and rules do not count as nesting", func(t *testing.T) {
+		result := MastodonArticleHTML("<p>x</p>" + strings.Repeat(`<hr>`, 100) + build(ArticleMaxImages))
+		require.Equal(t, ArticleMaxImages, strings.Count(result, "<img "), result)
+		require.Equal(t, 100, strings.Count(result, "<hr"), result)
+	})
+
+	t.Run("thousands of pictures are cut to the limit", func(t *testing.T) {
+		result := MastodonArticleHTML(strings.Repeat(`<img src="https://cdn.example.com/x.png">`, 5000))
+		require.Equal(t, ArticleMaxImages, strings.Count(result, "<img "))
+	})
+}
+
+// Private-use characters never survive StripPrivateUse, and a marked value is only marked once
+func TestMarkLongForm_StripsForgedMarks(t *testing.T) {
+
+	require.Equal(t, "<p>a</p>", StripPrivateUse("\uE002<p>\uE000a\uE001</p>\uF8FF"))
+	require.Equal(t, "plain \U0001F600 text\u00e9", StripPrivateUse("plain \U0001F600 text\u00e9"))
+	require.Equal(t, "\uF900", StripPrivateUse("\uF900"), "only U+E000 to U+F8FF is private use")
+
+	require.Equal(t, LongFormMark+"<p>a</p>", MarkLongForm("\uE002\uE002<p>a</p>"))
+	require.Equal(t, "", MarkLongForm("\uE002"), "nothing but a forged mark is empty content")
+	require.Equal(t, "", MarkLongForm(""))
 }

@@ -9,8 +9,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/benpate/uri"
 	"github.com/microcosm-cc/bluemonday"
 	"golang.org/x/net/html"
+	"golang.org/x/net/idna"
 )
 
 // The limits below keep the cost of cleaning one value bounded no matter what a remote
@@ -98,10 +100,12 @@ func newMastodonPolicy() *bluemonday.Policy {
 var articleBlockTag = regexp.MustCompile(`(?i)<(/?)(div|section|article|aside|header|footer|nav|main|dl|dt|dd|form|fieldset|address|details|summary|center)(?:[\s/](?:[^>"']|"[^"]*"|'[^']*')*)?>`)
 
 var (
-	// An image must be an absolute web address, which also rules out data:, javascript:, blob: and //host forms
-	articleImageSource = regexp.MustCompile(`(?i)^https?://[^\s\x00-\x1f"'<>\\]{1,1000}$`)
+	// An image must be an absolute https address, which also rules out data:, javascript:, blob: and //host forms
+	articleImageSource = regexp.MustCompile(`(?i)^https://[^\s\x00-\x1f"'<>\\]{1,1000}$`)
 	articleSize        = regexp.MustCompile(`^[0-9]{1,5}$`)
 	imageTag           = regexp.MustCompile(`<img(\s[^>]*)?/?>`)
+	imageSource        = regexp.MustCompile(` src="([^"]*)"`)
+	imageAlt           = regexp.MustCompile(` alt="([^"]*)"`)
 
 	articlePolicy = sync.OnceValue(newArticlePolicy)
 )
@@ -109,8 +113,8 @@ var (
 // newArticlePolicy builds the allowlist for long-form content (an Article, which has headings, pictures
 // and tables).  It keeps everything the Mastodon list keeps and adds the structure of a document.
 // It still has no scripts, styles, frames, forms, SVG or MathML, no style attribute, and no class other
-// than Mastodon's own.  Pictures load from absolute http(s) addresses only (finishArticleImages adds the
-// lazy-loading and no-referrer attributes after the policy has run).
+// than Mastodon's own.  Pictures load from absolute https addresses only, and finishArticleImages then applies the host and count
+// limits and adds the lazy-loading and no-referrer attributes.
 func newArticlePolicy() *bluemonday.Policy {
 
 	policy := newMastodonPolicy()
@@ -127,23 +131,88 @@ func newArticlePolicy() *bluemonday.Policy {
 	return policy
 }
 
-// finishArticleImages adds the attributes that keep a remote picture from tracking the reader: it loads lazily
-// and sends no referrer.  An image without a source is removed.  The input is the policy's own output, where an
-// attribute value cannot hold a ">" or a quote, so the tag can be matched on its own.
+// ArticleMaxImages is the most pictures kept in one long-form post.  Every picture is a request that the reader's
+// device makes to a host the author chose, so a post cannot hold an unlimited number of them.
+const ArticleMaxImages = 20
+
+// finishArticleImages keeps the pictures that may load, and adds the attributes that keep them from tracking
+// the reader: a picture loads lazily and sends no referrer.  A picture without an allowed source (see
+// articleImageAllowed), and every picture past ArticleMaxImages, is removed and its alt text stays as text.
+// The input is the policy's own output, where an attribute value cannot hold a ">" or a quote, so a tag can be
+// matched on its own.
 func finishArticleImages(value string) string {
 
 	if !strings.Contains(value, "<img") {
 		return value
 	}
 
+	kept := 0
+
 	return imageTag.ReplaceAllStringFunc(value, func(tag string) string {
 
-		if !strings.Contains(tag, ` src="`) {
+		source := imageSource.FindStringSubmatch(tag)
+
+		if source == nil || kept >= ArticleMaxImages || !articleImageAllowed(html.UnescapeString(source[1])) {
+
+			if alt := imageAlt.FindStringSubmatch(tag); alt != nil {
+				return alt[1]
+			}
+
 			return ""
 		}
 
+		kept++
 		return `<img loading="lazy" referrerpolicy="no-referrer"` + strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(tag, "<img"), ">"), "/") + ">"
 	})
+}
+
+// articleImageAllowed returns TRUE when a reader's device may load a picture from this address.  The reader's
+// browser makes the request, not this server, so the point is to keep an author on another server from
+// aiming a reader's device at an address on the reader's own network (the cloud metadata address, a router,
+// a local admin page).  An address is allowed when it is https, has no user name or password, and names a
+// public host: not an IP address in any notation (a browser reads "2130706433", "0x7f.1" and "017.0.0.1" as
+// IPv4 addresses), not a single-label name, and not a local name (see uri.IsLocalHostname).
+func articleImageAllowed(address string) bool {
+
+	parsed, err := url.Parse(address)
+
+	if err != nil || parsed.Scheme != "https" || parsed.User != nil || parsed.Opaque != "" {
+		return false
+	}
+
+	host, err := idna.Lookup.ToASCII(strings.TrimSuffix(parsed.Hostname(), "."))
+
+	if err != nil || host == "" || len(host) > 253 {
+		return false
+	}
+
+	host = strings.ToLower(host)
+
+	// Names are letters, digits and hyphens.  This rules out IPv6 literals (colons), percent escapes and spaces.
+	for _, char := range host {
+		if (char < 'a' || char > 'z') && (char < '0' || char > '9') && char != '-' && char != '.' {
+			return false
+		}
+	}
+
+	labels := strings.Split(host, ".")
+
+	if len(labels) < 2 {
+		return false
+	}
+
+	for _, label := range labels {
+		if label == "" || len(label) > 63 {
+			return false
+		}
+	}
+
+	// A real top-level domain starts with a letter.  Any name that ends in a number is read as an IP address.
+	if first := labels[len(labels)-1][0]; first < 'a' || first > 'z' {
+		return false
+	}
+
+	return !uri.IsLocalHostname(host)
 }
 
 // MastodonArticleHTML cleans the content of a long-form post (an Article) from another server, or from a
@@ -156,18 +225,37 @@ func MastodonArticleHTML(value string) string {
 // LongFormMark starts the content of a status that holds long-form markup.  toot's Status has no field to
 // say so, so the builder of the status puts this mark in front of the content (MarkLongForm) and the cleaner
 // of the response reads it (MastodonStatusHTML).  It is a private-use character, which no cleaner lets
-// through, so it never reaches a client.  A remote server that types it into a Note chooses the long-form
-// list for that Note, which it could also do by calling the Note an Article, so it gains nothing.
+// through, so it never reaches a client.  Every builder strips private-use characters from the content it
+// reads (StripPrivateUse, MarkLongForm) before it decides to mark, so an author cannot type the mark.
 const LongFormMark = "\uE002"
 
 // MarkLongForm marks status content as long-form.  Empty content stays empty.
 func MarkLongForm(value string) string {
+
+	value = StripPrivateUse(value)
 
 	if value == "" {
 		return ""
 	}
 
 	return LongFormMark + value
+}
+
+// StripPrivateUse removes every private-use character (U+E000 to U+F8FF, which holds LongFormMark) from content
+// from an author.  A builder runs this on content before it decides whether to mark it, so only the builder can
+// ever put a mark in front of content.
+func StripPrivateUse(value string) string {
+
+	if !strings.ContainsFunc(value, isPrivateUse) {
+		return value
+	}
+
+	return strings.Map(func(char rune) rune {
+		if isPrivateUse(char) {
+			return -1
+		}
+		return char
+	}, value)
 }
 
 // MastodonStatusHTML cleans the content of a status: with the long-form list when the content is marked
@@ -482,7 +570,8 @@ func markupDepth(markup string) int {
 		case html.StartTagToken:
 			name, _ := tokens.TagName()
 
-			if string(name) == "br" {
+			// A void element has no end tag and holds nothing, so it cannot nest
+			if string(name) == "br" || string(name) == "img" || string(name) == "hr" {
 				continue
 			}
 

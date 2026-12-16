@@ -386,7 +386,7 @@ func newsItemToStatus(client streams.Client, factory *service.Factory, session d
 	status.Visibility = documentVisibility(document)
 	status.Filtered = labelFilterResults(document.Metadata.Labels)
 	applyRemoteReply(&status, client, factory, session, document)
-	status.Content = longFormContent(document, markHashtagLinks(document.Content(), status.Tags))
+	status.Content = documentContent(document, status.Tags)
 
 	// What the post quotes, in the consent state VerifyQuote recorded on the item (FEP-044f, FEP-dd4b)
 	status.Quote = quoteEntity(newsItem.Quote, newsItem.QuoteState, quotedStatusLoader(client, factory, session, accounts))
