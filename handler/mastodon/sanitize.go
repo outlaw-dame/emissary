@@ -7,6 +7,7 @@ import (
 
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/tools/convert"
+	"github.com/EmissarySocial/emissary/tools/mediaproxy"
 	"github.com/benpate/toot/object"
 )
 
@@ -30,6 +31,7 @@ import (
 type cleaner struct {
 	host  string
 	notes map[string]string
+	media MediaRewriter // when set, pictures on other servers are served through this server (see MediaRewriter)
 }
 
 // sanitizeEntity cleans everything that the Mastodon API writes, wherever it is nested.  The entities
@@ -37,7 +39,12 @@ type cleaner struct {
 // of either) is walked by reflection, so a new entity type is cleaned without being listed anywhere
 // (see walk).  host is this server's address, see cleaner.
 func sanitizeEntity(value any, host string) any {
-	return cleaner{host: host, notes: map[string]string{}}.clean(value)
+	return sanitizeEntityWith(value, host, nil)
+}
+
+// sanitizeEntityWith is sanitizeEntity for a response whose remote pictures are rewritten by media
+func sanitizeEntityWith(value any, host string, media MediaRewriter) any {
+	return cleaner{host: host, notes: map[string]string{}, media: media}.clean(value)
 }
 
 // clean is the type switch behind sanitizeEntity.  It lists the toot entities whose fields need
@@ -228,6 +235,17 @@ func (c cleaner) bio(note string) string {
 	return cleaned
 }
 
+// proxied returns the address of this server's copy of a picture on another server, or the address unchanged when
+// there is no proxy.  Run it on an address that has already been cleaned.
+func (c cleaner) proxied(address string, purpose mediaproxy.Purpose) string {
+
+	if c.media == nil {
+		return address
+	}
+
+	return c.media(address, purpose)
+}
+
 // sanitizeAccount cleans a profile: names, bio, profile fields, emoji, and every link
 func (c cleaner) sanitizeAccount(account object.Account) object.Account {
 
@@ -236,10 +254,10 @@ func (c cleaner) sanitizeAccount(account object.Account) object.Account {
 	account.DisplayName = convert.MastodonText(account.DisplayName)
 	account.Note = c.bio(account.Note)
 	account.URL = convert.MastodonURL(account.URL)
-	account.Avatar = convert.MastodonURL(account.Avatar)
-	account.AvatarStatic = convert.MastodonURL(account.AvatarStatic)
-	account.Header = convert.MastodonURL(account.Header)
-	account.HeaderStatic = convert.MastodonURL(account.HeaderStatic)
+	account.Avatar = c.proxied(convert.MastodonURL(account.Avatar), mediaproxy.Avatar)
+	account.AvatarStatic = c.proxied(convert.MastodonURL(account.AvatarStatic), mediaproxy.Avatar)
+	account.Header = c.proxied(convert.MastodonURL(account.Header), mediaproxy.Header)
+	account.HeaderStatic = c.proxied(convert.MastodonURL(account.HeaderStatic), mediaproxy.Header)
 
 	// A blank image fails a whole timeline in Ice Cubes, so a link that was dropped gets the default back
 	if c.host != "" {
@@ -278,7 +296,7 @@ func (c cleaner) sanitizeMedia(media object.MediaAttachment) object.MediaAttachm
 	media.ID = cleanMediaID(media.ID)
 	media.Description = convert.MastodonText(media.Description)
 	media.URL = convert.MastodonURL(media.URL)
-	media.PreviewURL = convert.MastodonURL(media.PreviewURL)
+	media.PreviewURL = c.proxied(convert.MastodonURL(media.PreviewURL), mediaproxy.Preview)
 	media.RemoteURL = convert.MastodonURL(media.RemoteURL)
 	media.Blurhash = convert.MastodonBlurhash(media.Blurhash)
 	return media

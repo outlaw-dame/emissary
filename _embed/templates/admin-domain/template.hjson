@@ -100,6 +100,24 @@
 			]
 		}
 
+		// Whether other servers' pictures are shown through this domain (Domain.DirectRemoteMedia, edited as the inverted, virtual proxyRemoteMedia)
+		remoteMedia: {
+			roles:["owner"]
+			steps: [
+				{do:"as-modal", steps:[
+					{do:"view-html"}
+					{do:"edit", form:{
+						type:"layout-vertical",
+						children: [
+							{type:"toggle", path:"proxyRemoteMedia", options:{true-text:"YES. Show other servers' pictures through this site", false-text:"NO. Send readers straight to the other servers"}}
+						]
+					}}
+					{do:"save", comment:"Remote media setting changed"}
+					{do:"refresh-page"}
+				]}
+			]
+		}
+
 		// The AI-crawler block in robots.txt (Domain.AllowAICrawlers, edited as the inverted, virtual blockAiCrawlers)
 		crawlers: {
 			roles:["owner"]

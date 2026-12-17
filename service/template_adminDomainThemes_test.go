@@ -82,6 +82,11 @@ func (builder adminSettingsBuilder) IsMobile() bool {
 	return false
 }
 
+// DirectRemoteMedia returns FALSE, the default: remote pictures go through the media proxy
+func (builder adminSettingsBuilder) DirectRemoteMedia() bool {
+	return false
+}
+
 // AllowAICrawlers returns FALSE, the default: robots.txt asks AI crawlers to stay away
 func (builder adminSettingsBuilder) AllowAICrawlers() bool {
 	return false

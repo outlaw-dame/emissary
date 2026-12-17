@@ -362,10 +362,12 @@ func TestAttachment_CanServeInline(t *testing.T) {
 		{"archive.zip", "application/zip", false, "archive is not re-encoded"},
 		{"noextension", "application/octet-stream", false, "no extension to type it by"},
 		{"", "", false, "no filename at all"},
-		// SVG can carry script, but it never reaches the browser as SVG: the rules
-		// force the download extension to .webp, so FFmpeg either re-encodes it or
-		// fails, and the raw markup is never served.
-		{"poc.svg", "image/svg+xml", true, "SVG is re-encoded, not passed through"},
+		// SVG can carry script and FFmpeg builds with librsvg parse it, so an SVG that
+		// reaches the media server (uploads are converted to PNG first) is only a download.
+		{"poc.svg", "image/svg+xml", false, "SVG is never rendered or passed to FFmpeg"},
+		{"poc.png", "image/svg+xml", false, "SVG contents under an image filename"},
+		{"poc.svg", "image/svg+xml; charset=utf-8", false, "SVG with parameters"},
+		{"legacy.svg", "", false, "legacy SVG, typed by its filename"},
 
 		// Attachments uploaded before content sniffing have no ContentType, so the
 		// filename alone decides -- exactly the behavior these records shipped with.

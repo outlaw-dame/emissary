@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/EmissarySocial/emissary/tools/svgraster"
 	"github.com/benpate/data/journal"
 	"github.com/benpate/hannibal/vocab"
 	"github.com/benpate/mediaserver"
@@ -196,6 +197,13 @@ func (attachment Attachment) CanServeInline() bool {
 		return false
 	}
 
+	// RULE: An SVG is a document that can carry script, and the media server would hand it to the
+	// browser unchanged.  Uploads are converted to PNG before they are stored, so an SVG here
+	// arrived some other way (an import, an older record), and it is only ever a download.
+	if attachment.isSVG() {
+		return false
+	}
+
 	// Attachments that predate content sniffing have nothing left to check.
 	if attachment.ContentType == "" {
 		return true
@@ -207,6 +215,17 @@ func (attachment Attachment) CanServeInline() bool {
 	// makes of it.  The two categories need not match each other -- FFmpeg generates
 	// the output bytes either way.
 	return isInlineMediaCategory(list.Slash(attachment.ContentType).First())
+}
+
+// isSVG returns TRUE if this Attachment is an SVG document, by its sniffed type or, for records
+// that predate sniffing, by its filename.
+func (attachment Attachment) isSVG() bool {
+
+	if attachment.ContentType != "" {
+		return strings.EqualFold(strings.TrimSpace(list.Semicolon(attachment.ContentType).First()), svgraster.ContentType)
+	}
+
+	return strings.EqualFold(list.Semicolon(attachment.OriginalMimeType()).First(), svgraster.ContentType)
 }
 
 // isInlineMediaCategory returns TRUE if a mime category is one that MediaServer re-encodes.

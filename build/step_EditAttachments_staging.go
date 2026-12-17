@@ -177,7 +177,7 @@ func stageFile(builder Builder, userID primitive.ObjectID, header *multipart.Fil
 	}
 
 	// The Save checks the type again when it adopts, against the same step
-	uploads, err := openUploads([]*multipart.FileHeader{header}, acceptType)
+	uploads, err := openUploads(builder.request().Context(), []*multipart.FileHeader{header}, acceptType)
 
 	if err != nil {
 		return model.Attachment{}, derp.Wrap(err, location, "Reading uploaded file", header.Filename)
@@ -189,7 +189,7 @@ func stageFile(builder Builder, userID primitive.ObjectID, header *multipart.Fil
 	upload := uploads[0]
 
 	attachment := model.NewAttachment(model.AttachmentObjectTypeUser, userID)
-	attachment.Original = upload.header.Filename
+	attachment.Original = upload.filename
 	attachment.ContentType = upload.contentType
 	attachment.Category = model.AttachmentCategoryStaging
 

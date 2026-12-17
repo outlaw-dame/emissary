@@ -188,6 +188,8 @@ func main() {
 				return domain.Host()
 			}
 			return ""
+		}, Media: func(request *http.Request) mastodon.MediaRewriter {
+			return mediaRewriterFor(serverFactory, request)
 		}}
 
 		// Prepare HTTP and HTTPS servers using the new configuration
@@ -410,6 +412,8 @@ func makeApplicationRoutes(factory *server.Factory, e *echo.Echo) {
 	e.HEAD("/.intents/discover", refuseHead) // GET only: each request fetches a remote actor the caller names
 	e.GET("/.intents/:intent", handler.WithFactory(factory, handler.GetOutboundIntent))
 	e.HEAD("/.intents/:intent", handler.WithFactory(factory, handler.GetOutboundIntent))
+	e.GET("/.media-proxy/:token", handler.GetMediaProxy(factory))
+	e.HEAD("/.media-proxy/:token", refuseHead) // GET only: each request may fetch a picture from another server
 	e.POST("/.masquerade", handler.WithOwner(factory, handler.PostMasquerade))
 	e.GET("/.mailchimp/webhook/:userConnectionId", handler.WithFactory(factory, handler.GetMailchimpWebhook))
 	e.HEAD("/.mailchimp/webhook/:userConnectionId", handler.WithFactory(factory, handler.GetMailchimpWebhook))
@@ -1256,4 +1260,34 @@ func handleActivityPubError(ctx echo.Context, err error) bool {
 // the path, or the route does not serve the request's method.
 func isRoutingError(err error) bool {
 	return errors.Is(err, echo.ErrNotFound) || errors.Is(err, echo.ErrMethodNotAllowed)
+}
+
+// mediaRewriterFor returns the rewriter that serves other servers' pictures through the domain a request was made
+// to, or nil when that domain has turned its media proxy off or cannot sign (no master key).
+func mediaRewriterFor(serverFactory *server.Factory, request *http.Request) mastodon.MediaRewriter {
+
+	factory, err := serverFactory.ByHostname(serverFactory.Hostname(request))
+
+	if err != nil || !factory.Domain().Cached().ProxyRemoteMedia() {
+		return nil
+	}
+
+	signer, err := factory.MediaProxySigner()
+
+	if err != nil {
+		return nil
+	}
+
+	// Pictures on this server's own domains, personalized subdomains included, are not proxied
+	isLocal := func(hostname string) bool {
+
+		if _, err := serverFactory.ByHostname(hostname); err == nil {
+			return true
+		}
+
+		_, _, err := serverFactory.ByPersonalizedHostname(hostname)
+		return err == nil
+	}
+
+	return mastodon.NewMediaRewriter(factory.Host(), signer, isLocal, time.Now())
 }

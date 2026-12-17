@@ -104,6 +104,14 @@ func (writableDomain *WritableDomain) SetBool(name string, value bool) bool {
 	case "blockAiCrawlers":
 		writableDomain.AllowAICrawlers = !value
 		return true
+
+	case "directRemoteMedia":
+		writableDomain.DirectRemoteMedia = value
+		return true
+
+	case "proxyRemoteMedia":
+		writableDomain.DirectRemoteMedia = !value
+		return true
 	}
 
 	return false

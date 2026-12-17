@@ -182,6 +182,11 @@ func (w Domain) AllowAICrawlers() bool {
 	return w._writableDomain.AllowAICrawlers
 }
 
+// DirectRemoteMedia returns TRUE when the Domain being built hands out other servers' pictures as they are, instead of through its media proxy
+func (w Domain) DirectRemoteMedia() bool {
+	return w._writableDomain.DirectRemoteMedia
+}
+
 // Data returns the named value from this Domain's custom data map
 func (w Domain) Data(key string) string {
 	return w._writableDomain.Data.GetString(key)

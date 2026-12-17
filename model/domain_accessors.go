@@ -35,6 +35,8 @@ func DomainSchema() schema.Element {
 			"stateId":              schema.String{Enum: []string{DomainStateStartup, DomainStateLive}},
 			"allowAiCrawlers":      schema.Boolean{},
 			"blockAiCrawlers":      schema.Boolean{}, // Virtual: the inverse of allowAiCrawlers, for a toggle that reads "Block AI crawlers"
+			"directRemoteMedia":    schema.Boolean{},
+			"proxyRemoteMedia":     schema.Boolean{}, // Virtual: the inverse of directRemoteMedia, for a toggle that reads "Serve other servers' pictures from here"
 		},
 	}
 }
@@ -53,6 +55,12 @@ func (domain Domain) GetBoolOK(name string) (bool, bool) {
 
 	case "blockAiCrawlers":
 		return !domain.AllowAICrawlers, true
+
+	case "directRemoteMedia":
+		return domain.DirectRemoteMedia, true
+
+	case "proxyRemoteMedia":
+		return domain.ProxyRemoteMedia(), true
 	}
 
 	return false, false

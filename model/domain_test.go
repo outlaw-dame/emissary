@@ -317,3 +317,24 @@ func TestDomain_BlockAICrawlers(t *testing.T) {
 	require.True(t, domain.SetBool("allowAiCrawlers", false))
 	require.False(t, domain.AllowAICrawlers)
 }
+
+// TestDomain_ProxyRemoteMedia edits DirectRemoteMedia through its inverted, virtual toggle, and proxies by default
+func TestDomain_ProxyRemoteMedia(t *testing.T) {
+
+	domain := NewWritableDomain()
+	require.True(t, domain.ProxyRemoteMedia(), "remote pictures are proxied unless the owner turns it off")
+
+	value, ok := domain.GetBoolOK("proxyRemoteMedia")
+	require.True(t, ok)
+	require.True(t, value)
+
+	require.True(t, domain.SetBool("proxyRemoteMedia", false))
+	require.True(t, domain.DirectRemoteMedia)
+	require.False(t, domain.ProxyRemoteMedia())
+
+	value, _ = domain.GetBoolOK("proxyRemoteMedia")
+	require.False(t, value)
+
+	require.True(t, domain.SetBool("directRemoteMedia", false))
+	require.True(t, domain.ProxyRemoteMedia())
+}
