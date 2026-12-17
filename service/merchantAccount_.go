@@ -8,6 +8,7 @@ import (
 
 	"github.com/EmissarySocial/emissary/config"
 	"github.com/EmissarySocial/emissary/model"
+	"github.com/EmissarySocial/emissary/queries"
 	"github.com/benpate/data"
 	"github.com/benpate/data/option"
 	"github.com/benpate/derp"
@@ -144,6 +145,53 @@ func (service *MerchantAccount) Save(session data.Session, merchantAccount *mode
 		return derp.Wrap(err, location, "Saving MerchantAccount", merchantAccount.MerchantAccountID, note)
 	}
 
+	return nil
+}
+
+// LoadOrCreate returns the User's live MerchantAccount of this type and mode, creating it from the
+// provided candidate when they have none. Several requests can arrive at once (a double click, a
+// retry, two servers), and the database decides which one creates it: every caller gets the same
+// account back, and the candidate is overwritten with it.
+func (service *MerchantAccount) LoadOrCreate(session data.Session, candidate *model.MerchantAccount, note string) error {
+
+	const location = "service.MerchantAccount.LoadOrCreate"
+
+	if candidate.UserID.IsZero() {
+		return derp.Validation("UserID cannot be zero")
+	}
+
+	encryptionKey, err := config.DecodeMasterKey(service.encryptionKey)
+
+	if err != nil {
+		return derp.Wrap(err, location, "Decoding encryption key")
+	}
+
+	if err := candidate.Vault.Encrypt(encryptionKey); err != nil {
+		return derp.Wrap(err, location, "Encrypting vault values")
+	}
+
+	if _, err := service.Schema().Validate(candidate); err != nil {
+		return derp.Wrap(err, location, "Validating MerchantAccount")
+	}
+
+	candidate.SetCreated(note)
+
+	if _, err := queries.MerchantAccountInsertOnce(session.Context(), service.collection(session), candidate); err != nil {
+		return derp.Wrap(err, location, "Creating MerchantAccount")
+	}
+
+	// Load whichever row won, whether it was ours or not
+	criteria := exp.Equal("userId", candidate.UserID).
+		AndEqual("type", candidate.Type).
+		AndEqual("liveMode", candidate.LiveMode)
+
+	winner := model.NewMerchantAccount()
+
+	if err := service.Load(session, criteria, &winner); err != nil {
+		return derp.Wrap(err, location, "Loading MerchantAccount", candidate.UserID, candidate.Type)
+	}
+
+	*candidate = winner
 	return nil
 }
 

@@ -430,6 +430,7 @@ func makeApplicationRoutes(factory *server.Factory, e *echo.Echo) {
 	// e.POST("/.stripe/webhook/checkout", handler.WithMerchantAccount(factory, handler.PostStripeWebhook_Checkout))
 	e.GET("/.stripe-connect/connect", handler.WithAuthenticatedUser(factory, handler.GetStripeConnect))
 	e.HEAD("/.stripe-connect/connect", handler.WithAuthenticatedUser(factory, handler.GetStripeConnect))
+	e.POST("/.stripe-connect/connect", handler.WithAuthenticatedUser(factory, handler.PostStripeConnect))
 	e.POST("/.stripe-connect/webhook/signup", handler.WithDomain(factory, stripe.PostSignupWebhook))
 	e.POST("/.stripe-connect/webhook/checkout", handler.WithConnection(model.ConnectionProviderStripeConnect, factory, handler.PostStripeConnectWebhook_Checkout))
 	e.GET("/.themes/:themeId/:bundleId", handler.GetThemeBundle(factory))

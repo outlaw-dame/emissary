@@ -5,6 +5,7 @@
 	$connection.Value -}} {{- if eq "OAUTH" $connection.Group -}}
 	<a
 		href="/.{{$token}}/connect"
+		hx-boost="false"
 		class="clickable card padding hover-outline text-nocolor margin-bottom turboclick"
 		role="button"
 	>
