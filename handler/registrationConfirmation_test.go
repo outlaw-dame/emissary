@@ -115,7 +115,9 @@ func TestParseRegistrationConfirmationForm(t *testing.T) {
 	}
 }
 
-const authorizePath = "/oauth/authorize?client_id=https%3A%2F%2Fapp.qwerty.social%2Foauth%2Fclient.json&code_challenge=abc&code_challenge_method=S256&redirect_uri=https%3A%2F%2Fapp.qwerty.social%2FOnboarding.dc.html&response_type=code&scope=read+write&state=xyz"
+// authorizePath is the consent request the qwerty. app sends, with the client it ships in pwa/oauth/client.json.
+// The app is served from the same origin as Emissary, under /app/.
+const authorizePath = "/oauth/authorize?client_id=https%3A%2F%2Fqwerty.social%2Fapp%2Foauth%2Fclient.json&code_challenge=abc&code_challenge_method=S256&redirect_uri=https%3A%2F%2Fqwerty.social%2Fapp%2FOnboarding.dc.html&response_type=code&scope=read+write&state=xyz"
 
 func TestRegistrationReturnPath(t *testing.T) {
 	for _, tc := range []struct {
@@ -125,6 +127,11 @@ func TestRegistrationReturnPath(t *testing.T) {
 	}{
 		{"authorize with query", authorizePath, authorizePath},
 		{"plain path", "/@me", "/@me"},
+		// Any same-site path is allowed on purpose, not only /oauth/authorize
+		{"profile", "/@alice", "/@alice"},
+		{"stream with query", "/some-stream?view=list", "/some-stream?view=list"},
+		{"the app", "/app/AniF7v4.dc.html", "/app/AniF7v4.dc.html"},
+		{"longer authorize-like path", "/oauth/authorizex", "/oauth/authorizex"},
 		{"empty", "", ""},
 		{"absolute url", "https://evil.example/x", ""},
 		{"same host absolute url", "https://qwerty.social/oauth/authorize?a=b", ""},

@@ -87,6 +87,10 @@ const maxReturnPathLength = 2000
 // returns "" for anything else.  calcNextURL quietly rewrites unsafe input into something safe,
 // which is right for a redirect but wrong here: a sign-up link that was tampered with should lose
 // its return address, not be repaired into a different one.
+//
+// Any page on this site is allowed, not only /oauth/authorize, so that sign-up started from a
+// profile or a stream can return there too.  That is safe because the value can never name another
+// host, and anything it does name is a page the visitor could open directly.
 func registrationReturnPath(next string) string {
 
 	if len(next) > maxReturnPathLength {

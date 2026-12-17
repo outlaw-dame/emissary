@@ -150,7 +150,7 @@ func TestParseStream_RejectsReservedTokens(t *testing.T) {
 	}
 
 	// Every reserved token must be rejected, with or without a trailing action.
-	for _, reserved := range []string{"admin", "startup", "oauth", "signin", "signout", "register"} {
+	for _, reserved := range append([]string{"admin", "startup", "oauth", "signin", "signout", "register", "app"}, ReservedStreamTokens()...) {
 		fail("https://example.com/" + reserved)
 		fail("https://example.com/" + reserved + "/edit")
 	}
@@ -167,7 +167,7 @@ func TestParseStream_RejectsReservedTokens(t *testing.T) {
 func TestIsReservedPath(t *testing.T) {
 
 	// Every reserved token
-	for _, reserved := range []string{"admin", "startup", "oauth", "signin", "signout", "register"} {
+	for _, reserved := range append([]string{"admin", "startup", "oauth", "signin", "signout", "register", "app"}, ReservedStreamTokens()...) {
 		require.True(t, isReservedPath(reserved), "expected %q to be reserved", reserved)
 	}
 

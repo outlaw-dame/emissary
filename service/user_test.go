@@ -43,6 +43,15 @@ func TestUser_ValidateUsername_FreeUsername(t *testing.T) {
 	require.NoError(t, service.ValidateUsername(session, primitive.NewObjectID(), "bob"))
 }
 
+// TestUser_ValidateUsername_AppIsStillAHandle confirms that reserving "app" as a Stream token leaves
+// the @app handle alone, because handles live under /@ and never meet the route
+func TestUser_ValidateUsername_AppIsStillAHandle(t *testing.T) {
+
+	service, session := newUserValidateTestService()
+
+	require.NoError(t, service.ValidateUsername(session, primitive.NewObjectID(), "app"))
+}
+
 // TestUser_ValidateUsername_StreamErrorIsNotAvailability confirms that a database failure while
 // checking Stream tokens is reported, rather than reading as an available username.
 func TestUser_ValidateUsername_StreamErrorIsNotAvailability(t *testing.T) {

@@ -1,64 +1,20 @@
 package mastodon
 
 import (
-	"context"
-	"embed"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/EmissarySocial/emissary/config"
-	"github.com/EmissarySocial/emissary/internal/testmongo"
+	"github.com/EmissarySocial/emissary/internal/testserver"
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/server"
 	"github.com/EmissarySocial/emissary/service"
-	"github.com/benpate/derp"
 	"github.com/benpate/toot/txn"
 	"github.com/stretchr/testify/require"
-	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
-	"go.mongodb.org/mongo-driver/mongo"
-	"go.mongodb.org/mongo-driver/mongo/options"
-	"go.mongodb.org/mongo-driver/mongo/readpref"
 )
-
-const followTestConnection = "mongodb://localhost:27017/?directConnection=true"
-
-// followTestStorage keeps the server configuration in memory, so a test needs no config file
-type followTestStorage struct {
-	lock   sync.Mutex
-	stored config.Config
-}
-
-func (storage *followTestStorage) Subscribe() <-chan config.Config {
-	return make(chan config.Config)
-}
-
-func (storage *followTestStorage) Read() (config.Config, error) {
-	storage.lock.Lock()
-	defer storage.lock.Unlock()
-	return storage.stored.Copy(), nil
-}
-
-func (storage *followTestStorage) Write(value config.Config) (config.Config, error) {
-	storage.lock.Lock()
-	defer storage.lock.Unlock()
-
-	if value.Revision != storage.stored.Revision {
-		return config.Config{}, derp.Conflict("followTestStorage.Write", "The configuration was changed")
-	}
-
-	stored := value.Copy()
-	stored.Revision++
-	storage.stored = stored
-
-	return stored.Copy(), nil
-}
-
-func (storage *followTestStorage) Close() {}
 
 // followTestServer is a real server factory with one live domain, on throwaway databases
 type followTestServer struct {
@@ -73,82 +29,9 @@ func newFollowTestServer(t *testing.T) followTestServer {
 
 	t.Helper()
 
-	if testing.Short() {
-		t.Skip("Skipping MongoDB integration test in -short mode")
-	}
+	booted := testserver.New(t, "followtest", nil)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	client, err := mongo.Connect(ctx, options.Client().ApplyURI(followTestConnection))
-
-	if err != nil || client.Ping(ctx, readpref.Primary()) != nil {
-		testmongo.Unavailable(t, "Skipping: no MongoDB at "+followTestConnection)
-	}
-
-	suffix := primitive.NewObjectID().Hex()
-	commonName := "emissary_followtest_common_" + suffix
-	domainName := "emissary_followtest_" + suffix
-	hostname := "localhost" // a local hostname lets this server load the actor from a loopback test server
-
-	t.Cleanup(func() {
-		dropContext, dropCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer dropCancel()
-		_ = client.Database(commonName).Drop(dropContext)
-		_ = client.Database(domainName).Drop(dropContext)
-		_ = client.Disconnect(dropContext)
-	})
-
-	value := config.DefaultConfig()
-	value.Templates = nil
-	value.ActivityPubCache = map[string]string{"connectString": followTestConnection, "database": commonName}
-	value.AttachmentOriginals = map[string]string{"adapter": "FILE", "location": t.TempDir()}
-	value.AttachmentCache = map[string]string{"adapter": "FILE", "location": t.TempDir()}
-	value.ExportCache = map[string]string{"adapter": "FILE", "location": t.TempDir()}
-	value.Domains.Put(config.Domain{
-		DomainID:      suffix,
-		Hostname:      hostname,
-		ConnectString: followTestConnection,
-		DatabaseName:  domainName,
-		MasterKey:     config.NewMasterKey(),
-	})
-
-	factory, err := server.NewFactory(&followTestStorage{stored: value}, value, make(chan config.Config), embed.FS{})
-	require.NoError(t, err)
-
-	domain, err := factory.ByHostname(hostname)
-	require.NoError(t, err)
-	t.Cleanup(domain.Close)
-
-	// The domain upgrades its database and builds its indexes in the background.  The last step is the
-	// index sync, so a Following index is the sign that everything is ready, and the unique one is the
-	// index that the follow endpoints depend on.
-	require.Eventually(t, func() bool {
-		listContext, listCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer listCancel()
-
-		cursor, listErr := client.Database(domainName).Collection("Following").Indexes().List(listContext)
-
-		if listErr != nil {
-			return false
-		}
-
-		var indexes []bson.M
-
-		if cursor.All(listContext, &indexes) != nil {
-			return false
-		}
-
-		for _, index := range indexes {
-			if index["name"] == "idx_Following_User_Profile_Unique" {
-				return true
-			}
-		}
-
-		return false
-	}, 60*time.Second, 200*time.Millisecond, "the domain never finished its upgrade")
-
-	return followTestServer{server: factory, domain: domain, hostname: hostname}
+	return followTestServer{server: booted.Server, domain: booted.Domain, hostname: booted.Hostname}
 }
 
 // newFollowTestUser saves a local User, which is who a Mastodon token belongs to

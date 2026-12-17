@@ -38,8 +38,15 @@ func TestRoutes_ReservedStreamTokens(t *testing.T) {
 		require.Contains(t, reserved, segment, "/%s is a route, so add %q to reservedStreamTokens", segment, segment)
 	}
 
-	// RULE: Every reserved token is still a route, so the list cannot rot
+	// RULE: Every reserved token is still a route, so the list cannot rot.  The one exception is a path that
+	// a proxy in front of this server claims, which is a route on the deployed site and not in this router.
+	proxied := map[string]bool{"app": true} // the qwerty. app, served at /app/ from the same origin
+
 	for _, token := range reserved {
+		if proxied[token] {
+			require.NotContains(t, segments, token, "%q is now a route, so drop it from the proxied list", token)
+			continue
+		}
 		require.True(t, segments[token], "%q is no longer a route, so remove it from reservedStreamTokens", token)
 	}
 }

@@ -85,6 +85,51 @@ func TestStream_ValidateToken_RefusesEveryReservedToken(t *testing.T) {
 	require.Zero(t, session.users.loads, "a reserved token must be refused without a lookup")
 }
 
+// TestStream_ValidateToken_ReservesTheAppPaths confirms that a member cannot claim /app, which the qwerty. app
+// is served from, or the /.well-known/ files it needs, however the token is spelled
+func TestStream_ValidateToken_ReservesTheAppPaths(t *testing.T) {
+
+	service, session := newStreamValidateTestService(model.NewUser())
+	stream := primitive.NewObjectID()
+
+	for _, token := range []string{
+		"app", "App", "APP", "aPp",
+		".well-known", ".well-known/assetlinks.json", ".app", "...",
+		"oauth", "OAuth", "signin",
+	} {
+		err := service.ValidateToken(session, stream, token)
+		require.Error(t, err, token)
+		require.True(t, derp.IsBadRequest(err), token)
+		require.Equal(t, "This token is reserved by the server", derp.Message(err), token)
+	}
+
+	// Lookalikes are different names to the router, so they stay available
+	for _, token := range []string{"apps", "app2", "my-app", "аpp" /* Cyrillic a */, "ａpp" /* fullwidth a */} {
+		require.NoError(t, service.ValidateToken(session, stream, token), token)
+	}
+}
+
+// TestReservedStreamTokens_NamesTheApp pins the entries the qwerty. app depends on
+func TestReservedStreamTokens_NamesTheApp(t *testing.T) {
+	require.Contains(t, ReservedStreamTokens(), "app")
+	require.True(t, isReservedStreamToken("app"))
+	require.True(t, isReservedPath("app"))
+}
+
+// TestReservedPathsAndTokensShareOneList confirms that the URL locator and the token check cannot disagree
+func TestReservedPathsAndTokensShareOneList(t *testing.T) {
+
+	for _, token := range ReservedStreamTokens() {
+		require.True(t, isReservedPath(token), "isReservedPath must refuse %q", token)
+		require.True(t, isReservedStreamToken(token), "isReservedStreamToken must refuse %q", token)
+	}
+
+	for _, token := range []string{"home", "apps", "administration", ""} {
+		require.False(t, isReservedPath(token), token)
+		require.False(t, isReservedStreamToken(token), token)
+	}
+}
+
 // TestReservedStreamTokens_ReturnsACopy confirms that a caller cannot change the reserved list
 func TestReservedStreamTokens_ReturnsACopy(t *testing.T) {
 

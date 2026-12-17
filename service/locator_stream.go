@@ -1,6 +1,7 @@
 package service
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/benpate/derp"
@@ -54,13 +55,8 @@ func (service *Locator) ParseStream(url string) (string, string, error) {
 	return streamToken, action, nil
 }
 
-// isReservedPath returns TRUE if the path value provided is reserved.
+// isReservedPath returns TRUE if the path value provided is reserved.  It matches the exact segment, because
+// the router does, and shares its list with isReservedStreamToken so the two cannot disagree.
 func isReservedPath(value string) bool {
-
-	switch value {
-	case "admin", "startup", "oauth", "signin", "signout", "register":
-		return true
-	}
-
-	return false
+	return slices.Contains(reservedStreamTokens, value)
 }
