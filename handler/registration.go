@@ -61,20 +61,11 @@ func PostRegister(ctx *steranko.Context, factory *service.Factory, session data.
 		return inlineError(ctx, "Username taken.  Please choose again.")
 	}
 
-	// Collect user input into a transaction
-	txn := model.NewRegistrationTxn()
+	txn, err := bindRegistrationTxn(ctx)
 
-	if err := ctx.Bind(&txn); err != nil {
+	if err != nil {
 		return derp.Wrap(err, location, "Binding user input")
 	}
-
-	// JSON binding can populate fields that are not present in a browser form.
-	// Always replace the transaction identity with a server-generated value.
-	txn.UserID = primitive.NewObjectID().Hex()
-
-	// Remember where the new member was headed, if it is a safe local path.  It travels inside the
-	// sealed confirmation token, so the emailed link cannot be edited to point somewhere else.
-	txn.Next = registrationReturnPath(ctx.FormValue("next"))
 
 	// Validate the transaction
 	if err := factory.Registration().Validate(session, factory.User(), readOnlyDomain, txn); err != nil {
@@ -103,6 +94,35 @@ func PostRegister(ctx *steranko.Context, factory *service.Factory, session data.
 
 	// Report success to the client
 	return nil
+}
+
+// bindRegistrationTxn collects the sign-up form into a transaction.  Only the form fields are taken from
+// the request.  The identity is always made here, and the return path is kept only if it is a safe local
+// path, so it can travel inside the sealed confirmation token without the emailed link being editable.
+func bindRegistrationTxn(ctx echo.Context) (model.RegistrationTxn, error) {
+
+	const location = "handler.bindRegistrationTxn"
+
+	txn := model.NewRegistrationTxn()
+
+	if err := ctx.Bind(&txn); err != nil {
+		return model.RegistrationTxn{}, derp.Wrap(err, location, "Binding user input")
+	}
+
+	// JSON binding can populate fields that are not present in a browser form.
+	// Always replace the transaction identity with a server-generated value.
+	txn.UserID = primitive.NewObjectID().Hex()
+
+	// Remember where the new member was headed (for example, an OAuth consent screen)
+	txn.Next = registrationReturnPath(ctx.Request().PostFormValue("next"))
+
+	return txn, nil
+}
+
+// rememberRegistrationNext hands the return path from the confirmation step to AfterRegistrationCommit.
+// It is checked again there, right before it is used.
+func rememberRegistrationNext(ctx echo.Context, txn model.RegistrationTxn) {
+	ctx.Set(registrationNextKey, txn.Next)
 }
 
 // The confirmation page contains no scripts, external resources or automatic
@@ -207,8 +227,7 @@ func PostCompleteRegistration(ctx *steranko.Context, factory *service.Factory, s
 	}
 	// Do not issue an authenticated cookie before the transaction commits.
 	// The next request must authenticate through the ordinary sign-in path.
-	// The path is checked again in AfterRegistrationCommit, right before it is used.
-	ctx.Set(registrationNextKey, txn.Next)
+	rememberRegistrationNext(ctx, txn)
 	return nil
 }
 
