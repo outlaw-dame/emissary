@@ -22,6 +22,8 @@
 			
 			<form hx-post="/register" action="/register" method="post">
 
+				<input type="hidden" name="next" value="{{.QueryParam `next`}}">
+
 				{{- if ne "" $iconURL -}}
 					<img src="{{$iconURL}}" class="block margin-auto" style="width:clamp(100px, 50%, 400px)">
 				{{- end -}}
@@ -130,7 +132,7 @@
 
 					<div class="margin-top-xl">
 						Already have a profile?
-						<a href="/signin">Sign In &rarr;</a>
+						<a href="/signin{{with .QueryParam `next`}}?next={{.}}{{end}}">Sign In &rarr;</a>
 					</div>
 
 				</div>

@@ -186,7 +186,7 @@ Three rules follow. `Locator.GetWebFingerResult` tries a handle as a User first 
 
 `ValidateToken` reads before `Save` writes, so it cannot stop two servers taking one token at the same moment. The unique `idx_Stream_Token` does, and data-mongo answers the losing save with a 409. Do not remove it as redundant: in `TestStream_Save_TwoServersShareOneToken`, the index refused almost every loser, because both servers had already passed the check. Nothing repairs existing data before the index builds (see [../queries/AGENTS.md](../queries/AGENTS.md)).
 
-**A token cannot be one of the server's own routes.** Echo matches a fixed route before `/:stream`, so a Stream with the token `signin` would be unreachable at `/signin`. `reservedStreamTokens` lists the first path segments of the application routes, and `TestRoutes_ReservedStreamTokens` fails until the list matches the router in both directions, so adding a top-level route means adding its name there.
+**A token cannot be one of the server's own routes.** Echo matches a fixed route before `/:stream`, so a Stream with the token `signin` would be unreachable at `/signin`. `reservedStreamTokens` lists the first path segments of the application routes, and `TestRoutes_ReservedStreamTokens` fails until the list matches the router in both directions, so adding a top-level route means adding its name there. The one entry that is not a route here is `app`: a proxy serves the qwerty. app at `/app/` on the same origin, so the test lists it as proxied. A token that begins with a dot is refused too, which keeps `/.well-known/` free. `isReservedPath` (the URL locator) reads the same list, so the two cannot drift apart.
 
 ## `ActivityStream.Save` trusts its caller, so remote content is checked before it gets here
 

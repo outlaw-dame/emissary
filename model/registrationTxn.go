@@ -25,6 +25,7 @@ type RegistrationTxn struct {
 	// Internal values assigned by the server
 	UserID         string `json:"userId" form:"-"` // optional: Unique identifier for the User to be created.  Prevents replay/reuse attacks
 	AcceptLanguage string `json:"-" form:"-"`      // optional: The registering browser's Accept-Language header, from which the new User's default languages are derived
+	Next           string `json:"-" form:"-"`      // optional: Same-site path to return to after sign-in.  Sealed into the confirmation token, never bound from user input
 }
 
 // NewRegistrationTxn returns a fully initialized RegistrationTxn object
@@ -48,6 +49,7 @@ func ParseRegistrationFromClaims(claims jwt.MapClaims) RegistrationTxn {
 		AddGroups:      convert.String(claims["addGroups"]),
 		RemoveGroups:   convert.String(claims["removeGroups"]),
 		Secret:         convert.String(claims["secret"]),
+		Next:           convert.String(claims["next"]),
 	}
 }
 
@@ -94,6 +96,10 @@ func (txn RegistrationTxn) Claims() jwt.MapClaims {
 
 	if txn.Secret != "" {
 		result["secret"] = txn.Secret
+	}
+
+	if txn.Next != "" {
+		result["next"] = txn.Next
 	}
 
 	return result

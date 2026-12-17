@@ -55,7 +55,7 @@
 					{{- if .DomainHasRegistrationForm -}}
 						<div class="margin-top-xl">
 							<h2>Need an Account?</h2>
-							<a href="/register" class="button">Register Now &rarr;</a>
+							<a href="/register{{with .QueryParam `next`}}?next={{.}}{{end}}" class="button">Register Now &rarr;</a>
 						</div>
 					{{- end -}}
 

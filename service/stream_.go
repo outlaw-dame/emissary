@@ -1172,17 +1172,22 @@ func (service *Stream) validateChangedToken(session data.Session, stream *model.
 	return service.ValidateToken(session, stream.StreamID, stream.Token)
 }
 
-// reservedStreamTokens lists the first path segments of the server's own routes, which no Stream token may use
-var reservedStreamTokens = []string{"admin", "api", "nodeinfo", "oauth", "poco", "register", "signin", "signout", "startup"}
+// reservedStreamTokens lists the first path segments that no Stream token may use.  Most are the server's own
+// routes.  "app" belongs to the qwerty. app, which a proxy serves from the same origin at /app/ (its sign-in
+// callback sits at /app/oauth/callback.html), so a member who held /app could shadow it.  The "/.well-known/"
+// files the app's deploy needs are covered already, because a token cannot begin with a dot.
+// This is the only list.  isReservedPath, which the URL locator uses, reads it too.
+var reservedStreamTokens = []string{"admin", "api", "app", "nodeinfo", "oauth", "poco", "register", "signin", "signout", "startup"}
 
 // ReservedStreamTokens returns the first path segments of the server's own routes, which no Stream token may use
 func ReservedStreamTokens() []string {
 	return slices.Clone(reservedStreamTokens)
 }
 
-// isReservedStreamToken returns TRUE if the token is one of the server's own routes, in any letter case
+// isReservedStreamToken returns TRUE if the token is a reserved route in any letter case, or begins with a dot,
+// which would shadow the "/.well-known/" files (ParseStream refuses such a path as well)
 func isReservedStreamToken(token string) bool {
-	return slices.Contains(reservedStreamTokens, strings.ToLower(token))
+	return strings.HasPrefix(token, ".") || slices.Contains(reservedStreamTokens, strings.ToLower(token))
 }
 
 // LoadByID returns a single `Stream` that matches the provided streamID

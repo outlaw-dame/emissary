@@ -20,6 +20,7 @@ func TestRegistrationConfirmation(t *testing.T) {
 	txn.Password = "synthetic-password"
 	txn.Secret = "synthetic-invite-code"
 	txn.OutboxTemplate = "qwerty-outbox"
+	txn.Next = "/oauth/authorize?client_id=app&state=abc"
 	token, err := txn.SealConfirmation(key, domain, now)
 	require.NoError(t, err)
 	second, err := txn.SealConfirmation(key, domain, now)
@@ -31,6 +32,7 @@ func TestRegistrationConfirmation(t *testing.T) {
 	require.NotContains(t, string(decoded), txn.Password)
 	require.NotContains(t, string(decoded), txn.Secret)
 	require.NotContains(t, string(decoded), txn.EmailAddress)
+	require.NotContains(t, string(decoded), "oauth/authorize")
 	got, err := OpenRegistrationConfirmation(token, key, domain, now.Add(time.Minute))
 	require.NoError(t, err)
 	require.Equal(t, txn, got)

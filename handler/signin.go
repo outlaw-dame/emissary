@@ -79,6 +79,38 @@ func calcNextURL(next string) string {
 	return next
 }
 
+// maxReturnPathLength keeps a return path small enough to ride inside a sealed confirmation token.
+// An OAuth authorize URL with a PKCE challenge is well under this.
+const maxReturnPathLength = 2000
+
+// registrationReturnPath accepts a "next" value only if it is already a plain same-site path, and
+// returns "" for anything else.  calcNextURL quietly rewrites unsafe input into something safe,
+// which is right for a redirect but wrong here: a sign-up link that was tampered with should lose
+// its return address, not be repaired into a different one.
+//
+// Any page on this site is allowed, not only /oauth/authorize, so that sign-up started from a
+// profile or a stream can return there too.  That is safe because the value can never name another
+// host, and anything it does name is a page the visitor could open directly.
+func registrationReturnPath(next string) string {
+
+	if len(next) > maxReturnPathLength {
+		return ""
+	}
+
+	// A backslash is read as a slash by browsers, so `/\host` can leave this site
+	if strings.ContainsRune(next, '\\') {
+		return ""
+	}
+
+	// Anything calcNextURL would change is refused: empty values, anything not starting with a single
+	// "/", other hosts, "//host" forms, fragments and sign-in loops
+	if calcNextURL(next) != next {
+		return ""
+	}
+
+	return next
+}
+
 // GetSignOut displays an HTML confirmation page after a user has been signed out of the system.
 // The actual sign-out only happens in PostSignOut, so that state never changes on a GET request.
 func GetSignOut(ctx *steranko.Context, factory *service.Factory, session data.Session) error {

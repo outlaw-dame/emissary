@@ -193,7 +193,9 @@ func TestGetBlocks_NextLinkBoundaries(t *testing.T) {
 	}
 }
 
-// savedResponses writes count responses of one type by different actors, for two Users, and returns the post they respond to
+// savedResponses writes count responses of one type by different actors, for each owner, and returns the post
+// they respond to.  The owner only names the actors: each row gets a User of its own, because the unique
+// index on (User, Object, type) allows one reaction per User, and the reactor list does not filter by User.
 func (test followTestServer) savedResponses(t *testing.T, responseType string, count int, owners ...primitive.ObjectID) string {
 
 	t.Helper()
@@ -204,7 +206,7 @@ func (test followTestServer) savedResponses(t *testing.T, responseType string, c
 	for _, owner := range owners {
 		for index := 0; index < count; index++ {
 			response := model.NewResponse()
-			response.UserID = owner
+			response.UserID = primitive.NewObjectID()
 			response.Actor = "https://unreachable.invalid/users/" + owner.Hex() + "-" + strconv.Itoa(index)
 			response.Object = postURL
 			response.Type = responseType
