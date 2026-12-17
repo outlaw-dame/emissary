@@ -23,8 +23,12 @@ func GetRegister(ctx *steranko.Context, factory *service.Factory, session data.S
 
 	const location = "handler.GetRegister"
 
-	// If the user is already signed in, then just forward to their home page
+	// If the user is already signed in, then send them back to where they came from (for example,
+	// an OAuth consent screen), or to their home page.
 	if authorization := getAuthorization(ctx); authorization.IsAuthenticated() {
+		if next := registrationReturnPath(ctx.QueryParam("next")); next != "" {
+			return ctx.Redirect(http.StatusFound, next)
+		}
 		return ctx.Redirect(http.StatusFound, "/@me")
 	}
 
@@ -67,6 +71,10 @@ func PostRegister(ctx *steranko.Context, factory *service.Factory, session data.
 	// JSON binding can populate fields that are not present in a browser form.
 	// Always replace the transaction identity with a server-generated value.
 	txn.UserID = primitive.NewObjectID().Hex()
+
+	// Remember where the new member was headed, if it is a safe local path.  It travels inside the
+	// sealed confirmation token, so the emailed link cannot be edited to point somewhere else.
+	txn.Next = registrationReturnPath(ctx.FormValue("next"))
 
 	// Validate the transaction
 	if err := factory.Registration().Validate(session, factory.User(), readOnlyDomain, txn); err != nil {
@@ -199,8 +207,13 @@ func PostCompleteRegistration(ctx *steranko.Context, factory *service.Factory, s
 	}
 	// Do not issue an authenticated cookie before the transaction commits.
 	// The next request must authenticate through the ordinary sign-in path.
+	// The path is checked again in AfterRegistrationCommit, right before it is used.
+	ctx.Set(registrationNextKey, txn.Next)
 	return nil
 }
+
+// registrationNextKey carries the validated return path from PostCompleteRegistration to AfterRegistrationCommit
+const registrationNextKey = "registrationNext"
 
 // AfterRegistrationCommit writes success only after the transaction wrapper
 // returned successfully. A closed registration form may already have sent 404.
@@ -211,6 +224,9 @@ func AfterRegistrationCommit(next echo.HandlerFunc) echo.HandlerFunc {
 		}
 		if ctx.Response().Committed {
 			return nil
+		}
+		if next, ok := ctx.Get(registrationNextKey).(string); ok && registrationReturnPath(next) != "" {
+			return ctx.Redirect(http.StatusSeeOther, signInAndReturnTo(next))
 		}
 		return ctx.Redirect(http.StatusSeeOther, "/signin")
 	}

@@ -5,9 +5,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/EmissarySocial/emissary/model"
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
 )
@@ -107,5 +110,121 @@ func TestParseRegistrationConfirmationForm(t *testing.T) {
 			require.Equal(t, password, againPassword)
 			require.Equal(t, confirmation, againConfirmation)
 		})
+	}
+}
+
+const authorizePath = "/oauth/authorize?client_id=https%3A%2F%2Fapp.qwerty.social%2Foauth%2Fclient.json&code_challenge=abc&code_challenge_method=S256&redirect_uri=https%3A%2F%2Fapp.qwerty.social%2FOnboarding.dc.html&response_type=code&scope=read+write&state=xyz"
+
+func TestRegistrationReturnPath(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{"authorize with query", authorizePath, authorizePath},
+		{"plain path", "/@me", "/@me"},
+		{"empty", "", ""},
+		{"absolute url", "https://evil.example/x", ""},
+		{"same host absolute url", "https://qwerty.social/oauth/authorize?a=b", ""},
+		{"protocol relative", "//evil.example/x", ""},
+		{"slash backslash", "/\\evil.example", ""},
+		{"backslash later", "/oauth\\authorize", ""},
+		{"leading backslash", "\\\\evil.example", ""},
+		{"encoded protocol relative", "/%2f%2fevil.example", ""},
+		{"encoded protocol relative upper", "/%2F/evil.example", ""},
+		{"encoded backslash", "/%5cevil.example", ""},
+		{"encoded backslash upper", "/%5Cevil.example", ""},
+		{"double slash encoded in path", "%2f%2fevil.example", ""},
+		{"javascript scheme", "javascript:alert(1)", ""},
+		{"javascript after slash", "/javascript:alert(1)//", "/javascript:alert(1)//"},
+		{"data scheme", "data:text/html,x", ""},
+		{"no leading slash", "oauth/authorize", ""},
+		{"tab", "/\t/evil.example", ""},
+		{"newline", "/ok\nSet-Cookie: x=1", ""},
+		{"carriage return", "/ok\rx", ""},
+		{"nul", "/ok\x00", ""},
+		{"encoded newline", "/ok%0d%0aSet-Cookie:x", ""},
+		{"delete char", "/ok\x7f", ""},
+		{"bad escape", "/ok%zz", ""},
+		{"fragment", "/ok#frag", ""},
+		{"sign in loop", "/signin?next=/x", ""},
+		{"sign out loop", "/signout", ""},
+		{"too long", "/" + strings.Repeat("a", maxReturnPathLength), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, registrationReturnPath(tc.input))
+		})
+	}
+}
+
+func FuzzRegistrationReturnPath(f *testing.F) {
+	f.Add(authorizePath)
+	f.Add("//evil.example")
+	f.Add("/\\evil.example")
+	f.Add("/%2f%2fevil.example")
+	f.Fuzz(func(t *testing.T, value string) {
+		got := registrationReturnPath(value)
+		if got == "" {
+			return
+		}
+		require.Equal(t, value, got)
+		require.True(t, strings.HasPrefix(got, "/"))
+		require.False(t, strings.HasPrefix(got, "//"))
+		require.NotContains(t, got, "\\")
+		target, err := url.Parse(got)
+		require.NoError(t, err)
+		require.Empty(t, target.Host)
+		require.Empty(t, target.Scheme)
+	})
+}
+
+// completeRedirect runs AfterRegistrationCommit as if PostCompleteRegistration had stored next
+func completeRedirect(t *testing.T, next any) string {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	ctx := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/register/complete", nil), recorder)
+	err := AfterRegistrationCommit(func(ctx echo.Context) error {
+		if next != nil {
+			ctx.Set(registrationNextKey, next)
+		}
+		return nil
+	})(ctx)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusSeeOther, recorder.Code)
+	return recorder.Header().Get("Location")
+}
+
+// A member who signs up from the OAuth consent flow must end up back on /oauth/authorize with the
+// original query, after one sign-in.
+func TestRegistrationReturnsToAuthorize(t *testing.T) {
+
+	// The path survives the sealed confirmation token
+	key := strings.Repeat("ab", 32)
+	now := time.Now()
+	txn := model.NewRegistrationTxn()
+	txn.Username = "new_member"
+	txn.DisplayName = "New Member"
+	txn.EmailAddress = "new@example.invalid"
+	txn.Next = registrationReturnPath(authorizePath)
+	token, err := txn.SealConfirmation(key, "domain-a", now)
+	require.NoError(t, err)
+	opened, err := model.OpenRegistrationConfirmation(token, key, "domain-a", now.Add(time.Minute))
+	require.NoError(t, err)
+
+	// Completing the account sends them to sign in, carrying the path
+	location := completeRedirect(t, registrationReturnPath(opened.Next))
+	parsed, err := url.Parse(location)
+	require.NoError(t, err)
+	require.Equal(t, "/signin", parsed.Path)
+	signinNext := parsed.Query().Get("next")
+	require.Equal(t, authorizePath, signinNext)
+
+	// And signing in sends them on to the consent screen with every parameter intact
+	require.Equal(t, authorizePath, calcNextURL(signinNext))
+}
+
+func TestAfterRegistrationCommitIgnoresUnsafeReturnPath(t *testing.T) {
+	for _, next := range []any{"//evil.example", "https://evil.example/", "/\\evil.example", "/signin", "", 42, nil} {
+		require.Equal(t, "/signin", completeRedirect(t, next), "next=%v", next)
 	}
 }
