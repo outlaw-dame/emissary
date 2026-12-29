@@ -9,7 +9,7 @@ The global `steranko.Middleware` in [../server.go](../server.go) is commented ou
 - **Steranko session (cookie JWT → `model.Authorization`)**: `WithAuthenticatedUser`, `WithAuthenticatedAPI`, `WithOwner`, `WithIdentity`, `WithPrivilege`, and everything else built on `WithFactory`, which detaches every OAuth access token from the request first, so these wrappers never see one. `getAuthorization` (in [utilities.go](utilities.go)) returns an ANONYMOUS authorization on any parse failure — it never errors — so the refusal must come from the wrapper's own `IsAuthenticated`/`DomainOwner` check, and any new handler that reads `getAuthorization` directly must gate explicitly.
 - **OAuth access token**: `WithOAuthUser` sits on `WithAPIFactory`, the one wrapper that leaves the token in the request. Through `requireAccessToken` it refuses a cookie session, requires the portability scope and a `:userId` that matches the token's user, then loads the live grant by the token's grant-ID claim — a missing grant record means the (still cryptographically valid) token was revoked, and the request gets a 401.
 - **ActivityPub HTTP signatures**: `WithActor` and friends, via `resolveSignedActor`. Three outcomes, kept strictly apart: no signature = anonymous, valid signature = that Actor, INVALID signature = 401 for the whole request. Never collapse the third case into the first — a silently-anonymous response sends the peer's operator hunting a permissions bug that does not exist.
-- **JWT carried in the URL/query**: `WithMerchantAccountJWT` (checkout response) and `GetIdentitySigninWithJWT` (guest OTP link) parse a signed JWT from the request itself; these are the only paths where a link click authenticates.
+- **JWT carried in the URL/query**: `WithMerchantAccountJWT` (checkout response) and `GetIdentitySigninWithJWT` and `PostIdentitySigninWithJWT` (guest OTP link) parse a signed JWT from the request itself. A link click alone authenticates nothing: the GET only shows a confirm page, and the POST signs in.
 
 ## `WithFactory` detaches access tokens, and `WithAPIFactory` is for the one wrapper that reads them
 
@@ -60,6 +60,10 @@ Two details to preserve. Paging math reads the QUERY results (`len(values)`), ne
 ## Attachments serve inline only when FFmpeg re-generated the bytes
 
 `setAttachmentHeaders` ([attachment.go](attachment.go)) is the whole defense against stored XSS via uploads: a file serves inline with a real Content-Type only when `attachment.CanServeInline()` says MediaServer re-encodes it through FFmpeg (FFmpeg cannot emit script); everything else is `application/octet-stream` plus a forced-download `Content-Disposition`, with `nosniff` and `default-src 'none'; sandbox` on all four attachment handlers. Never let `http.ServeContent` pick the type — it would derive it from the REQUEST URL's extension, letting the visitor choose `text/html`. The `filespec` passed to `setAttachmentHeaders` must be the same one handed to `MediaServer.Serve`, or the headers describe a different file. A `mediaserver.Serve` failure is deliberately downgraded to 404 so one broken attachment does not read as a server fault.
+
+## Linking Stripe is a POST, and it is idempotent
+
+`GET /.stripe-connect/connect` only renders the `stripe-connect-confirm` page. It must stay free of database writes and Stripe calls, because prefetchers, crawlers, and cross-site `<img>` tags all issue GETs. `PostStripeConnect` ([stripeConnect.go](stripeConnect.go)) does the work, behind the cross-origin check in `makeStandardMiddleware`. Two things keep repeats from piling up accounts: `MerchantAccount.LoadOrCreate` inserts under `idx_MerchantAccount_StripeConnect_Unique` (one live account per User and mode, so the database settles a race), and the MerchantAccount's ID is the `Idempotency-Key` on `POST /v1/accounts`, so a retry that never saved the Stripe ID still gets the same Stripe account back. A refresh link's `merchantAccountId` is loaded with `LoadByUserAndID`, so another member's ID is a 404. Tests point `stripeAPI` at a fake server and never reach Stripe.
 
 ## Checkout never authenticates a buyer from a Stripe email
 
@@ -146,3 +150,25 @@ A sender waits on the inbox POST, and some hang up quickly: buzzrelay gives each
 ## A QuoteRequest is queued before the inbox stores or routes anything
 
 `inbox_QuoteRequest` ([activitypub_user/inbox_quote.go](activitypub_user/inbox_quote.go)) runs in `PostInbox` beside `inbox_FeatureConsent`, for the reason that section gives: a `QuoteRequest` names its object (this User's post) and often its instrument (the quote post) by URL, and storing or routing it would fetch. It reads ids only, binds the instrument to the signing actor's origin, and hands everything else to the `ProcessQuoteRequest` task post-commit (see [../service/AGENTS.md](../service/AGENTS.md)); the inbox answers `202`. Each stamp is served by `GetQuoteAuthorization` in the same file with `headers.SetVariant` only, because it depends on rows the User's validators do not describe.
+
+## Guest sign-in codes: one answer, one use, a limit on sending
+
+`POST /@guest/signin` answers every well-formed identifier with the same 200 page, whether the address is known, the actor resolves, or the send fails (failures go to `derp.Report`). Only a malformed identifier gets 400. The send runs inline, so a slow mail queue can still show in timing; that is accepted.
+
+The emailed link is `GET /@guest/signin/:jwt`, which validates the code and renders a confirm page without touching the database or setting a cookie. `POST` to the same URL uses the code. Use is an upsert on `_id` in the `GuestCodeUse` collection (`queries.GuestCodeUseOnce`), so only the database decides which of several concurrent requests, on any server, wins. The `_id` is the code's `jti`; codes minted before `jti` existed are tracked by a SHA-256 of the whole token, so each still works once. Every bad code (forged, expired, used) gets the same 410 page. The write happens outside the request transaction on purpose, so a rolled-back sign-in does not give the code back.
+
+Every route that sends a guest code to an address the caller chose (`PostIdentitySignin`, `PostIdentityIdentifier`, the checkout return) goes through `allowGuestCode` in [guestCodeLimit.go](guestCodeLimit.go): 3 per normalized address and 15 per client per 15 minutes, 429 with `Retry-After`. The counters live in memory, so they are per server, not shared. That is acceptable because they only slow a flood. The hard guarantee, single use, is in the database. Both counters cap tracked keys and drop the oldest. The client address comes from `factory.ClientIP`, never `ctx.RealIP()`.
+
+## GET never changes state
+
+A GET gets no CSRF check. `CrossOriginProtection` guards every other method, so a GET that writes can be fired by another website's `<img>`, a mail scanner that opens each link in a message, or a browser prefetch. The pattern for anything a link has to reach:
+
+- `GET` shows a confirm page and writes nothing. It also answers HEAD, so it must not redeem, save, send, or set a cookie.
+- The page's button or form sends a `POST` to the same URL, and the POST does the work. The standard middleware refuses it from another site (`Sec-Fetch-Site` / `Origin`), and there are no form tokens.
+- A one-time secret in the link (a registration token, a guest code, a follower secret) is still checked on both verbs, but only the POST spends it.
+
+Done this way: Stripe Connect linking (`/.stripe-connect/connect`), guest sign-in (`/@guest/signin/:jwt`), registration (`/register/complete`), the email follower confirmation (`follower-confirm` in base-outbox, whose `save` used to run on GET), subscription cancelation (`/@guest/delete/:privilegeId`), and the OAuth consent page.
+
+Exceptions exist because a third party chooses the method: Stripe's return redirect (`/.checkout/response`), the OAuth provider callbacks, and the single sign-on hand-off (`/.sso`). Each one authenticates the request itself (a signed JWT, a stored `state`, a verified Stripe session) and is listed with its reason in `getWrites` in [server_getWrites_test.go](../server_getWrites_test.go). That file fails when a GET path that reads like an action (confirm, sign, follow, delete, token, and so on) is not in `getWrites` or `getReviewed`, so a new one has to be looked at and written down. `TestEmbeddedTemplates_NoSaveOnGet` in [service/template_getWrites_test.go](../service/template_getWrites_test.go) does the same for template actions: a `save` step with `method: get` or `both` fails it.
+
+Two things the route test cannot see, so check them by hand: a template action that a pipeline step makes write on GET, and a handler whose path does not sound like an action. The audit that produced these lists also names the remaining low-severity GETs that were left alone (`get-archive` queues an export, `/.geocode/*` and `/.oembed` call outside providers, `/oauth/clients/:provider` rewrites the pending OAuth state).

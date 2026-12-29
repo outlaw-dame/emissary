@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html>
+<head>
+	<title>Confirm Sign In &middot; {{.DomainLabel}}</title>
+	<meta name="referrer" content="no-referrer">
+	{{- template "includes-head" . -}}
+</head>
+
+<body hx-boost="false">
+
+	<main class="flex-justify-center flex-align-center" style="display:flex; height:clamp(400px, 100vh, 1000px);">
+
+		<div class="card" style="width:clamp(540px, 50%, 720px); margin:auto; padding:16px 32px; line-height:150%;">
+
+			{{- /* A real form post, not htmx: the answer is a redirect that sets the sign-in cookie */ -}}
+			<form method="post" action="{{.Action}}">
+
+				<h1 class="margin-bottom">Sign In</h1>
+
+				<div class="margin-bottom-lg">
+					You are about to sign in to {{.DomainLabel}} as <b class="nowrap">{{.Identifier}}</b>.
+					You are not signed in until you press the button below.
+				</div>
+
+				<div>
+					<button type="submit" class="primary" tabIndex="0">Sign in as {{.Identifier}}</button>
+					<a href="/" class="button">Cancel</a>
+				</div>
+
+			</form>
+
+		</div>
+
+	</main>
+
+	{{ template "includes-foot" . }}
+
+</body>
+</html>
