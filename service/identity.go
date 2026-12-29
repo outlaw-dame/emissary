@@ -939,15 +939,6 @@ func (service *Identity) ReadGuestCode(tokenString string) (jwt.MapClaims, error
 // The ctx must not belong to a transaction (see queries.GuestCodeUseOnce).
 func (service *Identity) UseGuestCode(ctx context.Context, session data.Session, tokenString string, claims jwt.MapClaims) (bool, error) {
 
-	codeID, _ := claims["jti"].(string)
-
-	if codeID != "" {
-		codeID = "id:" + codeID
-	} else {
-		sum := sha256.Sum256([]byte(tokenString))
-		codeID = "sha256:" + hex.EncodeToString(sum[:])
-	}
-
 	// Keep the record a little past the code's own expiration, but never longer than a day, whatever the code says
 	expireAt := time.Now().Add(24 * time.Hour)
 
@@ -957,5 +948,25 @@ func (service *Identity) UseGuestCode(ctx context.Context, session data.Session,
 		}
 	}
 
-	return queries.GuestCodeUseOnce(ctx, session.Collection(queries.CollectionGuestCodeUse), codeID, expireAt)
+	return queries.GuestCodeUseOnce(ctx, session.Collection(queries.CollectionGuestCodeUse), guestCodeID(tokenString, claims), expireAt)
+}
+
+// ReleaseGuestCode gives back a code that UseGuestCode took, so the link works again.  Call it only when the sign-in
+// failed before it did anything for the guest (no cookie was set, nothing was saved), so nobody holds a session
+// from the code and releasing it cannot be used to replay one.
+//
+// The ctx must not belong to a transaction (see queries.GuestCodeUseOnce).
+func (service *Identity) ReleaseGuestCode(ctx context.Context, session data.Session, tokenString string, claims jwt.MapClaims) error {
+	return queries.GuestCodeRelease(ctx, session.Collection(queries.CollectionGuestCodeUse), guestCodeID(tokenString, claims))
+}
+
+// guestCodeID names a code in the used-code collection
+func guestCodeID(tokenString string, claims jwt.MapClaims) string {
+
+	if codeID, _ := claims["jti"].(string); codeID != "" {
+		return "id:" + codeID
+	}
+
+	sum := sha256.Sum256([]byte(tokenString))
+	return "sha256:" + hex.EncodeToString(sum[:])
 }

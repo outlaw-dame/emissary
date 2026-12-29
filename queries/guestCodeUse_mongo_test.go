@@ -53,3 +53,25 @@ func TestGuestCodeUseOnce(t *testing.T) {
 	_, err = GuestCodeUseOnce(ctx, collection, "", expires)
 	require.Error(t, err, "a code with no ID must never count as used")
 }
+
+// A released code can be used again, and releasing one that was never used is harmless
+func TestGuestCodeRelease(t *testing.T) {
+
+	session := newFollowersTestSession(t)
+	collection := session.Collection(CollectionGuestCodeUse)
+	ctx := context.Background()
+	expires := time.Now().Add(time.Hour)
+
+	won, err := GuestCodeUseOnce(ctx, collection, "id:release", expires)
+	require.NoError(t, err)
+	require.True(t, won)
+
+	require.NoError(t, GuestCodeRelease(ctx, collection, "id:release"))
+	require.NoError(t, GuestCodeRelease(ctx, collection, "id:never-used"))
+
+	again, err := GuestCodeUseOnce(ctx, collection, "id:release", expires)
+	require.NoError(t, err)
+	require.True(t, again)
+
+	require.Error(t, GuestCodeRelease(ctx, collection, ""))
+}

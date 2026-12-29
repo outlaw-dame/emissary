@@ -53,3 +53,26 @@ func GuestCodeUseOnce(ctx context.Context, collection data.Collection, codeID st
 
 	return result.UpsertedCount > 0, nil
 }
+
+// GuestCodeRelease removes the used mark from a code, so it can be used again.  It is for a sign-in that failed
+// before it gave the guest anything.  Releasing a code that is not marked is not an error.
+func GuestCodeRelease(ctx context.Context, collection data.Collection, codeID string) error {
+
+	const location = "queries.GuestCodeRelease"
+
+	if codeID == "" {
+		return derp.Internal(location, "A guest code needs an ID")
+	}
+
+	mongoCollection := mongoCollection(collection)
+
+	if mongoCollection == nil {
+		return derp.Internal(location, "Collection is not a MongoDB collection")
+	}
+
+	if _, err := mongoCollection.DeleteOne(ctx, bson.M{"_id": codeID}); err != nil {
+		return derp.Wrap(err, location, "Releasing guest code")
+	}
+
+	return nil
+}

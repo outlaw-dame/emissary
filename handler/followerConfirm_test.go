@@ -130,11 +130,29 @@ func TestFollowerConfirm_GetShowsPromptAndPostActivates(t *testing.T) {
 		response := routes.do(http.MethodGet, "/@alice/follower-confirm"+query)
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 		require.Contains(t, response.Body.String(), `hx-post="/@alice/follower-confirm`)
+		require.Contains(t, response.Body.String(), `<form method="post" action="/@alice/follower-confirm`, "the button must work without htmx")
 		require.Equal(t, model.FollowerStatePending, routes.stateOf(t, follower.FollowerID), "a GET must not confirm")
 	}
 
 	response := routes.do(http.MethodPost, "/@alice/follower-confirm"+query)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.Equal(t, model.FollowerStateActive, routes.stateOf(t, follower.FollowerID))
+}
+
+// A plain form post (no htmx header, as a browser without JavaScript sends it) activates the subscription too
+func TestFollowerConfirm_PlainFormPostActivates(t *testing.T) {
+
+	routes := newFollowerConfirmRoutes(t)
+	follower, query := routes.newFollower(t)
+
+	request := httptest.NewRequest(http.MethodPost, "/@alice/follower-confirm"+query, strings.NewReader(url.Values{}.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Host = routes.test.Hostname
+	recorder := httptest.NewRecorder()
+	routes.echo.ServeHTTP(recorder, request)
+
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	require.Contains(t, recorder.Body.String(), "You are subscribed")
 	require.Equal(t, model.FollowerStateActive, routes.stateOf(t, follower.FollowerID))
 }
 

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
@@ -101,4 +102,29 @@ func TestNormalizeIdentifier(t *testing.T) {
 	} {
 		require.Equal(t, expected, normalizeIdentifier(input), input)
 	}
+}
+
+// Every address in one IPv6 /64 is one client, so rotating inside a prefix does not dodge the limit, while a
+// different prefix, and the IPv4 form of an address, stay separate
+func TestGuestCodeLimits_IPv6ClientsShareTheirPrefix(t *testing.T) {
+
+	clock := &fakeClock{}
+	limits := newGuestCodeLimits(clock.Now)
+
+	for index := range guestCodesPerClient {
+		address := fmt.Sprintf("2001:db8:1:2:%x::1", index+1)
+		ok, _ := limits.allow("host", address, fmt.Sprintf("user%d@example.test", index))
+		require.True(t, ok, address)
+	}
+
+	ok, _ := limits.allow("host", "2001:db8:1:2:ffff::9", "another@example.test")
+	require.False(t, ok, "a new address in the same /64 is the same client")
+
+	ok, _ = limits.allow("host", "2001:db8:1:3::1", "another@example.test")
+	require.True(t, ok, "the next /64 is a different client")
+
+	require.Equal(t, "2001:db8:1:2::/64", clientKey("2001:db8:1:2:aaaa:bbbb:cccc:dddd"))
+	require.Equal(t, "192.0.2.7", clientKey("::ffff:192.0.2.7"))
+	require.Equal(t, "192.0.2.7", clientKey("192.0.2.7"))
+	require.Equal(t, "not an ip", clientKey("not an ip"))
 }

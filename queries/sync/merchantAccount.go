@@ -71,6 +71,7 @@ func MerchantAccount(ctx context.Context, database *mongo.Database) error {
 type merchantAccountRecord struct {
 	MerchantAccountID primitive.ObjectID `bson:"merchantAccountId"`
 	CreateDate        int64              `bson:"createDate"`
+	StripeAccountID   string             `bson:"stripeAccountId"` // empty until the user starts onboarding with Stripe
 }
 
 // merchantAccountGroup holds every live Stripe Connect account that one User has in one mode
@@ -83,8 +84,9 @@ type merchantAccountGroup struct {
 // create.
 //
 // A duplicate that a Product or Privilege points at is never removed, because that would orphan
-// the record. Of each (User, liveMode) set, the account kept is the one that is referenced, or the
-// oldest when none is. When more than one is referenced, the unreferenced ones are still removed,
+// the record. Of each (User, liveMode) set, the account kept is the one that is referenced. When none
+// is, the account that has a Stripe account attached stays (the newest such one), because that is the
+// one the user finished onboarding with. Only when none has one is the oldest kept. When more than one is referenced, the unreferenced ones are still removed,
 // but the set is reported and FALSE is returned, since an administrator has to merge those by hand.
 func deduplicateMerchantAccounts(ctx context.Context, database *mongo.Database, collection *mongo.Collection) (bool, error) {
 
@@ -107,6 +109,7 @@ func deduplicateMerchantAccounts(ctx context.Context, database *mongo.Database, 
 			"accounts": bson.M{"$push": bson.M{
 				"merchantAccountId": "$_id",
 				"createDate":        "$createDate",
+				"stripeAccountId":   bson.M{"$ifNull": bson.A{"$plaintext.accountId", ""}},
 			}},
 		}},
 		{"$match": bson.M{"accounts.1": bson.M{"$exists": true}}},
@@ -126,12 +129,14 @@ func deduplicateMerchantAccounts(ctx context.Context, database *mongo.Database, 
 
 	clean := true
 	displaced := make([]primitive.ObjectID, 0)
+	stripeAccountIDs := make(map[primitive.ObjectID]string)
 
 	for _, group := range groups {
 
 		ids := make([]primitive.ObjectID, 0, len(group.Accounts))
 		for _, account := range group.Accounts {
 			ids = append(ids, account.MerchantAccountID)
+			stripeAccountIDs[account.MerchantAccountID] = account.StripeAccountID
 		}
 
 		referenced, err := referencedMerchantAccounts(ctx, database, ids)
@@ -165,22 +170,41 @@ func deduplicateMerchantAccounts(ctx context.Context, database *mongo.Database, 
 			return false, derp.Wrap(err, location, "Removing duplicate MerchantAccounts")
 		}
 
-		log.Info().Str("database", database.Name()).Int("count", len(displaced)).Msg("Removed duplicate Stripe Connect accounts")
+		// Their Stripe accounts still exist, so name them for an administrator who needs to reconcile
+		stripeAccounts := make([]string, 0)
+		for _, id := range displaced {
+			if stripeAccountID := stripeAccountIDs[id]; stripeAccountID != "" {
+				stripeAccounts = append(stripeAccounts, stripeAccountID)
+			}
+		}
+
+		log.Info().
+			Str("database", database.Name()).
+			Int("count", len(displaced)).
+			Strs("merchantAccountIds", objectIDStrings(displaced)).
+			Strs("stripeAccountIds", stripeAccounts).
+			Msg("Removed duplicate Stripe Connect accounts")
 	}
 
 	return clean, nil
 }
 
 // splitMerchantAccountGroup decides which accounts of one duplicate set stay and which go.
-// Every referenced account stays. If none is referenced, the oldest stays.
+// Every referenced account stays. If none is referenced, the newest account that has a Stripe account
+// attached stays, and if none has one, the oldest stays.
 func splitMerchantAccountGroup(accounts []merchantAccountRecord, referenced map[primitive.ObjectID]bool) (survivors []primitive.ObjectID, removed []primitive.ObjectID) {
 
 	oldest := accounts[0]
+	var onboarded *merchantAccountRecord
 
-	for _, account := range accounts {
+	for index, account := range accounts {
 
 		if account.CreateDate < oldest.CreateDate {
 			oldest = account
+		}
+
+		if (account.StripeAccountID != "") && ((onboarded == nil) || (account.CreateDate > onboarded.CreateDate)) {
+			onboarded = &accounts[index]
 		}
 
 		if referenced[account.MerchantAccountID] {
@@ -189,7 +213,11 @@ func splitMerchantAccountGroup(accounts []merchantAccountRecord, referenced map[
 	}
 
 	if len(survivors) == 0 {
-		survivors = append(survivors, oldest.MerchantAccountID)
+		if onboarded != nil {
+			survivors = append(survivors, onboarded.MerchantAccountID)
+		} else {
+			survivors = append(survivors, oldest.MerchantAccountID)
+		}
 	}
 
 	keep := make(map[primitive.ObjectID]bool, len(survivors))
@@ -230,4 +258,13 @@ func referencedMerchantAccounts(ctx context.Context, database *mongo.Database, i
 	}
 
 	return result, nil
+}
+
+// objectIDStrings returns the hex form of each ID, for logging
+func objectIDStrings(ids []primitive.ObjectID) []string {
+	result := make([]string, len(ids))
+	for index, id := range ids {
+		result[index] = id.Hex()
+	}
+	return result
 }

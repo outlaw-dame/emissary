@@ -11,9 +11,12 @@
 		<p>Do you want to get an email whenever <b>{{$actor.Name}}</b> posts?</p>
 		<p class="margin-bottom-xl">You can unsubscribe any time using the link in the emails you receive.</p>
 
+		{{- /* A plain form post works without JavaScript. htmx takes over the same form when it is loaded. */ -}}
 		<div id="htmx-response-message">
-			<button hx-post="{{.RelativeURL}}" class="primary">Yes, Subscribe Me</button>
-			<a class="button" href="{{$parentURL}}">No Thanks</a>
+			<form method="post" action="{{.RelativeURL}}" hx-post="{{.RelativeURL}}" hx-boost="false">
+				<button type="submit" class="primary">Yes, Subscribe Me</button>
+				<a class="button" href="{{$parentURL}}">No Thanks</a>
+			</form>
 		</div>
 
 	</div>

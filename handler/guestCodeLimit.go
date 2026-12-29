@@ -3,6 +3,7 @@ package handler
 import (
 	"container/list"
 	"net/mail"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +23,11 @@ import (
 //   - A counter only tracks a bounded number of keys.  The oldest are dropped first, so an attacker who invents
 //     addresses cannot grow memory, and the client limit is checked first so one client cannot invent enough of
 //     them to push a real person's counter out.
+//   - Known trade-off: anyone who can name an address can use up its allowance and keep the owner from
+//     getting a code for up to one window.  That is the price of stopping inbox flooding without accounts,
+//     and the owner can still use a code already in their inbox.
+//   - Known gap: a fediverse handle is looked up on the remote server before the send, so a handle that
+//     resolves answers a little slower than one that does not.  The page itself is identical either way.
 
 const (
 	// guestCodeWindow is how long a counter runs before it starts over
@@ -140,11 +146,37 @@ var guestCodeLimiter = newGuestCodeLimits(time.Now)
 // the counters of addresses it does not own.
 func (limits *guestCodeLimits) allow(hostname string, clientIP string, identifier string) (bool, time.Duration) {
 
-	if ok, wait := limits.clients.take(hostname + "|" + clientIP); !ok {
+	if ok, wait := limits.clients.take(hostname + "|" + clientKey(clientIP)); !ok {
 		return false, wait
 	}
 
 	return limits.addresses.take(hostname + "|" + normalizeIdentifier(identifier))
+}
+
+// clientKey is what the client counter tracks.  An IPv6 customer is normally handed a whole /64, so
+// counting single addresses would let one machine pick a fresh client every request.  IPv6 addresses
+// are reduced to their /64 prefix (an IPv4-mapped one counts as the IPv4 address it wraps).
+func clientKey(clientIP string) string {
+
+	address, err := netip.ParseAddr(strings.TrimSpace(clientIP))
+
+	if err != nil {
+		return clientIP
+	}
+
+	address = address.Unmap().WithZone("")
+
+	if address.Is4() {
+		return address.String()
+	}
+
+	prefix, err := address.Prefix(64)
+
+	if err != nil {
+		return clientIP
+	}
+
+	return prefix.String()
 }
 
 // normalizeIdentifier reduces an identifier to the form that counts as the same one: an email address is

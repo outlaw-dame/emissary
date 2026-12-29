@@ -1,9 +1,11 @@
 package handler
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/EmissarySocial/emissary/build"
 	"github.com/EmissarySocial/emissary/model"
@@ -227,8 +229,8 @@ func PostIdentitySigninWithJWT(ctx *steranko.Context, factory *service.Factory, 
 	// Get the Authorization from the Request
 	authorization := getAuthorization(ctx)
 
-	// Read the code, then use it up.  The record is written outside this request's transaction, so the
-	// code stays used even if a later step fails and the transaction rolls back.
+	// Read the code, then use it up.  The record is written outside this request's transaction, so a
+	// rolled-back sign-in cannot quietly give the code back.  A sign-in that fails hands it back on purpose, below.
 	tokenString := ctx.Param("jwt")
 	identityService := factory.Identity()
 	claims, err := identityService.ReadGuestCode(tokenString)
@@ -246,6 +248,32 @@ func PostIdentitySigninWithJWT(ctx *steranko.Context, factory *service.Factory, 
 	if !first {
 		return guestCodeInvalid(ctx, factory, session)
 	}
+
+	// If the sign-in fails before it gives the guest anything, hand the code back so the link still works
+	// when they try again. A failed step sets no cookie and its changes roll back with the transaction, so
+	// nobody is holding a session from this code, and releasing it opens no replay.
+	if err := signInWithGuestCode(ctx, factory, session, authorization, claims); err != nil {
+
+		release, cancel := context.WithTimeout(context.WithoutCancel(ctx.Request().Context()), 10*time.Second)
+		defer cancel()
+
+		if releaseErr := identityService.ReleaseGuestCode(release, session, tokenString, claims); releaseErr != nil {
+			derp.Report(derp.Wrap(releaseErr, location, "Releasing guest code after a failed sign-in"))
+		}
+
+		return err
+	}
+
+	return ctx.Redirect(http.StatusSeeOther, guestCodeNextURL(claims))
+}
+
+// signInWithGuestCode does the work behind a guest code that has just been used: it loads or creates the
+// guest's Identity and signs them in, or adds the identifier to the Identity they already have.
+func signInWithGuestCode(ctx *steranko.Context, factory *service.Factory, session data.Session, authorization model.Authorization, claims jwt.MapClaims) error {
+
+	const location = "handler.signInWithGuestCode"
+
+	identityService := factory.Identity()
 
 	// Collect the identifier and identifier type from the JWT claims
 	identifier := convert.String(claims["A"])     // nolint:scopeguard
@@ -297,7 +325,7 @@ func PostIdentitySigninWithJWT(ctx *steranko.Context, factory *service.Factory, 
 		}
 	}
 
-	return ctx.Redirect(http.StatusSeeOther, guestCodeNextURL(claims))
+	return nil
 }
 
 // guestCodeNextURL returns where a guest goes after signing in with a guest code: the same-origin

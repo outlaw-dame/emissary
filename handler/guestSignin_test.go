@@ -24,6 +24,7 @@ import (
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
 // guestRoutes is a real domain with the guest sign-in routes that server.go registers, and a throwaway SMTP
@@ -619,4 +620,99 @@ func TestGuestSignin_UsedCodeRecordExpires(t *testing.T) {
 	expireAt, ok := rows[0]["expireAt"]
 	require.True(t, ok, "the record needs an expireAt for the TTL index to act on")
 	require.NotNil(t, expireAt)
+}
+
+// doWithCookies is do for a request that carries cookies, such as the one a guest gets by signing in
+func (routes guestRoutes) doWithCookies(target string, cookies []*http.Cookie) *httptest.ResponseRecorder {
+
+	request := httptest.NewRequest(http.MethodPost, target, strings.NewReader(url.Values{}.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Host = routes.test.Hostname
+
+	for _, cookie := range cookies {
+		request.AddCookie(cookie)
+	}
+
+	recorder := httptest.NewRecorder()
+	routes.echo.ServeHTTP(recorder, request)
+	return recorder
+}
+
+// identityByEmail loads the Identity that holds this email address
+func (routes guestRoutes) identityByEmail(t *testing.T, email string) model.Identity {
+
+	t.Helper()
+
+	session, cancel, err := routes.test.Domain.Session(10 * time.Second)
+	require.NoError(t, err)
+	defer cancel()
+
+	identity := model.NewIdentity()
+	require.NoError(t, routes.test.Domain.Identity().LoadByIdentifier(session, model.IdentifierTypeEmail, email, &identity))
+	return identity
+}
+
+// A guest who is already signed in and uses a code for another address keeps their one Identity, which gains the
+// new address. No second Identity appears and the cookie is not replaced.
+func TestGuestSignin_SignedInGuestAddsTheIdentifier(t *testing.T) {
+
+	routes := newGuestRoutes(t, true)
+
+	first := routes.do(http.MethodPost, "/@guest/signin/"+routes.mint(t, mintValid("first@example.test")), url.Values{}, "")
+	require.Equal(t, http.StatusSeeOther, first.Code, first.Body.String())
+	cookies := first.Result().Cookies()
+	require.NotEmpty(t, cookies)
+
+	original := routes.identityByEmail(t, "first@example.test")
+
+	second := routes.doWithCookies("/@guest/signin/"+routes.mint(t, mintValid("second@example.test")), cookies)
+	require.Equal(t, http.StatusSeeOther, second.Code, second.Body.String())
+	require.Empty(t, second.Header().Values("Set-Cookie"), "an existing session is kept")
+
+	identities, used := routes.counts(t)
+	require.EqualValues(t, 1, identities, "the code joins the guest's Identity instead of making another")
+	require.EqualValues(t, 2, used)
+
+	// The Identity holds one email address, so the second code replaced the first
+	require.Equal(t, original.IdentityID, routes.identityByEmail(t, "second@example.test").IdentityID)
+}
+
+// A code that names an Identity (the "I" claim) changes that Identity even when the browser has no session
+func TestGuestSignin_CodeBoundToAnIdentity(t *testing.T) {
+
+	routes := newGuestRoutes(t, true)
+
+	require.Equal(t, http.StatusSeeOther, routes.do(http.MethodPost, "/@guest/signin/"+routes.mint(t, mintValid("bound@example.test")), url.Values{}, "").Code)
+	bound := routes.identityByEmail(t, "bound@example.test")
+
+	claims := mintValid("changed@example.test")
+	claims["I"] = bound.IdentityID.Hex()
+
+	response := routes.do(http.MethodPost, "/@guest/signin/"+routes.mint(t, claims), url.Values{}, "")
+	require.Equal(t, http.StatusSeeOther, response.Code, response.Body.String())
+	require.Equal(t, bound.IdentityID, routes.identityByEmail(t, "changed@example.test").IdentityID)
+
+	identities, _ := routes.counts(t)
+	require.EqualValues(t, 1, identities)
+}
+
+// When the sign-in fails before it gives the guest anything, the code is handed back so the same link works on a
+// retry. Here the code names an Identity that does not exist, which fails after the code is used.
+func TestGuestSignin_FailedSigninReleasesTheCode(t *testing.T) {
+
+	routes := newGuestRoutes(t, true)
+
+	claims := mintValid("retry@example.test")
+	claims["I"] = primitive.NewObjectID().Hex()
+	token := routes.mint(t, claims)
+
+	for range 2 {
+		response := routes.do(http.MethodPost, "/@guest/signin/"+token, url.Values{}, "")
+		require.GreaterOrEqual(t, response.Code, 400)
+		require.NotEqual(t, http.StatusGone, response.Code, "the failure is not reported as a used code")
+		require.Empty(t, response.Header().Values("Set-Cookie"))
+	}
+
+	_, used := routes.counts(t)
+	require.Zero(t, used, "a failed sign-in must not burn the code")
 }

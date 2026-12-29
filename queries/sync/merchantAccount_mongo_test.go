@@ -152,3 +152,72 @@ func TestMerchantAccount_SkipsTheIndexWhenAllDuplicatesAreInUse(t *testing.T) {
 	require.NoError(t, MerchantAccount(ctx, database))
 	require.Len(t, liveMerchantAccountIDs(t, database), 2)
 }
+
+// setTestStripeAccount records the Stripe account that a user finished onboarding with
+func setTestStripeAccount(t *testing.T, database *mongo.Database, id primitive.ObjectID, stripeAccountID string) {
+	t.Helper()
+	_, err := database.Collection("MerchantAccount").UpdateByID(context.Background(), id, bson.M{"$set": bson.M{"plaintext": bson.M{"accountId": stripeAccountID}}})
+	require.NoError(t, err)
+}
+
+// When nothing is referenced, the account that was onboarded with Stripe survives even though an
+// older empty row exists. Keeping the oldest would hide the user's real account.
+func TestMerchantAccount_KeepsTheOnboardedAccountOverTheOldest(t *testing.T) {
+
+	database := newResponseTestDatabase(t)
+	ctx := context.Background()
+
+	alice := primitive.NewObjectID()
+	empty := insertTestMerchantAccount(t, database, alice, true, 100)
+	onboarded := insertTestMerchantAccount(t, database, alice, true, 200)
+	newerEmpty := insertTestMerchantAccount(t, database, alice, true, 300)
+	setTestStripeAccount(t, database, onboarded, "acct_real")
+
+	require.NoError(t, MerchantAccount(ctx, database))
+
+	live := liveMerchantAccountIDs(t, database)
+	require.True(t, live[onboarded])
+	require.False(t, live[empty])
+	require.False(t, live[newerEmpty])
+	require.True(t, hasMerchantAccountIndex(t, database))
+}
+
+// With several onboarded rows the newest wins, and a blank accountId does not count as onboarded
+func TestMerchantAccount_PrefersTheNewestOnboardedAccount(t *testing.T) {
+
+	database := newResponseTestDatabase(t)
+
+	alice := primitive.NewObjectID()
+	older := insertTestMerchantAccount(t, database, alice, true, 100)
+	newer := insertTestMerchantAccount(t, database, alice, true, 200)
+	blank := insertTestMerchantAccount(t, database, alice, true, 300)
+	setTestStripeAccount(t, database, older, "acct_old")
+	setTestStripeAccount(t, database, newer, "acct_new")
+	setTestStripeAccount(t, database, blank, "")
+
+	require.NoError(t, MerchantAccount(context.Background(), database))
+
+	live := liveMerchantAccountIDs(t, database)
+	require.Len(t, live, 1)
+	require.True(t, live[newer])
+}
+
+// A referenced account still beats an onboarded one
+func TestMerchantAccount_ReferencedBeatsOnboarded(t *testing.T) {
+
+	database := newResponseTestDatabase(t)
+
+	alice := primitive.NewObjectID()
+	used := insertTestMerchantAccount(t, database, alice, true, 100)
+	onboarded := insertTestMerchantAccount(t, database, alice, true, 200)
+	setTestStripeAccount(t, database, onboarded, "acct_x")
+
+	_, err := database.Collection("Product").InsertOne(context.Background(), bson.M{"_id": primitive.NewObjectID(), "merchantAccountId": used, "deleteDate": 0})
+	require.NoError(t, err)
+
+	require.NoError(t, MerchantAccount(context.Background(), database))
+
+	live := liveMerchantAccountIDs(t, database)
+	require.True(t, live[used])
+	require.False(t, live[onboarded])
+}
