@@ -157,13 +157,18 @@
 			]
 		},
 
+		// RULE: The link in the confirmation email only SHOWS the confirm page.  Mail scanners,
+		// link previews and prefetchers open every link in a message, so a GET that activated the
+		// subscription would let any of them confirm it on the recipient's behalf.  The page's
+		// button POSTs back here, and only the POST saves.
 		follower-confirm: {
 			roles:["anonymous"]
 			steps:[
 				{do:"with-follower", steps:[
 					{do:"set-data", values:{"stateId":"ACTIVE"}}
-					{do:"save", method:"get", comment:"Email confirmed by user"}
-					{do:"view-html"}
+					{do:"view-html", method:"get"}
+					{do:"save", method:"post", comment:"Email confirmed by user"}
+					{do:"inline-success", message:"Done.  You are subscribed, and every email you get has an unsubscribe link."}
 				]}
 			]
 		}

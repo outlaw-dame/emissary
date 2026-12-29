@@ -1,5 +1,4 @@
 {{- $follower := .Follower -}}
-{{- $secret := $follower.Data.GetString "secret" -}}
 {{- $parentURL := $follower.ParentURL .Host -}}
 {{- $actor := .ActivityStream $parentURL -}}
 
@@ -7,31 +6,15 @@
 
 	<div class="layout-SMALL">
 
-		<h1 class="align-center margin-bottom-xl">Your Subscription is Ready&nbsp;{{icon "thumbs-up"}} </h1>
+		<h1 class="margin-bottom-xl">{{icon "email"}} Confirm Your Subscription</h1>
 
-		<!--
-		{{- $iconURL := $actor.Icon.Href -}}
-		<div class="flex-row flex-align-center margin-bottom-xl">
-			{{- if ne "" $iconURL -}}
-				<img src="{{$iconURL}}" alt="" class="circle width-64">
-			{{- else -}}
-				<div class="circle width-64 flex-center">{{icon "person"}}</div>
-			{{- end -}}
-			<div>
-				<div class="margin-none text-lg bold">{{$actor.Name}}</div>
-				<div class="margin-none text-gray">Receiving updates via email</div>
-			</div>
+		<p>Do you want to get an email whenever <b>{{$actor.Name}}</b> posts?</p>
+		<p class="margin-bottom-xl">You can unsubscribe any time using the link in the emails you receive.</p>
+
+		<div id="htmx-response-message">
+			<button hx-post="{{.RelativeURL}}" class="primary">Yes, Subscribe Me</button>
+			<a class="button" href="{{$parentURL}}">No Thanks</a>
 		</div>
-		-->
-
-		<p>You'll get updates in your email box inbox whenever <b>{{$actor.Name}}</b> posts.</p>
-		<p>You can <a href="{{$parentURL}}/follower-unsubscribe?followerId={{$follower.FollowerID.Hex}}&secret={{$secret}}">unsubscribe any time</a> using links in the emails you receive.</p>
-		
-		<!--
-			<div class="margin-vertical-xl">
-				<a href="{{$parentURL}}" class="button primary">Continue to Profile Page {{icon "arrow-right"}}</a>
-			</div>
-		-->
 
 	</div>
 </div>
