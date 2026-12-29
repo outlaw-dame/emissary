@@ -122,6 +122,10 @@ func SyncDomainIndexes(ctx context.Context, session *mongo.Database) { // NOSONA
 		derp.Report(err)
 	}
 
+	if err := sync.GuestCodeUse(ctx, session); err != nil {
+		derp.Report(err)
+	}
+
 	if err := sync.JWT(ctx, session); err != nil {
 		derp.Report(err)
 	}

@@ -10,6 +10,7 @@ import (
 	"github.com/benpate/data"
 	"github.com/benpate/derp"
 	"github.com/benpate/steranko"
+	"github.com/labstack/echo/v4"
 )
 
 // GetCheckout initiates a checkout session with the provided MerchantAccount and Product.
@@ -87,14 +88,26 @@ func GetCheckoutResponse(ctx *steranko.Context, factory *service.Factory, sessio
 	// send a one-time signin link to the email on the Privilege, which the buyer must click to claim
 	// the purchase and sign in. Do NOT set a session cookie here.  The link returns them to the page
 	// they bought access to.
-	identityService := factory.Identity()
-
-	if err := identityService.SendGuestCode(session, nil, privilege.IdentifierType, privilege.IdentifierValue, next); err != nil {
+	if err := sendCheckoutClaimCode(ctx, factory, session, &privilege, next); err != nil {
 		return derp.Wrap(err, location, "Sending guest code to claim purchase")
 	}
 
 	// Tell the buyer to check their inbox to claim the purchase.
 	return executeDomainTemplate(ctx, factory, session, "checkout-claim")
+}
+
+// sendCheckoutClaimCode emails the buyer the link that claims their purchase.
+//
+// RULE: This runs on a GET that Stripe's redirect lands on, and anyone can load that return link again and
+// again.  Past the guest code limits the buyer still sees the same page, since the codes already sent are in
+// their inbox, but no more are sent.
+func sendCheckoutClaimCode(ctx echo.Context, factory *service.Factory, session data.Session, privilege *model.Privilege, next string) error {
+
+	if allowed, _ := allowGuestCode(ctx, factory, privilege.IdentifierValue); !allowed {
+		return nil
+	}
+
+	return factory.Identity().SendGuestCode(session, nil, privilege.IdentifierType, privilege.IdentifierValue, next)
 }
 
 // checkoutNextURL returns where a buyer goes after a purchase: the same-origin page they came from,

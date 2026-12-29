@@ -1,6 +1,10 @@
 package service
 
 import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"iter"
 	"net/mail"
 	"slices"
@@ -19,6 +23,7 @@ import (
 	"github.com/benpate/rosetta/mapof"
 	"github.com/benpate/rosetta/schema"
 	"github.com/benpate/rosetta/slice"
+	"github.com/benpate/steranko"
 	"github.com/benpate/turbine/queue"
 	"github.com/benpate/uri"
 	"github.com/golang-jwt/jwt/v5"
@@ -697,6 +702,15 @@ func (service *Identity) makeGuestCode(identity *model.Identity, identifierType 
 	// Claims for the Identifier, expiring in 1 hour
 	claims := guestCodeClaims(identity, identifierType, identifier, time.Now().Add(time.Hour).Unix(), next)
 
+	// Every code gets its own random ID, so the first sign-in can mark it as used
+	codeID, err := newGuestCodeID()
+
+	if err != nil {
+		return "", derp.Wrap(err, location, "Creating Guest Code ID")
+	}
+
+	claims["jti"] = codeID
+
 	// Create and sign the new JWT token
 	token, err := service.jwtService.NewToken(claims)
 
@@ -867,4 +881,81 @@ func (service *Identity) uniquify(session data.Session, identity *model.Identity
 // hostname returns the bare hostname of the Domain that owns this Identity
 func (service *Identity) hostname() string {
 	return uri.Hostname(service.host)
+}
+
+// guestCodeKeepAfterExpiry is how long a used-code record outlives the code it describes, to cover clock
+// differences between servers
+const guestCodeKeepAfterExpiry = 10 * time.Minute
+
+// newGuestCodeID returns a random 128-bit ID for one guest code
+func newGuestCodeID() (string, error) {
+
+	buffer := make([]byte, 16)
+
+	if _, err := rand.Read(buffer); err != nil {
+		return "", derp.Wrap(err, "service.newGuestCodeID", "Reading random bytes")
+	}
+
+	return hex.EncodeToString(buffer), nil
+}
+
+// ReadGuestCode checks a guest code's signature and expiration, and returns its claims.  It changes nothing, so
+// a page that only shows the code can call it freely.  Anything that is not a well-formed guest code is refused
+// with one error, whatever the reason, so a caller cannot tell a forged code from an expired one.
+func (service *Identity) ReadGuestCode(tokenString string) (jwt.MapClaims, error) {
+
+	const location = "service.Identity.ReadGuestCode"
+
+	claims := jwt.MapClaims{}
+	token, err := jwt.ParseWithClaims(tokenString, &claims, service.jwtService.FindKey, steranko.JWTValidMethods(), jwt.WithExpirationRequired())
+
+	if err != nil {
+		return nil, derp.Unauthorized(location, "Invalid guest code")
+	}
+
+	if !token.Valid {
+		return nil, derp.Unauthorized(location, "Invalid guest code")
+	}
+
+	// Other tokens are signed with the same keys.  Only the two kinds of identifier that a guest code carries count.
+	identifierType, _ := claims["T"].(string)
+	identifier, _ := claims["A"].(string)
+
+	if (identifierType != model.IdentifierTypeEmail) && (identifierType != model.IdentifierTypeActivityPub) {
+		return nil, derp.Unauthorized(location, "Invalid guest code")
+	}
+
+	if identifier == "" {
+		return nil, derp.Unauthorized(location, "Invalid guest code")
+	}
+
+	return claims, nil
+}
+
+// UseGuestCode marks a code that ReadGuestCode accepted as used, and returns TRUE only for the first caller
+// anywhere.  Codes sent before codes carried an ID have none, so they are tracked by a hash of the whole token:
+// each still works once, and the last of them expires an hour after this change shipped.
+//
+// The ctx must not belong to a transaction (see queries.GuestCodeUseOnce).
+func (service *Identity) UseGuestCode(ctx context.Context, session data.Session, tokenString string, claims jwt.MapClaims) (bool, error) {
+
+	codeID, _ := claims["jti"].(string)
+
+	if codeID != "" {
+		codeID = "id:" + codeID
+	} else {
+		sum := sha256.Sum256([]byte(tokenString))
+		codeID = "sha256:" + hex.EncodeToString(sum[:])
+	}
+
+	// Keep the record a little past the code's own expiration, but never longer than a day, whatever the code says
+	expireAt := time.Now().Add(24 * time.Hour)
+
+	if expires, err := claims.GetExpirationTime(); (err == nil) && (expires != nil) {
+		if candidate := expires.Add(guestCodeKeepAfterExpiry); candidate.Before(expireAt) {
+			expireAt = candidate
+		}
+	}
+
+	return queries.GuestCodeUseOnce(ctx, session.Collection(queries.CollectionGuestCodeUse), codeID, expireAt)
 }

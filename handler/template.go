@@ -15,6 +15,11 @@ import (
 // the response.  It is the single entry point for pages served directly by a handler
 // instead of by a Template action.
 func executeThemeTemplate(ctx *steranko.Context, factory *service.Factory, templateName string, page any) error {
+	return executeThemeTemplateStatus(ctx, factory, templateName, page, http.StatusOK)
+}
+
+// executeThemeTemplateStatus is executeThemeTemplate for a page that answers with a status other than 200
+func executeThemeTemplateStatus(ctx *steranko.Context, factory *service.Factory, templateName string, page any, status int) error {
 
 	const location = "handler.executeThemeTemplate"
 
@@ -34,7 +39,7 @@ func executeThemeTemplate(ctx *steranko.Context, factory *service.Factory, templ
 	}
 
 	// Write the finished page to the response
-	return ctx.HTML(http.StatusOK, buffer.String())
+	return ctx.HTML(status, buffer.String())
 }
 
 // executeDomainTemplate renders a named template from this Domain's Theme, using a plain

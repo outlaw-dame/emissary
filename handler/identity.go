@@ -2,6 +2,8 @@ package handler
 
 import (
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/EmissarySocial/emissary/build"
 	"github.com/EmissarySocial/emissary/model"
@@ -119,61 +121,130 @@ func GetIdentitySignin(ctx *steranko.Context, factory *service.Factory, session 
 
 // PostIdentitySignin accepts POST from the guest Signin page, and sends
 // guest signin codes to the email/handle provided by the user.
+//
+// RULE: Every well-formed identifier gets the same answer, whether or not the address has an Identity, the
+// actor resolves, or the send fails.  Otherwise this page tells a stranger which addresses (and which
+// fediverse accounts) are known here.  Only the format of what was typed, and the limits, change the answer.
 func PostIdentitySignin(ctx *steranko.Context, factory *service.Factory, session data.Session) error {
 
 	const location = "handler.PostIdentitySignin"
 
 	// Collect parameters from the request
 	identityService := factory.Identity()
-	identifier := ctx.FormValue("identifier")
-	identifierType := identityService.GuessIdentifierType(identifier)
+	identifier := strings.TrimSpace(ctx.FormValue("identifier"))
 
-	if identifierType == "" {
-		return derp.BadRequest(location, "Unrecognized Identifier Type", identifierType)
+	identifierType := ""
+
+	if len(identifier) <= guestCodeMaxIdentifier {
+		identifierType = identityService.GuessIdentifierType(identifier)
 	}
 
-	// Create and send a guest signin code
+	if identifierType == "" {
+		return derp.BadRequest(location, "Unrecognized Identifier Type")
+	}
+
+	// Stop a flood before anything is sent
+	if allowed, _ := allowGuestCode(ctx, factory, identifier); !allowed {
+		return guestCodeRefused(ctx)
+	}
+
+	// Create and send a guest signin code.  A failure goes to the log and never to the caller.
 	if err := identityService.SendGuestCode(session, nil, identifierType, identifier, ""); err != nil {
-
-		// Report the error for debugging...
 		derp.Report(derp.Wrap(err, location, "Sending Guest Code"))
-
-		// Report errors to the caller
-		return inlineError(ctx, "Can't send guest code. Please double check your address.")
 	}
 
 	// Write a response to the caller
 	b := html.New()
 	b.H1().InnerText("Please check your inbox").Close()
-	b.Div().InnerText("Your signin code should be delivered to your inbox in just a moment. Please click the link you find there to sign in.").Close()
+	b.Div().InnerText("If that address can receive a signin code, it should be delivered in just a moment. Please click the link you find there to sign in.").Close()
 	ctx.Response().Header().Set("Hx-Retarget", "#response")
 
 	// Done!
 	return ctx.HTML(http.StatusOK, b.String())
 }
 
-// GetIdentitySigninWithJWT receives JWT tokens from the request, and signs guests
-// into the website with their Identity.
+// guestCodeRefused answers a request that went over the guest code limits.  Retry-After is already set.
+func guestCodeRefused(ctx *steranko.Context) error {
+
+	header := ctx.Response().Header()
+	header.Set("Hx-Reswap", "innerHTML")
+	header.Set("Hx-Retarget", "#htmx-response-message")
+
+	return ctx.String(http.StatusTooManyRequests, `<span class="text-red">Too many signin codes have been requested. Please wait a few minutes and try again.</span>`)
+}
+
+// GetIdentitySigninWithJWT shows the page behind the link in a guest signin email.  It only checks the code and
+// asks the guest to confirm: signing in happens on the POST.  Mail scanners, link previews, and web pages that
+// load the link on someone's behalf all use GET, and none of them should sign a browser in or use up the code.
 func GetIdentitySigninWithJWT(ctx *steranko.Context, factory *service.Factory, session data.Session) error {
 
 	const location = "handler.GetIdentitySigninWithJWT"
 
+	tokenString := ctx.Param("jwt")
+	claims, err := factory.Identity().ReadGuestCode(tokenString)
+
+	if err != nil {
+		return guestCodeInvalid(ctx, factory, session)
+	}
+
+	builder := build.NewGuestSigninConfirm(
+		factory,
+		session,
+		ctx.Request(),
+		ctx.Response(),
+		build.MaskIdentifier(convert.String(claims["T"]), convert.String(claims["A"])),
+		"/@guest/signin/"+url.PathEscape(tokenString),
+	)
+
+	// The page is private to whoever holds the link, so nothing should keep a copy of it
+	ctx.Response().Header().Set("Cache-Control", "no-store")
+	ctx.Response().Header().Set("Referrer-Policy", "no-referrer")
+
+	if err := executeThemeTemplate(ctx, factory, "guest-signin-confirm", builder); err != nil {
+		return derp.Wrap(err, location, "Rendering confirm page")
+	}
+
+	return nil
+}
+
+// guestCodeInvalid answers for any code that cannot be used, whether it was forged, expired, or already
+// used.  It is one page on purpose, so the answer says nothing about which.
+func guestCodeInvalid(ctx *steranko.Context, factory *service.Factory, session data.Session) error {
+
+	ctx.Response().Header().Set("Cache-Control", "no-store")
+
+	builder := build.NewTheme(factory, session, ctx.Request(), ctx.Response())
+	return executeThemeTemplateStatus(ctx, factory, "guest-signin-invalid", builder, http.StatusGone)
+}
+
+// PostIdentitySigninWithJWT receives the confirmation from the page behind a guest signin link, and signs
+// the guest into the website with their Identity.  A code works for one request only: the first POST to use
+// it signs in, and every other one, however close behind, is answered as an expired link.
+func PostIdentitySigninWithJWT(ctx *steranko.Context, factory *service.Factory, session data.Session) error {
+
+	const location = "handler.PostIdentitySigninWithJWT"
+
 	// Get the Authorization from the Request
 	authorization := getAuthorization(ctx)
 
-	// Read and parse the JWT token
+	// Read the code, then use it up.  The record is written outside this request's transaction, so the
+	// code stays used even if a later step fails and the transaction rolls back.
 	tokenString := ctx.Param("jwt")
-	jwtService := factory.JWT()
-
-	claims := jwt.MapClaims{}
-	token, err := jwt.ParseWithClaims(tokenString, &claims, jwtService.FindKey, steranko.JWTValidMethods())
+	identityService := factory.Identity()
+	claims, err := identityService.ReadGuestCode(tokenString)
 
 	if err != nil {
-		return derp.Wrap(err, location, "Parsing JWT Token")
+		return guestCodeInvalid(ctx, factory, session)
 	}
 
-	if !token.Valid {
-		return derp.Unauthorized(location, "Invalid JWT Token")
+	first, err := identityService.UseGuestCode(ctx.Request().Context(), session, tokenString, claims)
+
+	if err != nil {
+		return derp.Wrap(err, location, "Using guest code")
+	}
+
+	if !first {
+		return guestCodeInvalid(ctx, factory, session)
 	}
 
 	// Collect the identifier and identifier type from the JWT claims
@@ -194,7 +265,6 @@ func GetIdentitySigninWithJWT(ctx *steranko.Context, factory *service.Factory, s
 	// If the JWT is not already linked to an Identity, then load or create one from scratch.
 	case primitive.NilObjectID:
 
-		identityService := factory.Identity()
 		identity, err := identityService.LoadOrCreate(session, "", identifierType, identifier)
 
 		if err != nil {
@@ -214,7 +284,6 @@ func GetIdentitySigninWithJWT(ctx *steranko.Context, factory *service.Factory, s
 	// Otherwise, add/update the identifier in the existing Identity
 	default:
 
-		identityService := factory.Identity()
 		identity := model.NewIdentity()
 
 		if err := identityService.LoadByID(session, authorization.IdentityID, &identity); err != nil {
@@ -256,6 +325,10 @@ func PostIdentityIdentifier(ctx *steranko.Context, factory *service.Factory, ses
 
 	// If we're setting a new identifier, then send a guest code to the user
 	if identifierValue != "" {
+
+		if allowed, _ := allowGuestCode(ctx, factory, identifierValue); !allowed {
+			return inlineError(ctx, "Too many signin codes have been requested. Please wait a few minutes and try again.")
+		}
 
 		if err := identityService.SendGuestCode(session, identity, identifierType, identifierValue, ""); err != nil {
 			derp.Report(derp.Wrap(err, location, "Setting identifier on Identity"))
