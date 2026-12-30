@@ -26,22 +26,26 @@ browser / fediverse peer
         |
    Cloudflare (proxied CNAME qwertysns.com -> 8lxjtwo7.up.railway.app)
         |
-        +-- Worker routes: /app, /app/*, and the two association files
+   Worker, route qwertysns.com/* (zone qwertysns.com)
+        |
+        +-- /            --> 302 redirect to /app/
+        +-- /app, /app/*, and the two association files
         |       (/.well-known/apple-app-site-association, /.well-known/assetlinks.json)
         |       served from Worker static assets, with CSP headers
         |
-        +-- everything else --> Railway edge --> Emissary, port 8080
+        +-- every other path, passed through untouched --> Railway edge --> Emissary, port 8080
                                                     |
                                                     +--> MongoDB rs0 (Railway private network, port 27017)
 ```
 
 - `qwertysns.com` is a proxied CNAME to the Railway domain. DNS and the Railway origin certificate have been checked.
-- The Worker answers only `/app`, `/app/*` and the two association files (`/app` gets a 308 to `/app/`). Every other path reaches Emissary.
-- `/` is meant to redirect to `/app/`. The Worker in qwerty-apps has no route for `/` (`wrangler.jsonc` lists only the four patterns above), so I could not find where that redirect is defined. Assumption: it is a Cloudflare redirect rule or a Worker version I have not seen. Confirm where it lives before you rely on it.
+- The Worker has one route, `qwertysns.com/*` with `zone_name` `qwertysns.com` (`pwa/deploy/cloudflare/wrangler.jsonc` on qwerty-apps `main`). Every request to the host reaches the Worker first.
+- The Worker answers `/` with a 302 to `/app/` (the query string is kept), `/app` with a 308 to `/app/`, `/app/*`, and the two association files. It passes every other path through untouched, so those requests reach Emissary.
+- The redirect for `/` is a 302 (temporary) on purpose. A permanent redirect would be cached by browsers, and Emissary is meant to take over `/` later. Changing it to a 301 would make that harder.
 - Emissary listens on `PORT`, default 8080. TLS ends at Cloudflare and the Railway edge. Emissary itself runs plain HTTP (`httpsPort` is 0 in the generated config).
 - Emissary redirects any public request that does not arrive as `X-Forwarded-Proto: https` (`middleware/https.go`) and trusts that header from any peer (`server.go`). The Railway origin must therefore not be reachable from the open internet except through a path that sets the header honestly. That is an assumption about Railway's edge. Verify it once (see [Smoke tests](#smoke-tests)).
 
-Assumption: the Worker's `wrangler.jsonc` in qwerty-apps (`pwa/deploy/cloudflare/`) lists routes on `qwerty.social`, not `qwertysns.com`. Before the first deploy, open that file and confirm the route patterns and `zone_name` match the zone that serves this site. I did not check what is deployed in Cloudflare.
+I read the Worker files from qwerty-apps `origin/main`. I did not check what is deployed in Cloudflare, so confirm the deployed Worker matches that file.
 
 ## Railway services
 
@@ -307,9 +311,9 @@ curl -sS --max-time 10 -i "$H/.media-proxy/not-a-real-token" | head -n 12
 curl -sS --max-time 10 -I "$H/app/" | grep -i -E '^(HTTP|content-security-policy|x-frame-options|cache-control)'
 # expect: 200 and a Content-Security-Policy header
 
-# / should redirect to /app/ (see the assumption under Architecture)
+# / is redirected to /app/ by the Worker (temporary, 302)
 curl -sS --max-time 10 -I "$H/" | grep -i -E '^(HTTP|location)'
-# expect: a redirect with a location ending in /app/
+# expect: HTTP 302 with a location ending in /app/
 
 # OAuth discovery
 curl -sS --max-time 10 "$H/.well-known/oauth-authorization-server" | jq 'keys'
@@ -331,7 +335,7 @@ Application: in Railway, redeploy the previous successful deployment of the app 
 
 Be careful if the new version migrated the database. Emissary upgrades the schema on startup (the registration receipt index came with database version 43, per the qwertylicious README). Going back to an older binary after a migration is not guaranteed to work. Assumption: I did not trace the migration code. Take a backup before every deploy that changes the Emissary pin, and if an older binary will not start on the migrated data, restore that backup.
 
-Worker: in the qwerty-apps repo, redeploy the previous Worker version (`wrangler rollback`, or redeploy the previous commit). Check that route patterns still match.
+Worker: in the qwerty-apps repo, redeploy the previous Worker version (`wrangler rollback`, or redeploy the previous commit). Check that the route is still `qwertysns.com/*`.
 
 Database: restore from the last archive (see above). There is no failover, so a bad Mongo deploy means downtime until it is fixed or restored.
 
