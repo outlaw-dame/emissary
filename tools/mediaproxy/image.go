@@ -49,7 +49,7 @@ type Result struct {
 // Normalize draws a downloaded file again.  The file's own claims (its content type, its name) are
 // ignored: the bytes must open as a PNG, JPEG, GIF, WebP or SVG, and a file that does not is refused.
 // The copy has the first frame only, no metadata and no embedded profile, and fits inside the limits for
-// its purpose.  A picture with transparency comes back as PNG, anything else as JPEG.
+// its purpose.  A JPEG's EXIF orientation is applied to the pixels before the tag is dropped.  A picture with transparency comes back as PNG, anything else as JPEG.
 func Normalize(ctx context.Context, data []byte, purpose Purpose) (*Result, error) {
 
 	limit := limitsFor(purpose)
@@ -86,7 +86,15 @@ func Normalize(ctx context.Context, data []byte, purpose Purpose) (*Result, erro
 		return nil, ErrUnsupported
 	}
 
-	return encode(fit(source, limit.maxSide))
+	// Phone photos are stored in sensor order with a tag saying how to turn them.  The copy has no tag,
+	// so the turn is made here, after shrinking because there are fewer pixels to move.
+	picture := fit(source, limit.maxSide)
+
+	if format == "jpeg" {
+		picture = orient(picture, jpegOrientation(data))
+	}
+
+	return encode(picture)
 }
 
 // knownFormat is the pictures this package decodes.  Registering a decoder makes image.Decode

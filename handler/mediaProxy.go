@@ -40,7 +40,7 @@ func GetMediaProxy(serverFactory *server.Factory) echo.HandlerFunc {
 
 		factory, err := serverFactory.ByContext(ctx)
 
-		if err != nil || !factory.Domain().Cached().ProxyRemoteMedia() {
+		if err != nil {
 			return mediaProxyNotFound(ctx)
 		}
 

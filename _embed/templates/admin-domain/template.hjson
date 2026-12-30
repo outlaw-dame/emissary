@@ -109,7 +109,7 @@
 					{do:"edit", form:{
 						type:"layout-vertical",
 						children: [
-							{type:"toggle", path:"proxyRemoteMedia", options:{true-text:"YES. Show other servers' pictures through this site", false-text:"NO. Send readers straight to the other servers"}}
+							{type:"toggle", path:"proxyRemoteMedia", options:{true-text:"YES. Show other servers' avatars, banners and previews through this site", false-text:"NO. Send readers straight to the other servers"}}
 						]
 					}}
 					{do:"save", comment:"Remote media setting changed"}

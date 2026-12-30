@@ -1268,10 +1268,11 @@ func mediaRewriterFor(serverFactory *server.Factory, request *http.Request) mast
 
 	factory, err := serverFactory.ByHostname(serverFactory.Hostname(request))
 
-	if err != nil || !factory.Domain().Cached().ProxyRemoteMedia() {
+	if err != nil {
 		return nil
 	}
 
+	// A domain with the proxy turned off has no signer, and so no rewriter
 	signer, err := factory.MediaProxySigner()
 
 	if err != nil {
@@ -1279,15 +1280,5 @@ func mediaRewriterFor(serverFactory *server.Factory, request *http.Request) mast
 	}
 
 	// Pictures on this server's own domains, personalized subdomains included, are not proxied
-	isLocal := func(hostname string) bool {
-
-		if _, err := serverFactory.ByHostname(hostname); err == nil {
-			return true
-		}
-
-		_, _, err := serverFactory.ByPersonalizedHostname(hostname)
-		return err == nil
-	}
-
-	return mastodon.NewMediaRewriter(factory.Host(), signer, isLocal, time.Now())
+	return mastodon.NewMediaRewriter(factory.Host(), signer, serverFactory.ServesHostname, time.Now())
 }

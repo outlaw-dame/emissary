@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"image"
 	"image/color"
@@ -662,4 +663,262 @@ func TestProxy_CallerCanLeaveWithoutStoppingTheDownload(t *testing.T) {
 		_, err := proxy.Get(context.Background(), "https://remote.example/a.png", Avatar, false)
 		return err == nil && downloads.Load() == 1
 	}, 5*time.Second, 10*time.Millisecond, "the download finished anyway, and the next reader gets it")
+}
+
+// ---- orientation and redirects ----
+
+// orientationFixture is a 3 by 2 picture whose six pixels are all different.
+func orientationFixture() *image.NRGBA {
+	canvas := image.NewNRGBA(image.Rect(0, 0, 3, 2))
+	for y := range 2 {
+		for x := range 3 {
+			canvas.SetNRGBA(x, y, color.NRGBA{R: uint8(10 * (y*3 + x + 1)), A: 255})
+		}
+	}
+	return canvas
+}
+
+// readReds returns the red values of a picture, row by row, so a layout can be compared as a grid.
+func readReds(source image.Image) [][]uint8 {
+	bounds := source.Bounds()
+	rows := make([][]uint8, bounds.Dy())
+	for y := range rows {
+		for x := range bounds.Dx() {
+			r, _, _, _ := source.At(bounds.Min.X+x, bounds.Min.Y+y).RGBA()
+			rows[y] = append(rows[y], uint8(r>>8))
+		}
+	}
+	return rows
+}
+
+// Each of the eight EXIF orientations puts the stored pixels where the standard says they go.
+func TestOrient_AppliesEveryOrientation(t *testing.T) {
+
+	// The stored picture reads  10 20 30 / 40 50 60
+	want := map[int][][]uint8{
+		1: {{10, 20, 30}, {40, 50, 60}},
+		2: {{30, 20, 10}, {60, 50, 40}},
+		3: {{60, 50, 40}, {30, 20, 10}},
+		4: {{40, 50, 60}, {10, 20, 30}},
+		5: {{10, 40}, {20, 50}, {30, 60}},
+		6: {{40, 10}, {50, 20}, {60, 30}},
+		7: {{60, 30}, {50, 20}, {40, 10}},
+		8: {{30, 60}, {20, 50}, {10, 40}},
+	}
+
+	for orientation, grid := range want {
+		require.Equal(t, grid, readReds(orient(orientationFixture(), orientation)), "orientation %d", orientation)
+	}
+
+	// A value outside 1 to 8 leaves the picture alone
+	require.Equal(t, want[1], readReds(orient(orientationFixture(), 0)))
+	require.Equal(t, want[1], readReds(orient(orientationFixture(), 9)))
+}
+
+// withOrientation returns a JPEG with an EXIF block that carries an orientation.
+func withOrientation(t *testing.T, jpegData []byte, orientation uint16, littleEndian bool) []byte {
+	t.Helper()
+	return withEXIFBlock(jpegData, exifBlock(orientation, littleEndian))
+}
+
+func exifBlock(orientation uint16, littleEndian bool) []byte {
+	var order interface {
+		binary.ByteOrder
+		binary.AppendByteOrder
+	} = binary.BigEndian
+	label := "MM"
+	if littleEndian {
+		order = binary.LittleEndian
+		label = "II"
+	}
+	tiff := []byte(label)
+	tiff = order.AppendUint16(tiff, 42)
+	tiff = order.AppendUint32(tiff, 8)
+	tiff = order.AppendUint16(tiff, 1)      // one entry
+	tiff = order.AppendUint16(tiff, 0x0112) // orientation
+	tiff = order.AppendUint16(tiff, 3)      // SHORT
+	tiff = order.AppendUint32(tiff, 1)
+	tiff = order.AppendUint16(tiff, orientation)
+	tiff = append(tiff, 0, 0)
+	tiff = order.AppendUint32(tiff, 0) // no next directory
+	return append([]byte("Exif\x00\x00"), tiff...)
+}
+
+func withEXIFBlock(jpegData []byte, block []byte) []byte {
+	segment := []byte{0xFF, 0xE1, byte((len(block) + 2) >> 8), byte(len(block) + 2)}
+	segment = append(segment, block...)
+	result := append([]byte{}, jpegData[:2]...)
+	result = append(result, segment...)
+	return append(result, jpegData[2:]...)
+}
+
+// halvesJPEG is a wide picture, red on the left and blue on the right.
+func halvesJPEG(t *testing.T) []byte {
+	t.Helper()
+	canvas := image.NewNRGBA(image.Rect(0, 0, 64, 32))
+	for y := range 32 {
+		for x := range 64 {
+			if x < 32 {
+				canvas.SetNRGBA(x, y, color.NRGBA{R: 255, A: 255})
+			} else {
+				canvas.SetNRGBA(x, y, color.NRGBA{B: 255, A: 255})
+			}
+		}
+	}
+	var buffer bytes.Buffer
+	require.NoError(t, jpeg.Encode(&buffer, canvas, &jpeg.Options{Quality: 95}))
+	return buffer.Bytes()
+}
+
+// A sideways-tagged photo comes out upright: tag 6 means "turn a quarter clockwise", so the left half ends up on top.
+func TestNormalize_AppliesJPEGOrientation(t *testing.T) {
+
+	for _, littleEndian := range []bool{false, true} {
+
+		tagged := withOrientation(t, halvesJPEG(t), 6, littleEndian)
+		require.Equal(t, 6, jpegOrientation(tagged))
+
+		result, err := Normalize(context.Background(), tagged, Avatar)
+		require.NoError(t, err)
+
+		decoded, _, err := image.Decode(bytes.NewReader(result.Body))
+		require.NoError(t, err)
+
+		require.Equal(t, 32, decoded.Bounds().Dx())
+		require.Equal(t, 64, decoded.Bounds().Dy())
+
+		topRed, _, topBlue, _ := decoded.At(16, 8).RGBA()
+		bottomRed, _, bottomBlue, _ := decoded.At(16, 56).RGBA()
+		require.Greater(t, topRed, topBlue, "the left half is on top")
+		require.Greater(t, bottomBlue, bottomRed, "the right half is on the bottom")
+	}
+
+	// Without a tag the picture stays as stored
+	result, err := Normalize(context.Background(), halvesJPEG(t), Avatar)
+	require.NoError(t, err)
+	config, _ := decodeConfig(t, result.Body)
+	require.Equal(t, 64, config.Width)
+}
+
+// The reader trusts nothing in the file: damaged or odd blocks mean "as stored", and none of them panic.
+func TestJPEGOrientation_ToleratesDamagedFiles(t *testing.T) {
+
+	base := halvesJPEG(t)
+	good := exifBlock(6, false)
+
+	cut := func(block []byte, size int) []byte { return block[:size] }
+
+	badCount := bytes.Clone(good)
+	badCount[len("Exif\x00\x00")+10] = 0xFF // entry count far larger than the block
+	badCount[len("Exif\x00\x00")+11] = 0xFF
+
+	badOffset := bytes.Clone(good)
+	badOffset[len("Exif\x00\x00")+7] = 0xFF // first directory points past the end
+
+	badValue := exifBlock(9, false)
+	wrongType := bytes.Clone(good)
+	wrongType[len("Exif\x00\x00")+13] = 4 // type LONG instead of SHORT
+
+	cases := map[string][]byte{
+		"not a jpeg":          []byte("GIF89a"),
+		"empty":               nil,
+		"no exif":             base,
+		"truncated header":    withEXIFBlock(base, cut(good, 9)),
+		"truncated entries":   withEXIFBlock(base, cut(good, len(good)-8)),
+		"huge entry count":    withEXIFBlock(base, badCount),
+		"offset past the end": withEXIFBlock(base, badOffset),
+		"value out of range":  withEXIFBlock(base, badValue),
+		"wrong value type":    withEXIFBlock(base, wrongType),
+		"not exif":            withEXIFBlock(base, append([]byte("Nope\x00\x00"), good[6:]...)),
+		"cut inside segment":  withEXIFBlock(base, good)[:12],
+	}
+
+	for name, data := range cases {
+		require.Equal(t, 1, jpegOrientation(data), name)
+	}
+
+	// A segment that claims more bytes than the file has
+	lying := append([]byte{0xFF, 0xD8, 0xFF, 0xE1, 0xFF, 0xFF}, good...)
+	require.Equal(t, 1, jpegOrientation(lying))
+}
+
+// The standard-port rule holds for every request the download makes, so a redirect cannot move it to another port.
+func TestPortGuard_RefusesOddPortsOnEveryHop(t *testing.T) {
+
+	var reached []string
+
+	next := roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+		reached = append(reached, request.URL.String())
+		return &http.Response{StatusCode: 200, Body: http.NoBody, Request: request}, nil
+	})
+
+	guarded := portGuard{next: next}
+
+	for _, address := range []string{"https://example.com/a.png", "http://example.com/a.png", "https://example.com:443/a.png", "http://example.com:80/a.png"} {
+		request, _ := http.NewRequest(http.MethodGet, address, nil)
+		response, err := guarded.RoundTrip(request)
+		require.NoError(t, err, address)
+		require.NoError(t, response.Body.Close())
+	}
+
+	require.Len(t, reached, 4)
+
+	for _, address := range []string{"https://example.com:8443/a.png", "http://example.com:8080/a.png", "https://example.com:22/"} {
+		request, _ := http.NewRequest(http.MethodGet, address, nil)
+		_, err := guarded.RoundTrip(request) //nolint:bodyclose // refused: there is no response
+		require.ErrorIs(t, err, ErrUnavailable, address)
+	}
+
+	require.Len(t, reached, 4, "nothing was sent to an odd port")
+
+	// Private networks allowed (development) lifts the rule
+	request, _ := http.NewRequest(http.MethodGet, "http://localhost:8080/a.png", nil)
+	response, err := portGuard{next: next, allowPrivate: true}.RoundTrip(request)
+	require.NoError(t, err)
+	require.NoError(t, response.Body.Close())
+}
+
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
+
+// The guard is installed on the real download: a redirect to an odd port ends the transfer.  The first
+// hop is on a standard port (80, on a public address that is not reached), so this uses a client wired like fetchRemote's.
+func TestFetchRemote_UsesThePortGuard(t *testing.T) {
+
+	var hops []string
+
+	next := roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+		hops = append(hops, request.URL.Host)
+		if request.URL.Port() == "" {
+			header := http.Header{"Location": []string{"https://example.com:8443/next.png"}}
+			return &http.Response{StatusCode: http.StatusFound, Header: header, Body: http.NoBody, Request: request}, nil
+		}
+		return &http.Response{StatusCode: 200, Body: http.NoBody, Request: request}, nil
+	})
+
+	client := &http.Client{Transport: portGuard{next: next}}
+	request, _ := http.NewRequest(http.MethodGet, "https://example.com/start.png", nil)
+
+	response, err := client.Do(request) //nolint:bodyclose // refused: there is no response
+	require.Nil(t, response)
+	require.ErrorIs(t, err, ErrUnavailable)
+	require.Equal(t, []string{"example.com"}, hops, "the odd-port hop was never sent")
+}
+
+// fetchRemote installs the port guard.  The test server listens on a loopback address and an odd port, so
+// the private-address check would also refuse it, but only the port guard answers with ErrUnavailable.
+func TestFetchRemote_RefusesAnOddPort(t *testing.T) {
+
+	var hits atomic.Int32
+
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+	}))
+	defer server.Close()
+
+	_, err := fetchRemote(context.Background(), server.URL+"/a.png", 1<<20, false)
+
+	require.ErrorIs(t, err, ErrUnavailable)
+	require.Zero(t, hits.Load())
 }

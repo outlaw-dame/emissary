@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"sync/atomic"
 	"time"
@@ -248,6 +249,9 @@ func fetchRemote(ctx context.Context, rawURL string, maxBytes int64, allowPrivat
 		AllowPrivateIPs(allowPrivate).
 		MaxResponseSize(maxBytes).
 		WithContext(ctx).
+		WithRoundTripper(func(next http.RoundTripper) http.RoundTripper {
+			return portGuard{next: next, allowPrivate: allowPrivate}
+		}).
 		Result(&body)
 
 	if err := transaction.Send(); err != nil {
@@ -255,4 +259,21 @@ func fetchRemote(ctx context.Context, rawURL string, maxBytes int64, allowPrivat
 	}
 
 	return body, nil
+}
+
+// portGuard applies the standard-port rule to every request the client makes, redirects included.
+// The check in load only sees the address that was signed, and a public host can redirect to
+// another public host on a port of its choosing.
+type portGuard struct {
+	next         http.RoundTripper
+	allowPrivate bool
+}
+
+func (guard portGuard) RoundTrip(request *http.Request) (*http.Response, error) {
+
+	if !guard.allowPrivate && !standardPort(request.URL) {
+		return nil, ErrUnavailable
+	}
+
+	return guard.next.RoundTrip(request)
 }

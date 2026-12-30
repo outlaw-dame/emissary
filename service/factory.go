@@ -963,10 +963,15 @@ func (factory *Factory) MasterKey() string {
 
 // MediaProxySigner returns the signer for this domain's media proxy addresses.  It is keyed from the
 // domain's master key, so every server in the pool signs and checks the same way, with nothing stored.
-// A domain with no usable master key cannot proxy, and gets an error.
+// A domain that turned the proxy off, or has no usable master key, cannot proxy, and gets an error.
+// This is the one place the setting is checked, so the route and the address rewriter agree.
 func (factory *Factory) MediaProxySigner() (*mediaproxy.Signer, error) {
 
 	const location = "service.Factory.MediaProxySigner"
+
+	if !factory.domainService.Cached().ProxyRemoteMedia() {
+		return nil, derp.NotFound(location, "The media proxy is turned off for this domain")
+	}
 
 	secret, err := config.DecodeMasterKey(factory.config.MasterKey)
 

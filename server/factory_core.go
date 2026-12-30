@@ -580,6 +580,19 @@ func (factory *factoryCore) ByPersonalizedHostname(hostname string) (*service.Fa
 	return parentFactory, username, nil
 }
 
+// ServesHostname returns TRUE if a hostname is one of this server's own: a Domain it hosts, or a
+// personalized subdomain of one.  The subdomain check only looks at the parent, the same as the
+// router does, so any "label.<hosted domain>" counts whether or not that user exists.
+func (factory *factoryCore) ServesHostname(hostname string) bool {
+
+	if _, err := factory.ByHostname(hostname); err == nil {
+		return true
+	}
+
+	_, _, err := factory.ByPersonalizedHostname(hostname)
+	return err == nil
+}
+
 // normalizeHostname removes inconsistencies in host names so that they
 // can be compared against the domain registry.
 func (factory *factoryCore) normalizeHostname(hostname string) string {
