@@ -298,6 +298,16 @@ func (c cleaner) sanitizeMedia(media object.MediaAttachment) object.MediaAttachm
 	media.URL = convert.MastodonURL(media.URL)
 	media.PreviewURL = c.proxied(convert.MastodonURL(media.PreviewURL), mediaproxy.Preview)
 	media.RemoteURL = convert.MastodonURL(media.RemoteURL)
+
+	// RULE: only a picture is served through the proxy.  Video, gifv and audio cannot be redrawn in this
+	// process, and relaying them from a route with no login would make this server a bandwidth relay for
+	// anyone with an address (it would also have to answer Range requests for players to seek).  So they
+	// stay direct, and only their preview (a still) is proxied above.
+	if media.Type == "image" {
+		media.URL = c.proxied(media.URL, mediaproxy.Media)
+		media.RemoteURL = c.proxied(media.RemoteURL, mediaproxy.Media)
+	}
+
 	media.Blurhash = convert.MastodonBlurhash(media.Blurhash)
 	return media
 }
