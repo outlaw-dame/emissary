@@ -5,6 +5,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/EmissarySocial/emissary/server"
+	"github.com/EmissarySocial/emissary/service"
 	"github.com/EmissarySocial/emissary/tools/mediaproxy"
 )
 
@@ -42,4 +44,20 @@ func NewMediaRewriter(host string, signer *mediaproxy.Signer, isLocal func(hostn
 
 		return signer.Address(host, rawURL, purpose, now)
 	}
+}
+
+// MediaRewriterFor returns the rewriter that serves other servers' pictures through one domain, or nil when
+// that domain has turned its media proxy off or cannot sign (no master key).  It reads the clock when it is
+// called, so a caller that lives a long time (a stream) must call it again for each thing it sends.
+func MediaRewriterFor(serverFactory *server.Factory, factory *service.Factory) MediaRewriter {
+
+	// A domain with the proxy turned off has no signer, and so no rewriter
+	signer, err := factory.MediaProxySigner()
+
+	if err != nil {
+		return nil
+	}
+
+	// Pictures on this server's own domains, personalized subdomains included, are not proxied
+	return NewMediaRewriter(factory.Host(), signer, serverFactory.ServesHostname, time.Now())
 }

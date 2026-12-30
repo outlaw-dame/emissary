@@ -52,7 +52,7 @@ func TestLongFormContent_NestedStatusesAndJSON(t *testing.T) {
 	result := sanitizeEntity(outer, "").(object.Status)
 	require.Equal(t, longFormCleaned, result.Reblog.Content)
 
-	body, err := marshalJSON(object.Context{Descendants: []object.Status{{Content: marked}}}, "")
+	body, err := marshalJSON(object.Context{Descendants: []object.Status{{Content: marked}}}, "", nil)
 	require.NoError(t, err)
 	require.NotContains(t, string(body), "\\ue002", "the mark is never written")
 	require.NotContains(t, string(body), "\uE002")
