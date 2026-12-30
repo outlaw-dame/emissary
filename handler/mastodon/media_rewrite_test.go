@@ -212,3 +212,38 @@ func TestJSONSerializer_RewritesRemotePicturesOnAPIRoutes(t *testing.T) {
 	require.NoError(t, serializer.Serialize(otherCtx, object.Account{ID: "1", Avatar: "https://mastodon.example/a.png"}, ""))
 	require.Contains(t, other.Body.String(), "https://mastodon.example/a.png")
 }
+
+// A link preview's picture is fetched by the viewer's browser, so it goes through the proxy.  The embed
+// address is a page, not a picture, and custom emoji stay direct on purpose (see sanitizeEmoji).
+func TestSanitizeCard_ProxiesTheImageOnly(t *testing.T) {
+
+	rewrite, signer := testRewriter(t)
+	card := object.PreviewCard{
+		URL: "https://news.example/story", Image: "https://news.example/cover.jpg", EmbedURL: "https://news.example/embed",
+	}
+
+	result := sanitizeEntityWith(card, "https://qwerty.social", rewrite).(object.PreviewCard)
+
+	require.True(t, strings.HasPrefix(result.Image, "https://qwerty.social/.media-proxy/"))
+	found, purpose, err := signer.Verify(strings.TrimPrefix(result.Image, "https://qwerty.social/.media-proxy/"), rewriteNow)
+	require.NoError(t, err)
+	require.Equal(t, card.Image, found)
+	require.Equal(t, mediaproxy.Preview, purpose)
+
+	require.Equal(t, card.EmbedURL, result.EmbedURL)
+	require.Equal(t, card.URL, result.URL)
+
+	plain := sanitizeEntityWith(card, "https://qwerty.social", nil).(object.PreviewCard)
+	require.Equal(t, card.Image, plain.Image)
+}
+
+func TestSanitizeEmoji_StaysDirect(t *testing.T) {
+
+	rewrite, _ := testRewriter(t)
+	emoji := object.CustomEmoji{ShortCode: "blob", URL: "https://mastodon.example/blob.png", StaticURL: "https://mastodon.example/blob_static.png"}
+
+	result := sanitizeEntityWith(emoji, "https://qwerty.social", rewrite).(object.CustomEmoji)
+
+	require.Equal(t, emoji.URL, result.URL)
+	require.Equal(t, emoji.StaticURL, result.StaticURL)
+}

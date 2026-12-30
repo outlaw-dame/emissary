@@ -399,6 +399,37 @@ func TestFixCurrentColor(t *testing.T) {
 	require.Equal(t, []byte("no keyword here"), fixCurrentColor([]byte("no keyword here")))
 }
 
+// Only the whole keyword is swapped.  A longer name or an id reference is a different thing.
+func TestFixCurrentColor_WholeKeywordOnly(t *testing.T) {
+
+	untouched := []string{
+		`fill="url(#currentColorGrad)"`,
+		`id="currentColor2"`,
+		`id="myCurrentColor"`,
+		`fill="url(#currentColor)"`,
+		`href="#currentcolor"`,
+		`class="x-currentcolor"`,
+		`class="currentcolor-dark"`,
+		`class="currentcolor_x"`,
+	}
+
+	for _, text := range untouched {
+		require.Equal(t, text, string(fixCurrentColor([]byte(text))), text)
+	}
+
+	swapped := map[string]string{
+		`currentColor`:                     `#000000`,
+		`fill=currentColor stroke=none`:    `fill=#000000 stroke=none`,
+		`style="fill:CurrentColor;"`:       `style="fill:#000000;"`,
+		`fill="currentColor currentColor"`: `fill="#000000 #000000"`,
+		`stop-color="currentColor"/>`:      `stop-color="#000000"/>`,
+	}
+
+	for in, want := range swapped {
+		require.Equal(t, want, string(fixCurrentColor([]byte(in))), in)
+	}
+}
+
 // Each of these is a document that would otherwise draw, so only the check named in its label can be why it is refused.
 func TestValidate_EachGuardRefusesItsOwnDocument(t *testing.T) {
 

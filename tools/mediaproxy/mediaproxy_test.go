@@ -12,6 +12,7 @@ import (
 	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1324,4 +1325,30 @@ func TestNormalize_MediaStopsWhenTheContextIsDone(t *testing.T) {
 	result, err := Normalize(ctx, animatedTestGIF(t, 3, 8), Media)
 	require.Error(t, err)
 	require.Nil(t, result)
+}
+
+// Cancelling while the frames are being decoded must stop the animated path before it re-encodes.
+func TestNormalize_MediaStopsBetweenGIFDecodeAndEncode(t *testing.T) {
+
+	ctx, cancel := context.WithCancel(context.Background())
+	original := decodeGIF
+
+	decodeGIF = func(reader io.Reader) (*gif.GIF, error) {
+		defer cancel()
+		return original(reader)
+	}
+	defer func() { decodeGIF = original }()
+
+	result, err := Normalize(ctx, animatedTestGIF(t, 3, 8), Media)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, result)
+}
+
+func TestLimitsFor_MediaAcceptsWhatMastodonAccepts(t *testing.T) {
+
+	require.Equal(t, int64(16<<20), limitsFor(Media).maxBytes)
+	require.Equal(t, int64(16_000_000), limitsFor(Media).maxPixels)
+
+	// A cached copy at the byte limit still fits in the cache with room for others
+	require.Less(t, limitsFor(Media).maxBytes*2, int64(cacheBytes))
 }

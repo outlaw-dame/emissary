@@ -34,7 +34,10 @@ func limitsFor(purpose Purpose) limits {
 		return limits{maxBytes: 5 << 20, maxPixels: 8_000_000, maxSide: 1600}
 
 	case Media:
-		return limits{maxBytes: 10 << 20, maxPixels: 16_000_000, maxSide: 2048}
+		// 16 MiB matches what Mastodon accepts for an image upload, so a large photo that
+		// loads from its home server today still loads here.  The pixel cap stays at 16 million:
+		// each picture being drawn holds about four bytes a pixel, and four can run at once.
+		return limits{maxBytes: 16 << 20, maxPixels: 16_000_000, maxSide: 2048}
 	}
 
 	return limits{maxBytes: 8 << 20, maxPixels: 12_000_000, maxSide: 1280}
@@ -106,6 +109,10 @@ func Normalize(ctx context.Context, data []byte, purpose Purpose) (*Result, erro
 	// Phone photos are stored in sensor order with a tag saying how to turn them.  The copy has no tag,
 	// so the turn is made here, after shrinking because there are fewer pixels to move.
 	picture := fit(source, limit.maxSide)
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	if format == "jpeg" {
 		picture = orient(picture, jpegOrientation(data))
@@ -187,6 +194,9 @@ func hasAlpha(source image.Image) bool {
 	return true
 }
 
+// decodeGIF is gif.DecodeAll, as a variable so a test can cancel the context while it runs.
+var decodeGIF = gif.DecodeAll
+
 const (
 	gifMaxFrames = 100        // Most frames an animated GIF may have and still be redrawn
 	gifMaxArea   = 64_000_000 // Most pixels all of a GIF's frames may add up to
@@ -209,8 +219,9 @@ func animatedGIF(ctx context.Context, data []byte, config image.Config, limit li
 		return nil
 	}
 
-	source, err := gif.DecodeAll(bytes.NewReader(data))
+	source, err := decodeGIF(bytes.NewReader(data))
 
+	// The decode cannot be interrupted, so look again before the other long step
 	if err != nil || len(source.Image) != frames || ctx.Err() != nil {
 		return nil
 	}
@@ -226,7 +237,7 @@ func animatedGIF(ctx context.Context, data []byte, config image.Config, limit li
 
 	var buffer bytes.Buffer
 
-	if err := gif.EncodeAll(&buffer, redrawn); err != nil || int64(buffer.Len()) > limit.maxBytes {
+	if err := gif.EncodeAll(&buffer, redrawn); err != nil || int64(buffer.Len()) > limit.maxBytes || ctx.Err() != nil {
 		return nil
 	}
 

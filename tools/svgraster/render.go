@@ -107,8 +107,11 @@ func Rasterize(ctx context.Context, source io.Reader) (*Result, error) {
 	}
 }
 
-// currentColor matches the CSS keyword in any letter case.
-var currentColor = regexp.MustCompile(`(?i)currentcolor`)
+// currentColor matches the CSS keyword in any letter case, as a whole word.  The first group is the
+// character before it and the second the one after, so a longer name such as currentColorGrad is
+// left alone, and so is an id reference such as url(#currentColor).  Both groups are kept when the
+// text is swapped.
+var currentColor = regexp.MustCompile(`(?i)(^|[^\w#-])currentcolor($|[^\w-])`)
 
 // blackHex is what currentColor becomes.  The keyword means "the colour of the surrounding
 // text", which the renderer does not support and refuses.  A browser shows an SVG loaded through
@@ -116,9 +119,19 @@ var currentColor = regexp.MustCompile(`(?i)currentcolor`)
 // It is shorter than the keyword, so a document that fit under MaxBytes still does.
 const blackHex = "#000000"
 
-// fixCurrentColor replaces every currentColor in a document with black.
+// fixCurrentColor replaces every currentColor keyword in a document with black.
 func fixCurrentColor(data []byte) []byte {
-	return currentColor.ReplaceAllLiteral(data, []byte(blackHex))
+	// Two keywords with one separator between them ("currentColor currentColor") share that
+	// character, which a single pass would skip, so the swap runs until nothing changes.
+	for {
+		swapped := currentColor.ReplaceAll(data, []byte("${1}"+blackHex+"${2}"))
+
+		if bytes.Equal(swapped, data) {
+			return data
+		}
+
+		data = swapped
+	}
 }
 
 // drawDocument is render, as a variable so a test can make the renderer fail.
