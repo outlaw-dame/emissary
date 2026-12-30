@@ -1103,12 +1103,19 @@ func TestFetchRemote_RefusesAnOddPort(t *testing.T) {
 // animatedTestGIF makes a GIF with the given number of 8x8 frames, each a different shade, and a delay of 3 + index.
 func animatedTestGIF(t *testing.T, frames int, side int) []byte {
 	t.Helper()
+	return animatedTestGIFSized(t, frames, side, side)
+}
+
+// animatedTestGIFSized is animatedTestGIF with a canvas that need not be square, so a test about a side
+// limit can use a thin picture and stay quick
+func animatedTestGIFSized(t *testing.T, frames int, width int, height int) []byte {
+	t.Helper()
 
 	palette := color.Palette{color.Black, color.White, color.RGBA{R: 255, A: 255}}
 	animation := &gif.GIF{LoopCount: 2}
 
 	for index := range frames {
-		canvas := image.NewPaletted(image.Rect(0, 0, side, side), palette)
+		canvas := image.NewPaletted(image.Rect(0, 0, width, height), palette)
 		for pixel := range canvas.Pix {
 			canvas.Pix[pixel] = uint8(index % 3) // #nosec G115 -- the remainder is 0 to 2
 		}
@@ -1201,7 +1208,7 @@ func TestNormalize_MediaFlattensAnAnimatedGIFWithTooManyFrames(t *testing.T) {
 func TestNormalize_MediaFlattensAnAnimatedGIFThatIsTooBig(t *testing.T) {
 
 	// A canvas wider than the media side limit is scaled down as a still
-	result, err := Normalize(context.Background(), animatedTestGIF(t, 2, 2100), Media)
+	result, err := Normalize(context.Background(), animatedTestGIFSized(t, 2, 2100, 8), Media)
 	require.NoError(t, err)
 	require.NotEqual(t, "image/gif", result.ContentType)
 
@@ -1288,7 +1295,7 @@ func FuzzScanGIF(f *testing.F) {
 func TestNormalize_MediaRedrawsPicturesAtItsOwnBound(t *testing.T) {
 
 	// Media keeps pictures up to 2048 on a side, where a preview stops at 1280
-	data := testPNG(t, 3000, 1000, 255)
+	data := testPNG(t, 2100, 16, 255)
 
 	result, err := Normalize(context.Background(), data, Media)
 	require.NoError(t, err)
@@ -1301,7 +1308,7 @@ func TestNormalize_MediaRedrawsPicturesAtItsOwnBound(t *testing.T) {
 	require.Equal(t, 1280, config.Width)
 
 	var buffer bytes.Buffer
-	require.NoError(t, jpeg.Encode(&buffer, image.NewRGBA(image.Rect(0, 0, 2500, 100)), nil))
+	require.NoError(t, jpeg.Encode(&buffer, image.NewRGBA(image.Rect(0, 0, 2500, 8)), nil))
 	redrawn, err := Normalize(context.Background(), buffer.Bytes(), Media)
 	require.NoError(t, err)
 	require.Equal(t, "image/jpeg", redrawn.ContentType)

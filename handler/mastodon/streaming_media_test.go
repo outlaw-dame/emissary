@@ -129,119 +129,112 @@ func decodePayload(t *testing.T, event streamingEvent, into any) {
 	require.NoError(t, json.Unmarshal([]byte(event.Payload), into))
 }
 
-// Pictures in a streamed update and notification go through the proxy, like the REST API's
-func TestStreamingEvents_ServePicturesThroughTheProxy(t *testing.T) {
-
-	test := newFollowTestServer(t)
-	alice := test.newUser(t, "alice")
-	update, notification := streamingMessages(t, test, alice)
-
-	var made atomic.Int32
-	media := func() MediaRewriter {
-		made.Add(1)
-		return MediaRewriterFor(test.server, test.domain)
-	}
-
-	signer, err := test.domain.MediaProxySigner()
-	require.NoError(t, err)
-
-	events := streamingEventsFor(test.domain, media, alice, update, streamingSubs())
-	require.Len(t, events, 1)
-	require.Equal(t, "update", events[0].Event)
-
-	var status object.Status
-	decodePayload(t, events[0], &status)
-
-	require.True(t, isProxied(status.Account.Avatar), status.Account.Avatar)
-	require.True(t, isProxied(status.Account.Header), status.Account.Header)
-	require.NotContains(t, events[0].Payload, "pictures.example/avatar", "the remote address is inside the signed token")
-	require.Len(t, status.MediaAttachments, 2)
-
-	// The picture is proxied for the media purpose, the video is left alone
-	photo := status.MediaAttachments[0]
-	require.Equal(t, "image", photo.Type)
-	require.True(t, isProxied(photo.URL), photo.URL)
-	require.True(t, isProxied(photo.PreviewURL), photo.PreviewURL)
-
-	address, purpose, err := signer.Verify(photo.URL[strings.Index(photo.URL, mediaproxy.PathPrefix)+len(mediaproxy.PathPrefix):], time.Now())
-	require.NoError(t, err)
-	require.Equal(t, streamPhoto, address)
-	require.Equal(t, mediaproxy.Media, purpose)
-
-	require.Equal(t, streamClip, status.MediaAttachments[1].URL, "a video is not proxied")
-
-	// A notification carries the actor's avatar
-	events = streamingEventsFor(test.domain, media, alice, notification, streamingSubs())
-	require.Len(t, events, 1)
-	require.Equal(t, "notification", events[0].Event)
-
-	var sent object.Notification
-	decodePayload(t, events[0], &sent)
-	require.True(t, isProxied(sent.Account.Avatar), sent.Account.Avatar)
-
-	// Each message got its own rewriter, so a long stream never signs with the time it opened at
-	require.Equal(t, int32(2), made.Load())
-}
-
-// Without a rewriter the addresses are left as they are
-func TestStreamingEvents_NoRewriterLeavesAddresses(t *testing.T) {
-
-	test := newFollowTestServer(t)
-	alice := test.newUser(t, "alice")
-	update, notification := streamingMessages(t, test, alice)
-
-	events := streamingEventsFor(test.domain, nil, alice, update, streamingSubs())
-	require.Len(t, events, 1)
-
-	var status object.Status
-	decodePayload(t, events[0], &status)
-	require.Equal(t, streamAvatar, status.Account.Avatar)
-	require.Equal(t, streamPhoto, status.MediaAttachments[0].URL)
-
-	events = streamingEventsFor(test.domain, func() MediaRewriter { return nil }, alice, notification, streamingSubs())
-	require.Len(t, events, 1)
-
-	var sent object.Notification
-	decodePayload(t, events[0], &sent)
-	require.Equal(t, streamAvatar, sent.Account.Avatar)
-}
-
-// A domain that turned the proxy off has no rewriter, so its streams carry the direct addresses too
-func TestStreamingEvents_ProxyTurnedOffLeavesAddresses(t *testing.T) {
-
-	test := newFollowTestServer(t)
-	alice := test.newUser(t, "alice")
-	update, _ := streamingMessages(t, test, alice)
-
-	session, cancel, err := test.domain.Session(10 * time.Second)
-	require.NoError(t, err)
-	defer cancel()
-
-	writable := model.NewWritableDomain()
-	require.NoError(t, test.domain.Domain().Load(session, &writable))
-	writable.DirectRemoteMedia = true
-	require.NoError(t, test.domain.Domain().Save(session, &writable, "test"))
-
-	require.Nil(t, MediaRewriterFor(test.server, test.domain))
-
-	events := streamingEventsFor(test.domain, func() MediaRewriter { return MediaRewriterFor(test.server, test.domain) }, alice, update, streamingSubs())
-	require.Len(t, events, 1)
-
-	var status object.Status
-	decodePayload(t, events[0], &status)
-	require.Equal(t, streamAvatar, status.Account.Avatar)
-	require.Equal(t, streamPhoto, status.MediaAttachments[0].URL)
-}
-
-// A message for someone else's record still loads nothing, rewriter or not
-func TestStreamingEvents_OtherUsersRecordIsNotSent(t *testing.T) {
+// One server boot costs a few seconds under -race, so the cases share it and each one is a subtest
+func TestStreamingEvents_Media(t *testing.T) {
 
 	test := newFollowTestServer(t)
 	alice := test.newUser(t, "alice")
 	bob := test.newUser(t, "bob")
-	update, _ := streamingMessages(t, test, alice)
+	update, notification := streamingMessages(t, test, alice)
 
-	events := streamingEventsFor(test.domain, func() MediaRewriter { return MediaRewriterFor(test.server, test.domain) }, model.Authorization{UserID: bob.UserID}, update, streamingSubs())
-	require.Empty(t, events)
+	rewriter := func() MediaRewriter { return MediaRewriterFor(test.server, test.domain) }
 
+	// Pictures in a streamed update and notification go through the proxy, like the REST API's
+	t.Run("serves pictures through the proxy", func(t *testing.T) {
+
+		var made atomic.Int32
+		media := func() MediaRewriter {
+			made.Add(1)
+			return rewriter()
+		}
+
+		signer, err := test.domain.MediaProxySigner()
+		require.NoError(t, err)
+
+		events := streamingEventsFor(test.domain, media, alice, update, streamingSubs())
+		require.Len(t, events, 1)
+		require.Equal(t, "update", events[0].Event)
+
+		var status object.Status
+		decodePayload(t, events[0], &status)
+
+		require.True(t, isProxied(status.Account.Avatar), status.Account.Avatar)
+		require.True(t, isProxied(status.Account.Header), status.Account.Header)
+		require.NotContains(t, events[0].Payload, "pictures.example/avatar", "the remote address is inside the signed token")
+		require.Len(t, status.MediaAttachments, 2)
+
+		// The picture is proxied for the media purpose, the video is left alone
+		photo := status.MediaAttachments[0]
+		require.Equal(t, "image", photo.Type)
+		require.True(t, isProxied(photo.URL), photo.URL)
+		require.True(t, isProxied(photo.PreviewURL), photo.PreviewURL)
+
+		address, purpose, err := signer.Verify(photo.URL[strings.Index(photo.URL, mediaproxy.PathPrefix)+len(mediaproxy.PathPrefix):], time.Now())
+		require.NoError(t, err)
+		require.Equal(t, streamPhoto, address)
+		require.Equal(t, mediaproxy.Media, purpose)
+
+		require.Equal(t, streamClip, status.MediaAttachments[1].URL, "a video is not proxied")
+
+		// A notification carries the actor's avatar
+		events = streamingEventsFor(test.domain, media, alice, notification, streamingSubs())
+		require.Len(t, events, 1)
+		require.Equal(t, "notification", events[0].Event)
+
+		var sent object.Notification
+		decodePayload(t, events[0], &sent)
+		require.True(t, isProxied(sent.Account.Avatar), sent.Account.Avatar)
+
+		// Each message got its own rewriter, so a long stream never signs with the time it opened at
+		require.Equal(t, int32(2), made.Load())
+	})
+
+	// Without a rewriter the addresses are left as they are
+	t.Run("no rewriter leaves addresses", func(t *testing.T) {
+
+		events := streamingEventsFor(test.domain, nil, alice, update, streamingSubs())
+		require.Len(t, events, 1)
+
+		var status object.Status
+		decodePayload(t, events[0], &status)
+		require.Equal(t, streamAvatar, status.Account.Avatar)
+		require.Equal(t, streamPhoto, status.MediaAttachments[0].URL)
+
+		events = streamingEventsFor(test.domain, func() MediaRewriter { return nil }, alice, notification, streamingSubs())
+		require.Len(t, events, 1)
+
+		var sent object.Notification
+		decodePayload(t, events[0], &sent)
+		require.Equal(t, streamAvatar, sent.Account.Avatar)
+	})
+
+	// A message for someone else's record still loads nothing, rewriter or not
+	t.Run("another user's record is not sent", func(t *testing.T) {
+		events := streamingEventsFor(test.domain, rewriter, model.Authorization{UserID: bob.UserID}, update, streamingSubs())
+		require.Empty(t, events)
+	})
+
+	// A domain that turned the proxy off has no rewriter, so its streams carry the direct addresses too.
+	// This one changes the domain, so it goes last.
+	t.Run("proxy turned off leaves addresses", func(t *testing.T) {
+
+		session, cancel, err := test.domain.Session(10 * time.Second)
+		require.NoError(t, err)
+		defer cancel()
+
+		writable := model.NewWritableDomain()
+		require.NoError(t, test.domain.Domain().Load(session, &writable))
+		writable.DirectRemoteMedia = true
+		require.NoError(t, test.domain.Domain().Save(session, &writable, "test"))
+
+		require.Nil(t, MediaRewriterFor(test.server, test.domain))
+
+		events := streamingEventsFor(test.domain, rewriter, alice, update, streamingSubs())
+		require.Len(t, events, 1)
+
+		var status object.Status
+		decodePayload(t, events[0], &status)
+		require.Equal(t, streamAvatar, status.Account.Avatar)
+		require.Equal(t, streamPhoto, status.MediaAttachments[0].URL)
+	})
 }
