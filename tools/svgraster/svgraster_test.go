@@ -290,6 +290,115 @@ func TestRasterize_DeadlineStopsAPathUnderWay(t *testing.T) {
 	require.Eventually(t, func() bool { return len(renderSlots) == 0 }, 3*time.Second, 10*time.Millisecond)
 }
 
+// zigzag is a stroked path of round-joined reversals whose edges run far past the canvas.  Each
+// repeat adds about 150,000 pixels of traced outline, so the repeat count sets the work done.
+func zigzag(repeats int) string {
+	return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000"><path fill="none" stroke="#000" stroke-width="900" stroke-linejoin="round" d="M0 0` +
+		strings.Repeat("l10000 10000 l-10000 -10000 l10000 0 ", repeats) + `"/></svg>`
+}
+
+// The work budget has a size, and a test pins it.  A document at 3x the budget must be refused
+// and one at a fifth of it must draw, so neither a budget raised a hundredfold nor a dropped
+// unit conversion (which makes every document look 64 times bigger) goes unnoticed.
+func TestRasterize_WorkBudgetHasItsSize(t *testing.T) {
+
+	over, err := rasterize(t, zigzag(4000))
+	require.Nil(t, over)
+	require.ErrorIs(t, err, ErrRejected)
+
+	under, err := rasterize(t, zigzag(300))
+	require.NoError(t, err)
+	require.NotEmpty(t, under.PNG)
+}
+
+// gradientRects is many full-canvas rectangles that share one gradient.  Each one is slow to fill
+// and makes almost no outline points, so only a look at the clock between paths can stop it.
+func gradientRects(stops int, rects int) string {
+
+	var document strings.Builder
+	document.WriteString(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000"><defs><linearGradient id="g">`)
+
+	for index := range stops {
+		fmt.Fprintf(&document, `<stop offset="%.4f" stop-color="#%06x"/>`, float64(index)/float64(stops), (index*997)%0xffffff)
+	}
+
+	document.WriteString(`</linearGradient></defs>`)
+	document.WriteString(strings.Repeat(`<rect width="1000" height="1000" fill="url(#g)"/>`, rects))
+	document.WriteString(`</svg>`)
+
+	return document.String()
+}
+
+// A document of many slow paths must stop between them when the deadline passes.  Filling all of
+// these takes several seconds, so finishing quickly proves the check ran.
+func TestRender_StopsBetweenPaths(t *testing.T) {
+
+	document := gradientRects(30, 40)
+	require.NoError(t, validate([]byte(document)), "the document is acceptable, only slow")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	result, err := render(ctx, []byte(document))
+
+	require.Nil(t, result)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.NotErrorIs(t, err, ErrRejected)
+	require.Less(t, time.Since(start), 2500*time.Millisecond)
+}
+
+// currentColor means "the text colour", which the renderer cannot know.  A browser draws an SVG
+// shown as an image in black, so every spelling of it becomes black instead of an error.
+func TestRasterize_CurrentColorDrawsBlack(t *testing.T) {
+
+	documents := map[string]string{
+		"fill attribute":   svgOpen + `<rect width="100" height="100" fill="currentColor"/></svg>`,
+		"stroke attribute": svgOpen + `<rect x="10" y="10" width="80" height="80" fill="none" stroke="currentColor" stroke-width="10"/></svg>`,
+		"style property":   svgOpen + `<rect width="100" height="100" style="fill:CURRENTCOLOR"/></svg>`,
+		"mixed case":       svgOpen + `<rect width="100" height="100" fill="CurrentColor"/></svg>`,
+	}
+
+	for name, document := range documents {
+		result, err := rasterize(t, document)
+		require.NoError(t, err, name)
+
+		decoded, err := png.Decode(bytes.NewReader(result.PNG))
+		require.NoError(t, err, name)
+
+		red, green, blue, alpha := decoded.At(100, 500).RGBA()
+		require.Equal(t, [4]uint32{0, 0, 0, 0xffff}, [4]uint32{red, green, blue, alpha}, name)
+	}
+}
+
+// Swapping the keyword happens before the checks, so a document that uses it is held to all of them.
+func TestRasterize_CurrentColorDocumentsStillFaceEveryGuard(t *testing.T) {
+
+	documents := map[string]string{
+		"external url":   svgOpen + `<rect width="1" height="1" fill="currentColor" style="fill:url(http://evil.example/a.svg#x)"/></svg>`,
+		"script":         svgOpen + `<rect width="1" height="1" fill="currentColor"/><script>alert(1)</script></svg>`,
+		"event handler":  svgOpen + `<rect width="1" height="1" fill="currentColor" onclick="alert(1)"/></svg>`,
+		"too many nodes": svgOpen + `<g fill="currentColor">` + strings.Repeat(`<g/>`, maxElements) + `</g></svg>`,
+	}
+
+	for name, document := range documents {
+		result, err := rasterize(t, document)
+		require.Nil(t, result, name)
+		require.ErrorIs(t, err, ErrRejected, name)
+	}
+}
+
+// The swap shortens a document, so one that fit before still fits.
+func TestFixCurrentColor(t *testing.T) {
+
+	in := []byte(`fill="currentColor" stroke="CURRENTCOLOR" style="color:currentcolor"`)
+	out := fixCurrentColor(in)
+
+	require.Equal(t, `fill="#000000" stroke="#000000" style="color:#000000"`, string(out))
+	require.LessOrEqual(t, len(out), len(in))
+	require.Equal(t, []byte("no keyword here"), fixCurrentColor([]byte("no keyword here")))
+}
+
 // Each of these is a document that would otherwise draw, so only the check named in its label can be why it is refused.
 func TestValidate_EachGuardRefusesItsOwnDocument(t *testing.T) {
 

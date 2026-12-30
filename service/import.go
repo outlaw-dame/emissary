@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"iter"
 	"time"
 
@@ -529,8 +530,14 @@ func (service *Import) ImportAttachments(session data.Session, importRecord *mod
 			document,
 		)
 
+		skipped, err := settleAttachment(err, attachment.ID())
+
 		if err != nil {
 			return derp.Wrap(err, location, "Importing document", remoteID, remoteURL, localID, localURL)
+		}
+
+		if skipped {
+			continue
 		}
 
 		// Update mappings IF this attachment is named in the containing stream
@@ -540,6 +547,23 @@ func (service *Import) ImportAttachments(session data.Session, importRecord *mod
 
 	// Success
 	return nil
+}
+
+// settleAttachment decides what the attachment loop does with the result of one import.  A file
+// that can never be imported (an SVG the renderer refuses) must not sink the attachments after
+// it, so it is reported by its source URL and skipped.  Any other error ends the import.
+func settleAttachment(err error, sourceURL string) (skipped bool, fatal error) {
+
+	if err == nil {
+		return false, nil
+	}
+
+	if errors.Is(err, ErrAttachmentSkipped) {
+		derp.Report(derp.Wrap(err, "service.Import.ImportAttachments", "Skipping attachment that cannot be imported", sourceURL))
+		return true, nil
+	}
+
+	return false, err
 }
 
 /******************************************

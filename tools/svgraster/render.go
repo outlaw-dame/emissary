@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"io"
 	"math"
+	"regexp"
 	"time"
 
 	"github.com/srwiley/oksvg"
@@ -60,6 +61,9 @@ func Rasterize(ctx context.Context, source io.Reader) (*Result, error) {
 		return nil, fmt.Errorf("reading svg: %w", err)
 	}
 
+	// RULE: swap currentColor before validating, so the validator and the renderer read the same bytes.
+	data = fixCurrentColor(data)
+
 	if err := validate(data); err != nil {
 		return nil, err
 	}
@@ -101,6 +105,20 @@ func Rasterize(ctx context.Context, source io.Reader) (*Result, error) {
 	case <-ctx.Done():
 		return nil, fmt.Errorf("svg render ran out of time: %w", ctx.Err())
 	}
+}
+
+// currentColor matches the CSS keyword in any letter case.
+var currentColor = regexp.MustCompile(`(?i)currentcolor`)
+
+// blackHex is what currentColor becomes.  The keyword means "the colour of the surrounding
+// text", which the renderer does not support and refuses.  A browser shows an SVG loaded through
+// an <img> tag in black, so that is what icon sets that use it (Lucide, Phosphor) get here.
+// It is shorter than the keyword, so a document that fit under MaxBytes still does.
+const blackHex = "#000000"
+
+// fixCurrentColor replaces every currentColor in a document with black.
+func fixCurrentColor(data []byte) []byte {
+	return currentColor.ReplaceAllLiteral(data, []byte(blackHex))
 }
 
 // drawDocument is render, as a variable so a test can make the renderer fail.
