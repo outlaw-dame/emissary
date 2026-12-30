@@ -8,6 +8,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"net/url"
 	"strconv"
@@ -22,7 +23,8 @@ type Purpose string
 const (
 	Avatar  Purpose = "avatar"  // A profile picture
 	Header  Purpose = "header"  // A profile banner
-	Preview Purpose = "preview" // A picture attached to a post
+	Preview Purpose = "preview" // A still of a picture attached to a post
+	Media   Purpose = "media"   // A still or animated GIF picture attached to a post, at full size
 )
 
 // PathPrefix is where the proxy's addresses live on this server.
@@ -32,7 +34,7 @@ const (
 	tokenVersion   = "v1"
 	maxURLLength   = 2048 // Longest remote address that will be signed
 	maxTokenLength = 3200 // Longest token that will even be parsed: 2048 bytes of address as base64, plus the rest
-	expiryBucket   = 7 * 24 * time.Hour
+	expiryBucket   = 24 * time.Hour
 	keyContext     = "emissary media-proxy v1"
 )
 
@@ -60,9 +62,13 @@ func NewSigner(secret []byte) (*Signer, error) {
 
 // Token returns a signed token for a remote address and purpose, or "" when the address cannot be proxied.
 //
-// The expiry is rounded up to a week boundary, so the same address always gets the same token for
-// a week.  That keeps API responses stable and lets browsers and CDNs cache the picture.  A token
-// stays valid for between one and two weeks.
+// The expiry is rounded up to a day boundary, so the same address always gets the same token for
+// a day.  That keeps API responses stable and lets browsers and CDNs cache the picture.  A token
+// stays valid for between one and two days.  Each address has its own boundary (see bucketOffset),
+// so tokens do not all roll over at the same moment.
+//
+// The route has no login, because a browser's image request carries no bearer token, so a token
+// cannot be tied to a user.  A short life is what limits how long a leaked address keeps working.
 func (signer *Signer) Token(rawURL string, purpose Purpose, now time.Time) string {
 
 	if !Proxyable(rawURL) || !validPurpose(purpose) {
@@ -70,7 +76,8 @@ func (signer *Signer) Token(rawURL string, purpose Purpose, now time.Time) strin
 	}
 
 	bucket := int64(expiryBucket / time.Second)
-	expires := (now.Unix()/bucket + 2) * bucket
+	offset := bucketOffset(rawURL, bucket)
+	expires := ((now.Unix()-offset)/bucket+2)*bucket + offset
 
 	encodedURL := base64.RawURLEncoding.EncodeToString([]byte(rawURL))
 	prefix := tokenVersion + "." + string(purpose) + "." + strconv.FormatInt(expires, 36) + "." + encodedURL
@@ -134,10 +141,17 @@ func (signer *Signer) sign(message string) []byte {
 	return mac.Sum(nil)
 }
 
+// bucketOffset spreads the day boundaries across the day, one fixed offset per address, so a page
+// full of pictures does not need new addresses all at once.
+func bucketOffset(rawURL string, bucket int64) int64 {
+	sum := sha256.Sum256([]byte(rawURL))
+	return int64(binary.BigEndian.Uint64(sum[:8]) % uint64(bucket)) // #nosec G115 -- the remainder is below bucket
+}
+
 func validPurpose(purpose Purpose) bool {
 
 	switch purpose {
-	case Avatar, Header, Preview:
+	case Avatar, Header, Preview, Media:
 		return true
 	}
 

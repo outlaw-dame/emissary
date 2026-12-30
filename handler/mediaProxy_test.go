@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/EmissarySocial/emissary/internal/testserver"
+	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/tools/mediaproxy"
 	"github.com/labstack/echo/v4"
 	"github.com/stretchr/testify/require"
@@ -165,4 +167,99 @@ func TestEtagMatches(t *testing.T) {
 	require.True(t, etagMatches(`*`, `"abc"`))
 	require.False(t, etagMatches(`"abd"`, `"abc"`))
 	require.False(t, etagMatches(``, `"abc"`))
+}
+
+// getMediaProxy sends a request for a token through GetMediaProxy itself, the way server.go routes it, so the
+// domain is found from the request's Host as it is in production.
+func getMediaProxy(t *testing.T, test testserver.Server, host string, token string) *httptest.ResponseRecorder {
+
+	t.Helper()
+
+	e := echo.New()
+	e.GET("/.media-proxy/:token", GetMediaProxy(test.Server))
+
+	request := httptest.NewRequest(http.MethodGet, "/.media-proxy/"+token, nil)
+	request.Host = host
+	recorder := httptest.NewRecorder()
+	e.ServeHTTP(recorder, request)
+
+	return recorder
+}
+
+func TestGetMediaProxy(t *testing.T) {
+
+	var original bytes.Buffer
+	require.NoError(t, png.Encode(&original, image.NewNRGBA(image.Rect(0, 0, 64, 64))))
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(original.Bytes())
+	}))
+	t.Cleanup(upstream.Close)
+
+	test := testserver.New(t, "mediaproxy", nil)
+
+	// The upstream is on a loopback address and a random port, which the proxy refuses unless private
+	// addresses are allowed, as they are for development between machines
+	settings := test.Server.Config()
+	settings.AllowPrivateIPs = true
+	require.NoError(t, test.Server.UpdateConfig(settings))
+	require.True(t, test.Server.AllowPrivateIPs())
+
+	signer, err := test.Domain.MediaProxySigner()
+	require.NoError(t, err)
+
+	token := signer.Token(upstream.URL+"/picture.png", mediaproxy.Avatar, time.Now())
+	require.NotEmpty(t, token)
+
+	assertRefused := func(t *testing.T, recorder *httptest.ResponseRecorder) {
+		t.Helper()
+		require.Equal(t, http.StatusNotFound, recorder.Code)
+		require.Empty(t, recorder.Body.Bytes())
+		require.Equal(t, "public, max-age=300", recorder.Header().Get("Cache-Control"))
+		require.Equal(t, "nosniff", recorder.Header().Get("X-Content-Type-Options"))
+	}
+
+	setDirect := func(direct bool) {
+		session, cancel, err := test.Domain.Session(10 * time.Second)
+		require.NoError(t, err)
+		defer cancel()
+
+		writable := model.NewWritableDomain()
+		require.NoError(t, test.Domain.Domain().Load(session, &writable))
+		writable.DirectRemoteMedia = direct
+		require.NoError(t, test.Domain.Domain().Save(session, &writable, "test"))
+	}
+
+	t.Run("serves a picture for a token this domain signed", func(t *testing.T) {
+		recorder := getMediaProxy(t, test, test.Hostname, token)
+		require.Equal(t, http.StatusOK, recorder.Code)
+		require.Contains(t, recorder.Header().Get("Content-Type"), "image/")
+		require.Equal(t, "nosniff", recorder.Header().Get("X-Content-Type-Options"))
+	})
+
+	t.Run("a request for a domain this server does not host is a bare 404", func(t *testing.T) {
+		assertRefused(t, getMediaProxy(t, test, "nobody-hosts-this.example", token))
+	})
+
+	t.Run("a token signed with another domain's key is refused", func(t *testing.T) {
+		other, err := mediaproxy.NewSigner([]byte("ffffffffffffffffffffffffffffffff"))
+		require.NoError(t, err)
+		assertRefused(t, getMediaProxy(t, test, test.Hostname, other.Token(upstream.URL+"/picture.png", mediaproxy.Avatar, time.Now())))
+	})
+
+	t.Run("a domain with the proxy turned off refuses even a token that verifies", func(t *testing.T) {
+
+		setDirect(true)
+		t.Cleanup(func() { setDirect(false) })
+
+		// The token is still good against the signer from before the setting changed
+		_, _, err := signer.Verify(token, time.Now())
+		require.NoError(t, err)
+
+		assertRefused(t, getMediaProxy(t, test, test.Hostname, token))
+
+		setDirect(false)
+		require.Equal(t, http.StatusOK, getMediaProxy(t, test, test.Hostname, token).Code, "turning it back on restores it")
+	})
 }

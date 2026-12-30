@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"io"
 	"math"
+	"regexp"
 	"time"
 
 	"github.com/srwiley/oksvg"
@@ -60,6 +61,9 @@ func Rasterize(ctx context.Context, source io.Reader) (*Result, error) {
 		return nil, fmt.Errorf("reading svg: %w", err)
 	}
 
+	// RULE: swap currentColor before validating, so the validator and the renderer read the same bytes.
+	data = fixCurrentColor(data)
+
 	if err := validate(data); err != nil {
 		return nil, err
 	}
@@ -100,6 +104,33 @@ func Rasterize(ctx context.Context, source io.Reader) (*Result, error) {
 
 	case <-ctx.Done():
 		return nil, fmt.Errorf("svg render ran out of time: %w", ctx.Err())
+	}
+}
+
+// currentColor matches the CSS keyword in any letter case, as a whole word.  The first group is the
+// character before it and the second the one after, so a longer name such as currentColorGrad is
+// left alone, and so is an id reference such as url(#currentColor).  Both groups are kept when the
+// text is swapped.
+var currentColor = regexp.MustCompile(`(?i)(^|[^\w#-])currentcolor($|[^\w-])`)
+
+// blackHex is what currentColor becomes.  The keyword means "the colour of the surrounding
+// text", which the renderer does not support and refuses.  A browser shows an SVG loaded through
+// an <img> tag in black, so that is what icon sets that use it (Lucide, Phosphor) get here.
+// It is shorter than the keyword, so a document that fit under MaxBytes still does.
+const blackHex = "#000000"
+
+// fixCurrentColor replaces every currentColor keyword in a document with black.
+func fixCurrentColor(data []byte) []byte {
+	// Two keywords with one separator between them ("currentColor currentColor") share that
+	// character, which a single pass would skip, so the swap runs until nothing changes.
+	for {
+		swapped := currentColor.ReplaceAll(data, []byte("${1}"+blackHex+"${2}"))
+
+		if bytes.Equal(swapped, data) {
+			return data
+		}
+
+		data = swapped
 	}
 }
 

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"image"
 	"image/draw"
-	_ "image/gif" // registers the GIF decoder for image.Decode
+	"image/gif"
 	"image/jpeg"
 	"image/png"
 
@@ -32,6 +32,12 @@ func limitsFor(purpose Purpose) limits {
 
 	case Header:
 		return limits{maxBytes: 5 << 20, maxPixels: 8_000_000, maxSide: 1600}
+
+	case Media:
+		// 16 MiB matches what Mastodon accepts for an image upload, so a large photo that
+		// loads from its home server today still loads here.  The pixel cap stays at 16 million:
+		// each picture being drawn holds about four bytes a pixel, and four can run at once.
+		return limits{maxBytes: 16 << 20, maxPixels: 16_000_000, maxSide: 2048}
 	}
 
 	return limits{maxBytes: 8 << 20, maxPixels: 12_000_000, maxSide: 1280}
@@ -50,6 +56,9 @@ type Result struct {
 // ignored: the bytes must open as a PNG, JPEG, GIF, WebP or SVG, and a file that does not is refused.
 // The copy has the first frame only, no metadata and no embedded profile, and fits inside the limits for
 // its purpose.  A JPEG's EXIF orientation is applied to the pixels before the tag is dropped.  A picture with transparency comes back as PNG, anything else as JPEG.
+//
+// The one exception is an animated GIF drawn for the Media purpose, which keeps its frames (see
+// animatedGIF).  An animated WebP has no safe encoder in Go, so even Media gets only its first frame.
 func Normalize(ctx context.Context, data []byte, purpose Purpose) (*Result, error) {
 
 	limit := limitsFor(purpose)
@@ -80,6 +89,17 @@ func Normalize(ctx context.Context, data []byte, purpose Purpose) (*Result, erro
 		return nil, ErrUnsupported
 	}
 
+	if format == "gif" && purpose == Media {
+
+		if result := animatedGIF(ctx, data, config, limit); result != nil {
+			return result, nil
+		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	source, _, err := image.Decode(bytes.NewReader(data))
 
 	if err != nil {
@@ -89,6 +109,10 @@ func Normalize(ctx context.Context, data []byte, purpose Purpose) (*Result, erro
 	// Phone photos are stored in sensor order with a tag saying how to turn them.  The copy has no tag,
 	// so the turn is made here, after shrinking because there are fewer pixels to move.
 	picture := fit(source, limit.maxSide)
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	if format == "jpeg" {
 		picture = orient(picture, jpegOrientation(data))
@@ -168,4 +192,141 @@ func hasAlpha(source image.Image) bool {
 	}
 
 	return true
+}
+
+// decodeGIF is gif.DecodeAll, as a variable so a test can cancel the context while it runs.
+var decodeGIF = gif.DecodeAll
+
+const (
+	gifMaxFrames = 100        // Most frames an animated GIF may have and still be redrawn
+	gifMaxArea   = 64_000_000 // Most pixels all of a GIF's frames may add up to
+)
+
+// animatedGIF draws an animated GIF again with all of its frames.  It returns nil when the picture
+// should take the first-frame path instead: it is not animated, it is over a limit, or anything
+// goes wrong.  The frames are counted by reading the file's block structure, before anything is
+// decoded, because a GIF can claim thousands of large frames in a few hundred bytes.  Comments,
+// application extensions and other metadata are not copied.
+func animatedGIF(ctx context.Context, data []byte, config image.Config, limit limits) *Result {
+
+	if config.Width > limit.maxSide || config.Height > limit.maxSide {
+		return nil
+	}
+
+	frames, ok := scanGIF(data, gifMaxFrames, gifMaxArea)
+
+	if !ok || frames < 2 || ctx.Err() != nil {
+		return nil
+	}
+
+	source, err := decodeGIF(bytes.NewReader(data))
+
+	// The decode cannot be interrupted, so look again before the other long step
+	if err != nil || len(source.Image) != frames || ctx.Err() != nil {
+		return nil
+	}
+
+	redrawn := &gif.GIF{
+		Image:           source.Image,
+		Delay:           source.Delay,
+		LoopCount:       source.LoopCount,
+		Disposal:        source.Disposal,
+		Config:          source.Config,
+		BackgroundIndex: source.BackgroundIndex,
+	}
+
+	var buffer bytes.Buffer
+
+	if err := gif.EncodeAll(&buffer, redrawn); err != nil || int64(buffer.Len()) > limit.maxBytes || ctx.Err() != nil {
+		return nil
+	}
+
+	return &Result{Body: buffer.Bytes(), ContentType: "image/gif"}
+}
+
+// scanGIF walks the blocks of a GIF without decoding any of them, and returns how many pictures it
+// holds.  ok is FALSE when the file is cut short or malformed, or has more than maxFrames pictures
+// or more than maxArea pixels of them added together.  It reads each byte at most once and
+// allocates nothing, so it is safe to run on a file nobody has vetted.
+func scanGIF(data []byte, maxFrames int, maxArea int64) (frames int, ok bool) {
+
+	// Header (6 bytes) and screen descriptor (7 bytes)
+	if len(data) < 13 || (string(data[:6]) != "GIF87a" && string(data[:6]) != "GIF89a") {
+		return 0, false
+	}
+
+	position := 13
+
+	if data[10]&0x80 != 0 {
+		position += 3 << ((data[10] & 0x07) + 1)
+	}
+
+	var area int64
+
+	for position < len(data) {
+
+		switch data[position] {
+
+		case 0x3B: // Trailer
+			return frames, frames > 0
+
+		case 0x21: // Extension: a label, then sub-blocks
+			position += 2
+			position, ok = skipGIFSubBlocks(data, position)
+
+			if !ok {
+				return 0, false
+			}
+
+		case 0x2C: // Picture: 9 bytes of descriptor, a color table maybe, then LZW data
+			if position+10 > len(data) {
+				return 0, false
+			}
+
+			width := int64(data[position+5]) | int64(data[position+6])<<8
+			height := int64(data[position+7]) | int64(data[position+8])<<8
+			packed := data[position+9]
+
+			frames++
+			area += width * height
+
+			if frames > maxFrames || area > maxArea {
+				return 0, false
+			}
+
+			position += 10
+
+			if packed&0x80 != 0 {
+				position += 3 << ((packed & 0x07) + 1)
+			}
+
+			position++ // LZW minimum code size
+			position, ok = skipGIFSubBlocks(data, position)
+
+			if !ok {
+				return 0, false
+			}
+
+		default:
+			return 0, false
+		}
+	}
+
+	return 0, false
+}
+
+// skipGIFSubBlocks moves past a run of length-prefixed sub-blocks, ending at the zero-length one.
+func skipGIFSubBlocks(data []byte, position int) (int, bool) {
+
+	for position < len(data) {
+
+		size := int(data[position])
+		position += 1 + size
+
+		if size == 0 {
+			return position, position <= len(data)
+		}
+	}
+
+	return 0, false
 }

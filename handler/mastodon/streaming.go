@@ -58,7 +58,7 @@ func GetStreaming(serverFactory *server.Factory) echo.HandlerFunc {
 		streamServer := websocket.Server{
 			Handshake: func(*websocket.Config, *http.Request) error { return nil },
 			Handler: func(ws *websocket.Conn) {
-				serveStream(factory, factory.RealtimeBroker(), auth, ws)
+				serveStream(factory, func() MediaRewriter { return MediaRewriterFor(serverFactory, factory) }, factory.RealtimeBroker(), auth, ws)
 			},
 		}
 
@@ -69,7 +69,8 @@ func GetStreaming(serverFactory *server.Factory) echo.HandlerFunc {
 
 // serveStream relays realtime messages for one User to one websocket until either side closes it, or the
 // broker shuts down.  The broker is passed in (it is this Domain's) so the lifecycle can be tested without a Domain.
-func serveStream(factory *service.Factory, broker *realtime.Broker, auth model.Authorization, ws *websocket.Conn) {
+// media makes the picture rewriter for one message, and may be nil (see streamingEventsFor).
+func serveStream(factory *service.Factory, media func() MediaRewriter, broker *realtime.Broker, auth model.Authorization, ws *websocket.Conn) {
 
 	// A close error only means the socket is already gone, and there is nobody left to tell
 	defer func() { _ = ws.Close() }()
@@ -112,7 +113,7 @@ func serveStream(factory *service.Factory, broker *realtime.Broker, auth model.A
 
 		case message := <-client.WriteChannel:
 
-			events := streamingEventsFor(factory, auth, message, subs)
+			events := streamingEventsFor(factory, media, auth, message, subs)
 
 			for _, event := range events {
 				if err := websocket.JSON.Send(ws, event); err != nil {
@@ -158,8 +159,12 @@ func readStreamCommands(ws *websocket.Conn, subs *streamingSubscriptions, cancel
 	}
 }
 
-// streamingEventsFor opens a short database session and builds the events a realtime message calls for
-func streamingEventsFor(factory *service.Factory, auth model.Authorization, message realtime.Message, subs *streamingSubscriptions) []streamingEvent {
+// streamingEventsFor opens a short database session and builds the events a realtime message calls for.
+//
+// RULE: the picture rewriter is made again for every message.  A rewriter fixes the time it signs
+// with, and a stream lives for hours, so one made when the stream opened would soon hand out
+// addresses that are about to expire (or already have).
+func streamingEventsFor(factory *service.Factory, media func() MediaRewriter, auth model.Authorization, message realtime.Message, subs *streamingSubscriptions) []streamingEvent {
 
 	// RULE: A stream can stay open for hours, so each message gets its own session
 	session, cancel, err := factory.Session(time.Minute)
@@ -171,12 +176,18 @@ func streamingEventsFor(factory *service.Factory, auth model.Authorization, mess
 
 	defer cancel()
 
-	return streamingEventsForMessage(factory, session, auth, message, subs)
+	var rewriter MediaRewriter
+
+	if media != nil {
+		rewriter = media()
+	}
+
+	return streamingEventsForMessage(factory, session, rewriter, auth, message, subs)
 }
 
 // streamingEventsForMessage builds the events a realtime message calls for: none when this client
 // is not subscribed to them or the record cannot be loaded
-func streamingEventsForMessage(factory *service.Factory, session data.Session, auth model.Authorization, message realtime.Message, subs *streamingSubscriptions) []streamingEvent {
+func streamingEventsForMessage(factory *service.Factory, session data.Session, media MediaRewriter, auth model.Authorization, message realtime.Message, subs *streamingSubscriptions) []streamingEvent {
 
 	if message.RecordID.IsZero() {
 		return nil
@@ -203,7 +214,7 @@ func streamingEventsForMessage(factory *service.Factory, session data.Session, a
 			return nil
 		}
 
-		return appendStreamingEvent(nil, factory.Host(), streamUser, "update", statuses[0])
+		return appendStreamingEvent(nil, factory.Host(), media, streamUser, "update", statuses[0])
 
 	case realtime.TopicNotification:
 
@@ -232,11 +243,11 @@ func streamingEventsForMessage(factory *service.Factory, session data.Session, a
 		var events []streamingEvent
 
 		if notificationStream != "" {
-			events = appendStreamingEvent(events, factory.Host(), notificationStream, "notification", notificationToToot(factory, session, auth, notification))
+			events = appendStreamingEvent(events, factory.Host(), media, notificationStream, "notification", notificationToToot(factory, session, auth, notification))
 		}
 
 		if wantsConversation && notification.Type == model.NotificationTypeDirect && notification.Subtype != model.NotificationSubtypeMLS {
-			events = appendConversationEvent(events, factory, session, auth, notification.Actor.ProfileURL)
+			events = appendConversationEvent(events, factory, session, media, auth, notification.Actor.ProfileURL)
 		}
 
 		return events
@@ -258,7 +269,7 @@ func streamingEventsForMessage(factory *service.Factory, session data.Session, a
 		var events []streamingEvent
 
 		for _, recipient := range sent.Permissions {
-			events = appendConversationEvent(events, factory, session, auth, recipient)
+			events = appendConversationEvent(events, factory, session, media, auth, recipient)
 		}
 
 		return events
@@ -269,7 +280,7 @@ func streamingEventsForMessage(factory *service.Factory, session data.Session, a
 
 // appendConversationEvent adds a "conversation" event for the User's conversation with one person,
 // skipping it when that conversation cannot be built
-func appendConversationEvent(events []streamingEvent, factory *service.Factory, session data.Session, auth model.Authorization, actorURL string) []streamingEvent {
+func appendConversationEvent(events []streamingEvent, factory *service.Factory, session data.Session, media MediaRewriter, auth model.Authorization, actorURL string) []streamingEvent {
 
 	conversation, err := conversationForActor(factory, session, auth, actorURL)
 
@@ -278,13 +289,13 @@ func appendConversationEvent(events []streamingEvent, factory *service.Factory, 
 		return events
 	}
 
-	return appendStreamingEvent(events, factory.Host(), streamDirect, "conversation", conversation)
+	return appendStreamingEvent(events, factory.Host(), media, streamDirect, "conversation", conversation)
 }
 
 // appendStreamingEvent encodes an entity as an event and adds it to the list, reporting and skipping one that fails to encode
-func appendStreamingEvent(events []streamingEvent, host string, stream string, name string, entity any) []streamingEvent {
+func appendStreamingEvent(events []streamingEvent, host string, media MediaRewriter, stream string, name string, entity any) []streamingEvent {
 
-	event, err := newStreamingEvent(host, stream, name, entity)
+	event, err := newStreamingEvent(host, media, stream, name, entity)
 
 	if err != nil {
 		derp.Report(err)
@@ -317,9 +328,9 @@ type streamingEvent struct {
 }
 
 // newStreamingEvent encodes an entity into a streamingEvent for the named stream
-func newStreamingEvent(host string, stream string, event string, entity any) (streamingEvent, error) {
+func newStreamingEvent(host string, media MediaRewriter, stream string, event string, entity any) (streamingEvent, error) {
 
-	payload, err := marshalJSON(entity, host)
+	payload, err := marshalJSON(entity, host, media)
 
 	if err != nil {
 		return streamingEvent{}, derp.Wrap(err, "handler.mastodon.newStreamingEvent", "Encoding payload", event)

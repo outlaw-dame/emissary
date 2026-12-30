@@ -298,6 +298,16 @@ func (c cleaner) sanitizeMedia(media object.MediaAttachment) object.MediaAttachm
 	media.URL = convert.MastodonURL(media.URL)
 	media.PreviewURL = c.proxied(convert.MastodonURL(media.PreviewURL), mediaproxy.Preview)
 	media.RemoteURL = convert.MastodonURL(media.RemoteURL)
+
+	// RULE: only a picture is served through the proxy.  Video, gifv and audio cannot be redrawn in this
+	// process, and relaying them from a route with no login would make this server a bandwidth relay for
+	// anyone with an address (it would also have to answer Range requests for players to seek).  So they
+	// stay direct, and only their preview (a still) is proxied above.
+	if media.Type == "image" {
+		media.URL = c.proxied(media.URL, mediaproxy.Media)
+		media.RemoteURL = c.proxied(media.RemoteURL, mediaproxy.Media)
+	}
+
 	media.Blurhash = convert.MastodonBlurhash(media.Blurhash)
 	return media
 }
@@ -329,7 +339,9 @@ func (c cleaner) sanitizeCard(card object.PreviewCard) object.PreviewCard {
 	card.URL = convert.MastodonURL(card.URL)
 	card.AuthorURL = convert.MastodonURL(card.AuthorURL)
 	card.ProviderURL = convert.MastodonURL(card.ProviderURL)
-	card.Image = convert.MastodonURL(card.Image)
+	// The preview picture is fetched by the viewer's browser, so it goes through the proxy like any
+	// other remote picture.  EmbedURL is a page or an iframe address, not a picture, so it stays as it is.
+	card.Image = c.proxied(convert.MastodonURL(card.Image), mediaproxy.Preview)
 	card.EmbedURL = convert.MastodonURL(card.EmbedURL)
 	card.Blurhash = convert.MastodonBlurhash(card.Blurhash)
 
@@ -352,6 +364,9 @@ func (c cleaner) sanitizeEmoji(emoji object.CustomEmoji) object.CustomEmoji {
 
 	emoji.ShortCode = convert.MastodonText(emoji.ShortCode)
 	emoji.Category = convert.MastodonText(emoji.Category)
+	// RULE: emoji addresses stay direct.  Custom emoji are often animated (APNG, WebP) and the proxy
+	// would flatten them to one frame.  Proxying only static_url would not help either, because url
+	// carries the same remote host and still gives away the viewer's address.
 	emoji.URL = convert.MastodonURL(emoji.URL)
 	emoji.StaticURL = convert.MastodonURL(emoji.StaticURL)
 	return emoji

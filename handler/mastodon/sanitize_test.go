@@ -258,7 +258,7 @@ func TestJSONSerializer_CleansRemoteText(t *testing.T) {
 // The streaming API encodes through marshalJSON, so it is cleaned too
 func TestMarshalJSON_CleansRemoteText(t *testing.T) {
 
-	result, err := marshalJSON(object.Notification{Account: hostileAccount(), Status: &object.Status{Content: evilHTML}}, "")
+	result, err := marshalJSON(object.Notification{Account: hostileAccount(), Status: &object.Status{Content: evilHTML}}, "", nil)
 	require.NoError(t, err)
 	requireClean(t, string(result))
 }

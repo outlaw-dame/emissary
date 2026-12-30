@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"path/filepath"
 	"strings"
 
@@ -35,6 +36,12 @@ func ConvertUpload(ctx context.Context, source io.Reader, filename string) (io.R
 	}
 
 	return bytes.NewReader(result.PNG), pngFilename(filename), result.Width, result.Height, nil
+}
+
+// IsRejected reports whether an error from ConvertUpload says the file itself was refused, as
+// opposed to the renderer being too busy or out of time.  Only the first is worth giving up on.
+func IsRejected(err error) bool {
+	return (err != nil) && (derp.ErrorCode(err) == http.StatusBadRequest)
 }
 
 // reason returns the short, document-free explanation inside a rejection.

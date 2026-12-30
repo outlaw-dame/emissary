@@ -40,10 +40,10 @@ func NullHiddenPollCounts(body []byte) []byte {
 }
 
 // marshalJSON encodes a value for the Mastodon API, cleaned of unsafe remote text, with hidden poll counts as null.
-// host is this server's address (see cleaner).
-func marshalJSON(value any, host string) ([]byte, error) {
+// host is this server's address (see cleaner).  media serves other servers' pictures through this one, and may be nil.
+func marshalJSON(value any, host string, media MediaRewriter) ([]byte, error) {
 
-	result, err := json.Marshal(sanitizeEntity(value, host))
+	result, err := json.Marshal(sanitizeEntityWith(value, host, media))
 
 	if err != nil {
 		return nil, err
