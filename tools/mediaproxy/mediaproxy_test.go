@@ -51,21 +51,96 @@ func TestToken_RoundTrip(t *testing.T) {
 	require.Equal(t, "https://qwerty.social/.media-proxy/"+token, signer.Address("https://qwerty.social/", address, Avatar, testNow))
 }
 
-func TestToken_StableWithinAWeek(t *testing.T) {
+func TestToken_StableWithinADay(t *testing.T) {
 
 	signer := testSigner(t)
 	address := "https://remote.example/a.png"
 
-	// The same picture gets the same address all week, so browsers and CDNs can keep it
+	// The same picture gets the same address all day, so browsers and CDNs can keep it
 	first := signer.Token(address, Avatar, testNow)
-	require.Equal(t, first, signer.Token(address, Avatar, testNow.Add(time.Hour)))
-	require.NotEqual(t, first, signer.Token(address, Avatar, testNow.Add(8*24*time.Hour)))
+	require.NotEmpty(t, first)
 
-	// A token is good for at least a week and at most two
-	_, _, err := signer.Verify(first, testNow.Add(6*24*time.Hour))
-	require.NoError(t, err)
-	_, _, err = signer.Verify(first, testNow.Add(15*24*time.Hour))
+	offset := bucketOffset(address, int64(expiryBucket/time.Second))
+	start := time.Unix(((testNow.Unix()-offset)/int64(expiryBucket/time.Second))*int64(expiryBucket/time.Second)+offset, 0)
+	require.False(t, start.After(testNow))
+
+	require.Equal(t, first, signer.Token(address, Avatar, start))
+	require.Equal(t, first, signer.Token(address, Avatar, start.Add(expiryBucket-time.Second)))
+	require.NotEqual(t, first, signer.Token(address, Avatar, start.Add(expiryBucket)))
+	require.NotEqual(t, first, signer.Token(address, Avatar, start.Add(-time.Second)))
+}
+
+func TestToken_LivesBetweenOneAndTwoDays(t *testing.T) {
+
+	signer := testSigner(t)
+	address := "https://remote.example/a.png"
+
+	// Whatever moment a token is made at, it works for at least 24 hours and not past 48
+	for minute := 0; minute < 3*24*60; minute += 7 {
+
+		issued := testNow.Add(time.Duration(minute) * time.Minute)
+		token := signer.Token(address, Avatar, issued)
+
+		_, _, err := signer.Verify(token, issued.Add(24*time.Hour-time.Second))
+		require.NoError(t, err, "still good a second short of 24 hours, issued +%d min", minute)
+
+		_, _, err = signer.Verify(token, issued.Add(48*time.Hour))
+		require.ErrorIs(t, err, ErrToken, "refused at 48 hours, issued +%d min", minute)
+	}
+}
+
+func TestToken_ExpiredTokenIsRefused(t *testing.T) {
+
+	signer := testSigner(t)
+	token := signer.Token("https://remote.example/a.png", Avatar, testNow)
+
+	_, _, err := signer.Verify(token, testNow.Add(3*24*time.Hour))
 	require.ErrorIs(t, err, ErrToken)
+}
+
+// Day boundaries are spread out, so a page of pictures does not need all new addresses at the same instant
+func TestToken_AddressesRollOverAtDifferentMoments(t *testing.T) {
+
+	signer := testSigner(t)
+	rollovers := map[time.Time]bool{}
+
+	for index := range 20 {
+
+		address := fmt.Sprintf("https://remote.example/%d.png", index)
+		before := signer.Token(address, Avatar, testNow)
+
+		// Find the first minute in the next day where the token changes
+		for minute := 1; minute <= 24*60; minute++ {
+			moment := testNow.Add(time.Duration(minute) * time.Minute)
+			if signer.Token(address, Avatar, moment) != before {
+				rollovers[moment] = true
+				break
+			}
+		}
+	}
+
+	require.Greater(t, len(rollovers), 10, "twenty addresses should not share a handful of boundaries")
+}
+
+func TestToken_MediaPurposeCannotBeReplayedAsAnother(t *testing.T) {
+
+	signer := testSigner(t)
+	address := "https://remote.example/a.gif"
+	token := signer.Token(address, Media, testNow)
+	require.NotEmpty(t, token)
+
+	_, purpose, err := signer.Verify(token, testNow)
+	require.NoError(t, err)
+	require.Equal(t, Media, purpose)
+
+	parts := strings.Split(token, ".")
+	require.Equal(t, "media", parts[1])
+
+	for _, other := range []string{"avatar", "header", "preview"} {
+		parts[1] = other
+		_, _, err := signer.Verify(strings.Join(parts, "."), testNow)
+		require.ErrorIs(t, err, ErrToken, other)
+	}
 }
 
 func TestToken_RefusesForgeriesAndOddInput(t *testing.T) {
