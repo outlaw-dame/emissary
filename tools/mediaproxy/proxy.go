@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -249,9 +250,7 @@ func fetchRemote(ctx context.Context, rawURL string, maxBytes int64, allowPrivat
 		AllowPrivateIPs(allowPrivate).
 		MaxResponseSize(maxBytes).
 		WithContext(ctx).
-		WithRoundTripper(func(next http.RoundTripper) http.RoundTripper {
-			return portGuard{next: next, allowPrivate: allowPrivate}
-		}).
+		WithRoundTripper(guardedTransport(allowPrivate)).
 		Result(&body)
 
 	if err := transaction.Send(); err != nil {
@@ -259,6 +258,43 @@ func fetchRemote(ctx context.Context, rawURL string, maxBytes int64, allowPrivat
 	}
 
 	return body, nil
+}
+
+// guardedTransport returns the wrapper that puts the port rule on the client's transport and
+// takes the transport off any HTTP(S)_PROXY setting.
+//
+// RULE: a proxy from the environment would change what the address guard sees.  The dialer
+// checks the address it connects to, and with a proxy that is the proxy's, not the picture's,
+// so the proxy would decide what this server can reach.  Pictures are always fetched directly.
+func guardedTransport(allowPrivate bool) func(next http.RoundTripper) http.RoundTripper {
+	return func(next http.RoundTripper) http.RoundTripper {
+		return portGuard{next: withoutProxy(next), allowPrivate: allowPrivate}
+	}
+}
+
+// directTransports remembers the proxy-free copy of each base transport, so connections are still
+// pooled.  There are only ever two keys in production: the guarded transport and the default one.
+var directTransports sync.Map
+
+// withoutProxy returns a transport that does what next does but never uses a proxy.  Anything
+// that is not an *http.Transport is returned as it is, because there is nothing to change.
+func withoutProxy(next http.RoundTripper) http.RoundTripper {
+
+	base, ok := next.(*http.Transport)
+
+	if !ok || base.Proxy == nil {
+		return next
+	}
+
+	if found, ok := directTransports.Load(base); ok {
+		return found.(*http.Transport)
+	}
+
+	direct := base.Clone()
+	direct.Proxy = nil
+
+	found, _ := directTransports.LoadOrStore(base, direct)
+	return found.(*http.Transport)
 }
 
 // portGuard applies the standard-port rule to every request the client makes, redirects included.

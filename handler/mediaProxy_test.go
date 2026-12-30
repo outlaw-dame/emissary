@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"image"
 	"image/color"
 	"image/png"
@@ -115,6 +116,45 @@ func TestServeMediaProxy(t *testing.T) {
 			require.Equal(t, "nosniff", recorder.Header().Get("X-Content-Type-Options"), name)
 		}
 	})
+}
+
+// When the proxy cannot finish in the reader's time, the answer is a 503 that says when to come back, never a 404 that would be cached as "gone".
+func TestServeMediaProxy_AnswersBusyWith503(t *testing.T) {
+
+	release := make(chan struct{})
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+
+	t.Cleanup(upstream.Close)
+	t.Cleanup(func() { close(release) })
+
+	signer, err := mediaproxy.NewSigner([]byte("0123456789abcdef0123456789abcdef"))
+	require.NoError(t, err)
+
+	token := signer.Token(upstream.URL+"/slow", mediaproxy.Avatar, time.Now())
+
+	// The reader gives up quickly, while the download is still waiting on the remote server
+	requestContext, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	request := httptest.NewRequest(http.MethodGet, "/.media-proxy/"+token, nil).WithContext(requestContext)
+	recorder := httptest.NewRecorder()
+	ctx := echo.New().NewContext(request, recorder)
+	ctx.SetParamNames("token")
+	ctx.SetParamValues(token)
+
+	require.NoError(t, serveMediaProxy(ctx, signer, mediaproxy.New(), true))
+
+	require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+	require.Equal(t, "5", recorder.Header().Get("Retry-After"))
+	require.Equal(t, "no-store", recorder.Header().Get("Cache-Control"))
+	require.Equal(t, "nosniff", recorder.Header().Get("X-Content-Type-Options"))
+	require.Empty(t, recorder.Body.Bytes())
 }
 
 func TestEtagMatches(t *testing.T) {

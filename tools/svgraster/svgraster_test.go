@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -220,6 +221,121 @@ func TestRasterize_ResourceBounds(t *testing.T) {
 		require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(64<<20), "one render allocates one canvas and one encoded image")
 		require.Less(t, len(result.PNG), 1<<20)
 	})
+}
+
+// heavyPath is one stroked path whose outline is enormous.  Each reversal under a very wide stroke
+// makes edges far longer than the canvas, and 10 KB of it took 39 seconds to draw.
+func heavyPath(repeats int) string {
+	return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000"><path fill="none" stroke="#000" stroke-width="900" d="M0 0` +
+		strings.Repeat("l1000 1000 l-1000 -1000 l1000 0 ", repeats) + `"/></svg>`
+}
+
+// One heavy path must be refused quickly, and must give its render slot back, instead of
+// running on for minutes after the caller has stopped waiting.
+func TestRasterize_StopsOneHeavyPath(t *testing.T) {
+
+	document := heavyPath(320)
+	require.Greater(t, len(document), 10000)
+
+	start := time.Now()
+	result, err := Rasterize(context.Background(), strings.NewReader(document))
+
+	require.Nil(t, result)
+	require.ErrorIs(t, err, ErrRejected)
+	require.Less(t, time.Since(start), 3*time.Second, "refused well inside the 5 second budget")
+	require.Eventually(t, func() bool { return len(renderSlots) == 0 }, 3*time.Second, 10*time.Millisecond, "the slot is free again")
+}
+
+// A path that is cheap to draw but made of very many points must notice a spent budget in the
+// middle of the path, not only between paths.
+func TestRender_StopsInsideOnePath(t *testing.T) {
+
+	document := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000"><path d="M0 0` + strings.Repeat("l1 1 l-1 0 ", 20000) + `z"/></svg>`
+
+	_, err := render(context.Background(), []byte(document))
+	require.NoError(t, err, "the same document draws when there is time")
+
+	// The context is fine when the path starts and spent a moment later, as a deadline would be
+	result, err := render(&expiringContext{Context: context.Background()}, []byte(document))
+	require.Nil(t, result)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.NotErrorIs(t, err, ErrRejected)
+}
+
+// expiringContext reports no error the first time it is asked, and a spent deadline ever after.
+type expiringContext struct {
+	context.Context
+	asked atomic.Int64
+}
+
+func (ctx *expiringContext) Err() error {
+	if ctx.asked.Add(1) == 1 {
+		return nil
+	}
+	return context.DeadlineExceeded
+}
+
+// The deadline reaches a render that is already under way.
+func TestRasterize_DeadlineStopsAPathUnderWay(t *testing.T) {
+
+	previous := renderTimeout
+	renderTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { renderTimeout = previous })
+
+	document := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000"><path d="M0 0` + strings.Repeat("l1 1 l-1 0 ", 100000) + `z"/></svg>`
+
+	result, err := Rasterize(context.Background(), strings.NewReader(document))
+	require.Nil(t, result)
+	require.Error(t, err)
+	require.Eventually(t, func() bool { return len(renderSlots) == 0 }, 3*time.Second, 10*time.Millisecond)
+}
+
+// Each of these is a document that would otherwise draw, so only the check named in its label can be why it is refused.
+func TestValidate_EachGuardRefusesItsOwnDocument(t *testing.T) {
+
+	const viewBox = `viewBox="0 0 100 100"`
+
+	table := map[string]string{
+		"ISO-8859-1 declaration":  `<?xml version="1.0" encoding="ISO-8859-1"?>` + redDot,
+		"UTF-16 declaration":      `<?xml version="1.0" encoding="UTF-16"?>` + redDot,
+		"root is not svg":         `<g xmlns="http://www.w3.org/2000/svg" ` + viewBox + `><rect width="100" height="100"/></g>`,
+		"set an href":             svgOpen + `<a><set attributeName="href" to="http://remote.example/x"/></a></svg>`,
+		"animate an xlink:href":   svgOpen + `<a><animate attributeName="xlink:href" values="#a;#b"/></a></svg>`,
+		"@import in a stylesheet": svgOpen + `<style>@import "remote.css";</style><rect width="100" height="100"/></svg>`,
+		"@import in an attribute": svgOpen + `<rect width="100" height="100" style="@import 'remote.css'"/></svg>`,
+		"image-set()":             svgOpen + `<rect width="100" height="100" style="fill:image-set('a.png' 1x)"/></svg>`,
+		"src()":                   svgOpen + `<style>rect{fill:src("a.png")}</style><rect width="100" height="100"/></svg>`,
+	}
+
+	for name, document := range table {
+		t.Run(name, func(t *testing.T) {
+			require.ErrorIs(t, validate([]byte(document)), ErrRejected)
+		})
+	}
+
+	// The same documents without the one offence are fine, so the table is not passing for another reason
+	for name, document := range map[string]string{
+		"UTF-8 declaration": `<?xml version="1.0" encoding="UTF-8"?>` + redDot,
+		"svg root":          `<svg xmlns="http://www.w3.org/2000/svg" ` + viewBox + `><rect width="100" height="100"/></svg>`,
+		"set a color":       svgOpen + `<rect width="100" height="100"><set attributeName="fill" to="red"/></rect></svg>`,
+		"plain style":       svgOpen + `<style>rect{fill:red}</style><rect width="100" height="100"/></svg>`,
+	} {
+		require.NoError(t, validate([]byte(document)), name)
+	}
+}
+
+// Whatever the renderer does with a document, a failure inside it is a refusal and not a crash.
+func TestRasterize_RecoversFromARendererPanic(t *testing.T) {
+
+	previous := drawDocument
+	drawDocument = func(context.Context, []byte) (*Result, error) { panic("renderer blew up") }
+	t.Cleanup(func() { drawDocument = previous })
+
+	result, err := rasterize(t, redDot)
+	require.Nil(t, result)
+	require.ErrorIs(t, err, ErrRejected)
+	require.NotContains(t, err.Error(), "blew up")
+	require.Eventually(t, func() bool { return len(renderSlots) == 0 }, 3*time.Second, 10*time.Millisecond)
 }
 
 func TestRasterize_WaitsForARenderSlotThenGivesUp(t *testing.T) {

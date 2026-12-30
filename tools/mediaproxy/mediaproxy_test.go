@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"image"
 	"image/color"
@@ -13,6 +14,7 @@ import (
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -99,6 +101,28 @@ func TestToken_RefusesForgeriesAndOddInput(t *testing.T) {
 		_, _, err := signer.Verify(token, testNow)
 		require.ErrorIs(t, err, ErrToken, name)
 	}
+}
+
+// A token can be well formed and correctly signed and still be too long to parse, so this reaches the length limit
+// itself.  Leading zeros on the expiry are legal base 36, which makes a long token out of otherwise good parts.
+func TestToken_RefusesAnOverlongTokenThatIsOtherwiseValid(t *testing.T) {
+
+	signer := testSigner(t)
+	parts := strings.Split(signer.Token("https://remote.example/a.png", Avatar, testNow), ".")
+
+	build := func(zeros int) string {
+		prefix := strings.Join([]string{parts[0], parts[1], strings.Repeat("0", zeros) + parts[2], parts[3]}, ".")
+		return prefix + "." + base64.RawURLEncoding.EncodeToString(signer.sign(prefix))
+	}
+
+	_, _, err := signer.Verify(build(10), testNow)
+	require.NoError(t, err, "padded, but not too long")
+
+	long := build(maxTokenLength)
+	require.Greater(t, len(long), maxTokenLength)
+
+	_, _, err = signer.Verify(long, testNow)
+	require.ErrorIs(t, err, ErrToken)
 }
 
 func TestToken_OnlySignsPublicWebAddresses(t *testing.T) {
@@ -539,6 +563,8 @@ func TestCache_StaysInsideItsBounds(t *testing.T) {
 
 	store.put(&entry{key: "huge", size: 101, expires: testNow.Add(time.Hour), result: &Result{}})
 	require.Nil(t, store.get("huge", testNow), "an entry bigger than the cache is not kept")
+	require.NotNil(t, store.get("19", testNow), "and it does not push out what is already there")
+	require.Equal(t, 90, store.bytes)
 }
 
 // ---- over the network ----
@@ -613,6 +639,80 @@ func TestFetchRemote_GuardsPrivateAddresses(t *testing.T) {
 
 	_, err = fetchRemote(context.Background(), server.URL+"/a", 10, true)
 	require.Error(t, err, "a download over the size limit is refused")
+}
+
+// blockedByAddressGuard returns TRUE if a download failed because the dialer refused the address, not for any other reason.
+func blockedByAddressGuard(t *testing.T, err error) bool {
+	t.Helper()
+	require.Error(t, err)
+	text, marshalError := json.Marshal(err)
+	require.NoError(t, marshalError)
+	return strings.Contains(string(text), "Blocked connection to non-public address")
+}
+
+// These addresses are on the standard ports, so the port rule lets them through and only the
+// address guard can stop them.  With the guard off the connection would be attempted instead.
+func TestFetchRemote_AddressGuardStopsPrivateHostsOnStandardPorts(t *testing.T) {
+
+	for _, address := range []string{
+		"http://127.0.0.1/a.png",
+		"https://127.0.0.1/a.png",
+		"http://localhost/a.png",
+		"http://[::1]/a.png",
+		"http://10.1.2.3/a.png",
+		"http://192.168.1.1:80/a.png",
+		"https://169.254.169.254/latest/meta-data/",
+		"http://100.100.100.200/a.png",
+	} {
+		_, err := fetchRemote(context.Background(), address, 1<<20, false)
+		require.True(t, blockedByAddressGuard(t, err), address)
+		require.NotErrorIs(t, err, ErrUnavailable, address+": the port rule was not what stopped it")
+	}
+}
+
+// A proxy named in the environment would be dialed in place of the picture's host, so the transport must not use one.
+func TestGuardedTransport_IgnoresProxySettings(t *testing.T) {
+
+	var viaProxy, direct atomic.Int64
+
+	proxyServer := pictureServer(t, func(w http.ResponseWriter, r *http.Request) {
+		viaProxy.Add(1)
+	})
+
+	target := pictureServer(t, func(w http.ResponseWriter, r *http.Request) {
+		direct.Add(1)
+	})
+
+	proxyURL, err := url.Parse(proxyServer.URL)
+	require.NoError(t, err)
+
+	base := http.DefaultTransport.(*http.Transport).Clone()
+	base.Proxy = http.ProxyURL(proxyURL)
+
+	get := func(transport http.RoundTripper) {
+		request, err := http.NewRequest(http.MethodGet, target.URL+"/a.png", nil)
+		require.NoError(t, err)
+		response, err := transport.RoundTrip(request)
+		require.NoError(t, err)
+		require.NoError(t, response.Body.Close())
+	}
+
+	get(base)
+	require.Equal(t, int64(1), viaProxy.Load(), "the control: this transport does use its proxy")
+	require.Equal(t, int64(0), direct.Load())
+
+	// Private addresses are allowed here only because the test server is on loopback, on an odd port
+	get(guardedTransport(true)(base))
+
+	require.Equal(t, int64(1), viaProxy.Load(), "the proxy was not used again")
+	require.Equal(t, int64(1), direct.Load())
+
+	stripped, ok := guardedTransport(false)(base).(portGuard).next.(*http.Transport)
+	require.True(t, ok)
+	require.Nil(t, stripped.Proxy, "the same holds when private addresses are not allowed")
+
+	// The proxy-free copy is made once, so connections are still pooled
+	require.Same(t, withoutProxy(base), withoutProxy(base))
 }
 
 func TestProxy_RefusesBigAndWrongDownloads(t *testing.T) {
