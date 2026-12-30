@@ -35,6 +35,7 @@ var getReviewed = map[string]string{
 	"/.imported":                                             "Looks up a local URL for an imported remote URL and redirects to it.",
 	"/.intents/:intent":                                      "Redirects to the visitor's home server (a deliberate off-site hop, see AGENTS.md).  Writes nothing.",
 	"/.intents/discover":                                     "Reads and prints the intents the visitor's server supports.",
+	"/.media-proxy/:token":                                   "Only fetches a picture at an address this server signed, and only writes to the proxy's cache.  A forged or expired token gets a bare 404.",
 	"/.mailchimp/webhook/:userConnectionId":                  "Mailchimp's validation ping.  Answers 200 and does nothing.  The POST does the work.",
 	"/.ostatus/tunnel":                                       "Redirect to the follow settings page.  Nothing is saved until that page's form is posted.",
 	"/.stripe-connect/connect":                               "Confirm page only.  POST creates the account, one per user.",
