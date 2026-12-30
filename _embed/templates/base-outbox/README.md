@@ -43,7 +43,7 @@ Three email pages are reached from URLs that Go builds, never from a link in the
 | Action | Reached from |
 | --- | --- |
 | `follow-email-sent` | The redirect after `/.follower/new` saves the follower ([handler/follow_email.go](../../../handler/follow_email.go)) |
-| `follower-confirm` | The link in the confirmation email ([email-follower-confirmation/body.html](../email-follower-confirmation/body.html)) |
+| `follower-confirm` | The link in the confirmation email ([email-follower-confirmation/body.html](../email-follower-confirmation/body.html)). The GET shows a confirm button and the POST activates the follower, so a mail scanner opening the link does not subscribe anyone |
 | `follower-unsubscribe` | The unsubscribe link and `List-Unsubscribe` header of every email a follower receives (`Follower.UnsubscribeLink` in [model/follower.go](../../../model/follower.go)) |
 
 [follow-button.html](follow-button.html) is a Follow button for an outbox to draw with `{{template "follow-button" .}}`. It holds two copies that look the same. One opens the modal. The other follows in one click as the visitor's saved account, with a "⁂" button beside it that opens `base-intent`'s account manager. CamperJS shows the one-click copy only when the default account can follow (`camper-show-if-ready`), and the server sends it hidden, so the modal's copy works without CamperJS. Qwertylicious's profile card draws it, and the default sidebar does not yet.
