@@ -2,6 +2,7 @@ package mastodon
 
 import (
 	"bytes"
+	"context"
 	"image"
 	_ "image/gif"  // registers GIF with image.DecodeConfig
 	_ "image/jpeg" // registers JPEG with image.DecodeConfig
@@ -12,6 +13,7 @@ import (
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/server"
 	"github.com/EmissarySocial/emissary/service"
+	"github.com/EmissarySocial/emissary/tools/svgraster"
 	"github.com/benpate/data"
 	"github.com/benpate/derp"
 	"github.com/benpate/exp"
@@ -57,14 +59,14 @@ func PostMedia(serverFactory *server.Factory) func(model.Authorization, txn.Post
 			_ = source.Close()
 		}()
 
-		reader, contentType, width, height, err := sniffMedia(source)
+		reader, contentType, filename, width, height, err := readUpload(source, t.File.Filename)
 
 		if err != nil {
 			return object.MediaAttachment{}, derp.Wrap(err, location, "Reading uploaded file")
 		}
 
 		attachment := model.NewAttachment(model.AttachmentObjectTypeUser, auth.UserID)
-		attachment.Original = t.File.Filename
+		attachment.Original = filename
 		attachment.ContentType = contentType
 		attachment.Category = mediaCategory
 		attachment.Description = t.Description
@@ -98,6 +100,12 @@ func sniffMedia(source io.Reader) (io.Reader, string, int, int, error) {
 
 	header = header[:headerLength]
 	contentType := http.DetectContentType(header)
+
+	// RULE: The standard library calls an SVG "text/xml", which no image check would catch
+	if svgraster.Sniff(header) {
+		contentType = svgraster.ContentType
+	}
+
 	reader := io.MultiReader(bytes.NewReader(header), source)
 
 	width, height := 0, 0
@@ -110,6 +118,27 @@ func sniffMedia(source io.Reader) (io.Reader, string, int, int, error) {
 	}
 
 	return reader, contentType, width, height, nil
+}
+
+// readUpload sniffs an uploaded file like sniffMedia, and replaces an SVG with a PNG drawn from it.
+// An SVG is a document that can carry script, so it is never stored; callers get back the PNG's
+// reader, type, dimensions, and a filename ending in ".png".
+func readUpload(source io.Reader, filename string) (io.Reader, string, string, int, int, error) {
+
+	reader, contentType, width, height, err := sniffMedia(source)
+
+	if err != nil || contentType != svgraster.ContentType {
+		return reader, contentType, filename, width, height, err
+	}
+
+	// The renderer applies its own time budget, so a background context is enough here
+	reader, filename, width, height, err = svgraster.ConvertUpload(context.Background(), reader, filename)
+
+	if err != nil {
+		return nil, "", "", 0, 0, err
+	}
+
+	return reader, "image/png", filename, width, height, nil
 }
 
 // https://docs.joinmastodon.org/methods/media/#get

@@ -2,10 +2,16 @@ package build
 
 import (
 	"bytes"
+	"context"
+	"image"
+	pngcodec "image/png"
 	"io"
+	"mime/multipart"
+	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/benpate/derp"
 	"github.com/stretchr/testify/require"
 )
 
@@ -170,4 +176,94 @@ func TestRoomLeft(t *testing.T) {
 	for _, row := range table {
 		require.Equal(t, row.expected, roomLeft(row.maximum, row.existing), "maximum=%d existing=%d", row.maximum, row.existing)
 	}
+}
+
+// svgUploadHeader builds the multipart header a browser would send for one uploaded file.
+func svgUploadHeader(t *testing.T, filename string, content []byte) *multipart.FileHeader {
+
+	t.Helper()
+
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+
+	part, err := writer.CreateFormFile("file", filename)
+	require.NoError(t, err)
+	_, err = part.Write(content)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+
+	form, err := multipart.NewReader(&body, writer.Boundary()).ReadForm(1 << 20)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = form.RemoveAll() })
+
+	return form.File["file"][0]
+}
+
+const testSVG = `<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#0a0"/></svg>`
+
+// TestOpenUploads_SVGIsStoredAsPNG confirms that an uploaded SVG never reaches the media server
+// as SVG: the step sees a PNG, with a PNG filename and content type.
+func TestOpenUploads_SVGIsStoredAsPNG(t *testing.T) {
+
+	header := svgUploadHeader(t, "my logo.svg", []byte(testSVG))
+
+	uploads, err := openUploads(context.Background(), []*multipart.FileHeader{header}, "image/*")
+	require.NoError(t, err)
+	defer closeUploads(uploads)
+
+	require.Len(t, uploads, 1)
+	require.Equal(t, "image/png", uploads[0].contentType)
+	require.Equal(t, "my logo.png", uploads[0].filename)
+
+	stored, err := io.ReadAll(uploads[0].reader)
+	require.NoError(t, err)
+
+	config, err := pngcodec.DecodeConfig(bytes.NewReader(stored))
+	require.NoError(t, err, "the stored bytes must be a PNG")
+	require.Equal(t, 1024, config.Width)
+	require.False(t, bytes.Contains(stored, []byte("<svg")), "no markup may survive")
+}
+
+// TestOpenUploads_HostileSVGIsRefused confirms a refused SVG halts the upload with a bad request.
+func TestOpenUploads_HostileSVGIsRefused(t *testing.T) {
+
+	hostile := []string{
+		`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><script>alert(1)</script></svg>`,
+		`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><image href="http://169.254.169.254/"/></svg>`,
+		`<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY a "aa">]><svg xmlns="http://www.w3.org/2000/svg"><text>&a;</text></svg>`,
+	}
+
+	for _, document := range hostile {
+
+		header := svgUploadHeader(t, "evil.svg", []byte(document))
+		uploads, err := openUploads(context.Background(), []*multipart.FileHeader{header}, "image/*")
+
+		require.Error(t, err, document)
+		require.Nil(t, uploads)
+		require.Equal(t, http.StatusBadRequest, derp.ErrorCode(err), document)
+	}
+}
+
+// TestOpenUploads_SVGHonorsTheAcceptList confirms a step that does not take SVG does not take it.
+func TestOpenUploads_SVGHonorsTheAcceptList(t *testing.T) {
+
+	header := svgUploadHeader(t, "logo.svg", []byte(testSVG))
+
+	_, err := openUploads(context.Background(), []*multipart.FileHeader{header}, "audio/*")
+	require.Error(t, err)
+}
+
+// TestOpenUploads_OtherImagesKeepTheirName confirms that only SVG is converted.
+func TestOpenUploads_OtherImagesKeepTheirName(t *testing.T) {
+
+	var pngBytes bytes.Buffer
+	require.NoError(t, pngcodec.Encode(&pngBytes, image.NewRGBA(image.Rect(0, 0, 2, 2))))
+
+	header := svgUploadHeader(t, "photo.png", pngBytes.Bytes())
+	uploads, err := openUploads(context.Background(), []*multipart.FileHeader{header}, "image/*")
+	require.NoError(t, err)
+	defer closeUploads(uploads)
+
+	require.Equal(t, "photo.png", uploads[0].filename)
+	require.Equal(t, "image/png", uploads[0].contentType)
 }

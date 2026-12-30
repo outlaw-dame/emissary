@@ -181,3 +181,21 @@ func FuzzDetectContentType(f *testing.F) {
 		require.NotContains(t, contentType, ";", "header=%q filename=%q", header, filename)
 	})
 }
+
+// TestDetectContentType_SVG confirms an SVG is named as one, however it opens, and that other
+// XML and text are not mistaken for it.
+func TestDetectContentType_SVG(t *testing.T) {
+
+	table := map[string]string{
+		`<svg xmlns="http://www.w3.org/2000/svg"></svg>`:                         "image/svg+xml",
+		`<?xml version="1.0" encoding="UTF-8"?><svg width="1"></svg>`:            "image/svg+xml",
+		"<?xml version=\"1.0\"?>\n<!-- note -->\n<!DOCTYPE svg>\n<svg>":          "image/svg+xml",
+		`<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"></feed>`: "text/xml",
+		`<html><body><svg></svg></body></html>`:                                  "text/html",
+		`just text mentioning <svg>`:                                             "text/plain",
+	}
+
+	for document, expected := range table {
+		require.Equal(t, expected, DetectContentType([]byte(document), "x.png"), document)
+	}
+}

@@ -2,9 +2,12 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
 
 	"github.com/EmissarySocial/emissary/model"
+	"github.com/EmissarySocial/emissary/tools/svgraster"
 	"github.com/benpate/data"
 	"github.com/benpate/derp"
 	"github.com/benpate/remote"
@@ -52,10 +55,16 @@ func (service *Attachment) Import(session data.Session, record *model.Import, im
 	// The remote server wrote both this file and the JSON that describes it, so
 	// neither its "contentType" nor its "original" filename is taken at face value.
 	// The filename only refines audio-vs-video inside a byte-confirmed container.
-	attachment.ContentType = model.DetectContentType(buffer.Bytes(), attachment.Original)
+	file, err := importedFile(&attachment, &buffer)
+
+	if err != nil {
+		return primitive.NilObjectID, "",
+			primitive.NilObjectID, "",
+			derp.Wrap(err, location, "Preparing imported attachment file")
+	}
 
 	// Save the original file to the mediaserver
-	if err := service.mediaServer.Put(localID.Hex(), &buffer); err != nil {
+	if err := service.mediaServer.Put(localID.Hex(), file); err != nil {
 		return primitive.NilObjectID, "",
 			primitive.NilObjectID, "",
 			derp.Wrap(err, location, "Umable to save original document")
@@ -72,6 +81,33 @@ func (service *Attachment) Import(session data.Session, record *model.Import, im
 
 	// A Man, A Plan, A Canal. Panama.
 	return remoteID, remoteURL, localID, localURL, nil
+}
+
+// importedFile sniffs the imported bytes, records the result on the attachment, and returns the file to
+// store.  An SVG is never kept: it is drawn as a PNG, and the record describes the PNG, the same as
+// it would for an uploaded SVG.
+func importedFile(attachment *model.Attachment, buffer *bytes.Buffer) (io.Reader, error) {
+
+	const location = "service.Attachment.importedFile"
+
+	attachment.ContentType = model.DetectContentType(buffer.Bytes(), attachment.Original)
+
+	if attachment.ContentType != svgraster.ContentType {
+		return buffer, nil
+	}
+
+	file, filename, width, height, err := svgraster.ConvertUpload(context.Background(), buffer, attachment.Original)
+
+	if err != nil {
+		return nil, derp.Wrap(err, location, "Converting imported SVG")
+	}
+
+	attachment.ContentType = "image/png"
+	attachment.Original = filename
+	attachment.Width = width
+	attachment.Height = height
+
+	return file, nil
 }
 
 // UndoImport is a part of the "Importable" interface, and deletes imported Attachment from the database

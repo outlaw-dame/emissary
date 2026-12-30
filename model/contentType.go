@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/EmissarySocial/emissary/tools/svgraster"
 	"github.com/benpate/rosetta/list"
 )
 
@@ -26,6 +27,12 @@ func DetectContentType(header []byte, filename string) string {
 	// of a container the bytes have already confirmed (MP4, WebM, ASF).  It can never
 	// promote arbitrary bytes into a media type.
 	extension := strings.ToLower(filepath.Ext(filename))
+
+	// RULE: The standard library calls an SVG "text/xml" or "text/plain", which hides it from every
+	// check that looks for images.  Name it, so callers can convert it before it is stored.
+	if svgraster.Sniff(header) {
+		return svgraster.ContentType
+	}
 
 	// Sniff signatures the standard library does not know (mostly audio formats).
 	if contentType := sniffExtendedContentType(header, extension); contentType != "" {

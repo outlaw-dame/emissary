@@ -125,20 +125,20 @@ func saveProfileImage(factory *service.Factory, session data.Session, user *mode
 	defer derp.ReportFunc(source.Close)
 
 	// Read the file's type and size
-	reader, contentType, width, height, err := sniffMedia(source)
+	reader, contentType, filename, width, height, err := readUpload(source, file.Filename)
 
 	if err != nil {
 		return derp.Wrap(err, location, "Reading uploaded file")
 	}
 
-	// RULE: only an image of a reasonable size may be used
+	// RULE: only an image of a reasonable size may be used.  (An SVG was already drawn as a PNG.)
 	if err := checkProfileImage(contentType, file.Size); err != nil {
 		return derp.Wrap(err, location, "Rejected upload", file.Filename)
 	}
 
 	// Describe the new attachment
 	attachment := model.NewAttachment(model.AttachmentObjectTypeUser, user.UserID)
-	attachment.Original = file.Filename
+	attachment.Original = filename
 	attachment.ContentType = contentType
 	attachment.Category = kind.category
 	attachment.Width = width

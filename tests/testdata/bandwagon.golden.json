@@ -710,6 +710,87 @@
 				}
 			}
 		},
+		"template:admin-domain/remoteMedia@theme=bandwagon/0:as-modal.SubSteps/1:edit": {
+			"fields": [
+				"proxyRemoteMedia (toggle, schema.Boolean)"
+			],
+			"scenarios": {
+				"absent": {
+					"types": {
+						"proxyRemoteMedia": "bool"
+					}
+				},
+				"empty": {
+					"types": {
+						"proxyRemoteMedia": "bool"
+					}
+				},
+				"hostile": {
+					"types": {
+						"proxyRemoteMedia": "bool"
+					}
+				},
+				"typical": {
+					"types": {
+						"proxyRemoteMedia": "bool"
+					}
+				}
+			}
+		},
+		"template:admin-domain/remoteMedia@theme=default/0:as-modal.SubSteps/1:edit": {
+			"fields": [
+				"proxyRemoteMedia (toggle, schema.Boolean)"
+			],
+			"scenarios": {
+				"absent": {
+					"types": {
+						"proxyRemoteMedia": "bool"
+					}
+				},
+				"empty": {
+					"types": {
+						"proxyRemoteMedia": "bool"
+					}
+				},
+				"hostile": {
+					"types": {
+						"proxyRemoteMedia": "bool"
+					}
+				},
+				"typical": {
+					"types": {
+						"proxyRemoteMedia": "bool"
+					}
+				}
+			}
+		},
+		"template:admin-domain/remoteMedia@theme=minimal/0:as-modal.SubSteps/1:edit": {
+			"fields": [
+				"proxyRemoteMedia (toggle, schema.Boolean)"
+			],
+			"scenarios": {
+				"absent": {
+					"types": {
+						"proxyRemoteMedia": "bool"
+					}
+				},
+				"empty": {
+					"types": {
+						"proxyRemoteMedia": "bool"
+					}
+				},
+				"hostile": {
+					"types": {
+						"proxyRemoteMedia": "bool"
+					}
+				},
+				"typical": {
+					"types": {
+						"proxyRemoteMedia": "bool"
+					}
+				}
+			}
+		},
 		"template:admin-following/create@theme=bandwagon/0:with-follower.SubSteps@with-follower/0:as-modal.SubSteps/0:edit": {
 			"fields": [
 				"url (text, not in schema)"

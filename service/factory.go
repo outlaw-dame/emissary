@@ -14,6 +14,7 @@ import (
 	"github.com/EmissarySocial/emissary/realtime"
 	"github.com/EmissarySocial/emissary/tools/camper"
 	"github.com/EmissarySocial/emissary/tools/httpcache"
+	"github.com/EmissarySocial/emissary/tools/mediaproxy"
 	"github.com/EmissarySocial/emissary/tools/postcommit"
 	"github.com/EmissarySocial/emissary/tools/templates"
 	"github.com/benpate/data"
@@ -958,6 +959,33 @@ func (factory *Factory) HTTPCache() *httpcache.HTTPCache {
 // MasterKey returns the master key for this domain
 func (factory *Factory) MasterKey() string {
 	return factory.config.MasterKey
+}
+
+// MediaProxySigner returns the signer for this domain's media proxy addresses.  It is keyed from the
+// domain's master key, so every server in the pool signs and checks the same way, with nothing stored.
+// A domain that turned the proxy off, or has no usable master key, cannot proxy, and gets an error.
+// This is the one place the setting is checked, so the route and the address rewriter agree.
+func (factory *Factory) MediaProxySigner() (*mediaproxy.Signer, error) {
+
+	const location = "service.Factory.MediaProxySigner"
+
+	if !factory.domainService.Cached().ProxyRemoteMedia() {
+		return nil, derp.NotFound(location, "The media proxy is turned off for this domain")
+	}
+
+	secret, err := config.DecodeMasterKey(factory.config.MasterKey)
+
+	if err != nil {
+		return nil, derp.Wrap(err, location, "Domain has no master key")
+	}
+
+	signer, err := mediaproxy.NewSigner(secret)
+
+	if err != nil {
+		return nil, derp.Wrap(err, location, "Creating signer")
+	}
+
+	return signer, nil
 }
 
 // Queue returns the Queue service, which manages background jobs.  It reads through the server

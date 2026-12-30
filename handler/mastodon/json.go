@@ -62,6 +62,10 @@ type JSONSerializer struct {
 	// is how an account whose image link had to be dropped gets the default avatar or header back.
 	// When nil, or when it returns "", such an image is left blank.
 	Host func(request *http.Request) string
+
+	// Media returns the rewriter that serves other servers' pictures through the domain a request was made to
+	// (see MediaRewriter), or nil to leave them alone.  When nil, every address is left as it is.
+	Media func(request *http.Request) MediaRewriter
 }
 
 // Serialize encodes the value as echo does, then, on an /api/ route, cleans remote text first and
@@ -79,7 +83,7 @@ func (serializer JSONSerializer) Serialize(ctx echo.Context, value any, indent s
 		encoder.SetIndent("", indent)
 	}
 
-	if err := encoder.Encode(sanitizeEntity(value, serializer.hostFor(ctx))); err != nil {
+	if err := encoder.Encode(sanitizeEntityWith(value, serializer.hostFor(ctx), serializer.mediaFor(ctx))); err != nil {
 		return err
 	}
 
@@ -95,6 +99,16 @@ func (serializer JSONSerializer) hostFor(ctx echo.Context) string {
 	}
 
 	return serializer.Host(ctx.Request())
+}
+
+// mediaFor returns the picture rewriter for the domain that the request is for, or nil
+func (serializer JSONSerializer) mediaFor(ctx echo.Context) MediaRewriter {
+
+	if serializer.Media == nil {
+		return nil
+	}
+
+	return serializer.Media(ctx.Request())
 }
 
 // isMastodonAPIPath returns TRUE for a request to the Mastodon API, by its route or, for a request

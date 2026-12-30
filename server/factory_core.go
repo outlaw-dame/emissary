@@ -20,6 +20,7 @@ import (
 	derpconsole "github.com/EmissarySocial/emissary/tools/derp-console"
 	derpmongo "github.com/EmissarySocial/emissary/tools/derp-mongo"
 	"github.com/EmissarySocial/emissary/tools/httpcache"
+	"github.com/EmissarySocial/emissary/tools/mediaproxy"
 	"github.com/EmissarySocial/emissary/tools/templates"
 	"github.com/benpate/data"
 	mongodb "github.com/benpate/data-mongo"
@@ -64,6 +65,7 @@ type factoryCore struct {
 	workingDirectory *mediaserver.WorkingDirectory // scratch space for media processing
 	digitalDome      *dome.Dome                    // guards the server against abusive traffic
 	carpool          *clients.Carpool              // merges concurrent identical ActivityPub loads
+	mediaProxy       *mediaproxy.Proxy             // fetches, redraws and caches other servers' pictures for every domain
 
 	// reloadLock serializes writers of `wiring` for their whole decide-then-publish sequence.
 	// No reader ever takes it, so it may be held across slow work (see README.md).
@@ -578,6 +580,19 @@ func (factory *factoryCore) ByPersonalizedHostname(hostname string) (*service.Fa
 	return parentFactory, username, nil
 }
 
+// ServesHostname returns TRUE if a hostname is one of this server's own: a Domain it hosts, or a
+// personalized subdomain of one.  The subdomain check only looks at the parent, the same as the
+// router does, so any "label.<hosted domain>" counts whether or not that user exists.
+func (factory *factoryCore) ServesHostname(hostname string) bool {
+
+	if _, err := factory.ByHostname(hostname); err == nil {
+		return true
+	}
+
+	_, _, err := factory.ByPersonalizedHostname(hostname)
+	return err == nil
+}
+
 // normalizeHostname removes inconsistencies in host names so that they
 // can be compared against the domain registry.
 func (factory *factoryCore) normalizeHostname(hostname string) string {
@@ -662,6 +677,11 @@ func (factory *factoryCore) EditorJS() *goeditorjs.HTMLEngine {
 // DigitalDome returns the shared Digital Dome instance, which guards the server against abusive traffic
 func (factory *factoryCore) DigitalDome() *dome.Dome {
 	return factory.digitalDome
+}
+
+// MediaProxy returns the process-wide proxy for other servers' pictures
+func (factory *factoryCore) MediaProxy() *mediaproxy.Proxy {
+	return factory.mediaProxy
 }
 
 // Carpool returns the process-wide Carpool that merges concurrent ActivityStream Loads
@@ -1210,6 +1230,10 @@ func (factory *factoryCore) init(storage config.Storage, embeddedFiles embed.FS)
 	// RULE: One Carpool for the whole process, never rebuilt on reload, or concurrent Loads split
 	// between the old and new Carpool and are fetched twice.
 	factory.carpool = clients.NewCarpool()
+
+	// RULE: One media proxy for the whole process too, so its cache, its in-flight downloads and its
+	// per-host limits are shared by every domain, and survive a reload.
+	factory.mediaProxy = mediaproxy.New()
 
 	// Install an inert placeholder queue, so that a task published before the first config
 	// reload has somewhere to go instead of a nil pointer.  refreshQueue replaces it with a

@@ -2,6 +2,7 @@ package build
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"mime/multipart"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/EmissarySocial/emissary/model"
+	"github.com/EmissarySocial/emissary/tools/svgraster"
 	"github.com/benpate/derp"
 	"github.com/benpate/rosetta/list"
 	"github.com/benpate/rosetta/mapof"
@@ -102,7 +104,7 @@ func (step StepUploadAttachments) Post(builder Builder, buffer io.Writer) Pipeli
 	}
 
 	// Sniff every file before storing any, so a file the step refuses halts with nothing written
-	uploads, err := openUploads(files, step.AcceptType)
+	uploads, err := openUploads(builder.request().Context(), files, step.AcceptType)
 
 	if err != nil {
 		return Halt().WithError(derp.Wrap(err, location, "Checking uploaded files"))
@@ -125,7 +127,7 @@ func (step StepUploadAttachments) Post(builder Builder, buffer io.Writer) Pipeli
 
 		// Create a new Attachment object
 		attachment := model.NewAttachment(objectType, objectID)
-		attachment.Original = upload.header.Filename
+		attachment.Original = upload.filename
 		attachment.ContentType = upload.contentType
 		attachment.Category = step.Category
 		attachment.Rank = nextRank + index
@@ -256,11 +258,12 @@ type upload struct {
 	source      multipart.File
 	reader      io.Reader
 	contentType string
+	filename    string // Name to record as the Attachment's original.  Differs from the posted name after an SVG is converted.
 }
 
 // openUploads opens and sniffs every posted file before any is stored, so a file the step refuses
 // halts the upload with nothing written to the media server. The caller closes what it returns.
-func openUploads(files []*multipart.FileHeader, acceptType string) ([]upload, error) {
+func openUploads(ctx context.Context, files []*multipart.FileHeader, acceptType string) ([]upload, error) {
 
 	const location = "build.openUploads"
 
@@ -288,7 +291,24 @@ func openUploads(files []*multipart.FileHeader, acceptType string) ([]upload, er
 			return nil, derp.Wrap(err, location, "Uploaded file is not an allowed type", header.Filename, acceptType)
 		}
 
-		result = append(result, upload{header: header, source: source, reader: reader, contentType: contentType})
+		filename := header.Filename
+
+		// RULE: An SVG is a document that can carry script, so it is never stored.  It is drawn
+		// as a PNG here, and everything after this point sees an ordinary image.
+		if contentType == svgraster.ContentType {
+
+			reader, filename, _, _, err = svgraster.ConvertUpload(ctx, reader, header.Filename)
+
+			if err != nil {
+				derp.Report(source.Close())
+				closeUploads(result)
+				return nil, derp.Wrap(err, location, "Converting uploaded SVG", header.Filename)
+			}
+
+			contentType = "image/png"
+		}
+
+		result = append(result, upload{header: header, source: source, reader: reader, contentType: contentType, filename: filename})
 	}
 
 	return result, nil

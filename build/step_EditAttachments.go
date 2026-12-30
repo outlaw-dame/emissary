@@ -316,7 +316,7 @@ func (step StepEditAttachments) storeFiles(builder Builder, objectType string, o
 	}
 
 	// Sniff every file before storing any, so a file the step refuses halts with nothing written
-	uploads, err := openUploads(files, step.AcceptType)
+	uploads, err := openUploads(builder.request().Context(), files, step.AcceptType)
 
 	if err != nil {
 		return derp.Wrap(err, location, "Checking uploaded files")
@@ -331,7 +331,7 @@ func (step StepEditAttachments) storeFiles(builder Builder, objectType string, o
 	for index, upload := range uploads {
 
 		attachment := model.NewAttachment(objectType, objectID)
-		attachment.Original = upload.header.Filename
+		attachment.Original = upload.filename
 		attachment.ContentType = upload.contentType
 		attachment.Category = step.Category
 		attachment.Rank = nextRank + index

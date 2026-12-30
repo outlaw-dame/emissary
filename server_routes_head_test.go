@@ -16,6 +16,7 @@ var headExempt = map[string]string{
 	"/@:userId/export/emissary-stream/:streamId/attachments/:attachmentId/original": "ServeOriginal copies the whole file",
 	"/.geocode/network":                         "calls a paid IP-geolocation provider",
 	"/.intents/discover":                        "fetches a remote actor the caller names",
+	"/.media-proxy/:token":                      "may fetch a picture from another server",
 	"/.unsplash/photos/:photo":                  "spends Unsplash API quota",
 	"/.unsplash/collections/:collection/random": "spends Unsplash API quota",
 	"/oauth/clients/:provider/callback":         "exchanges a one-time code, and AllowCSR handles GET alone",
