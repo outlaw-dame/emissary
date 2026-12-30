@@ -1097,3 +1097,224 @@ func TestFetchRemote_RefusesAnOddPort(t *testing.T) {
 	require.ErrorIs(t, err, ErrUnavailable)
 	require.Zero(t, hits.Load())
 }
+
+// ---- media pictures and animated GIFs ----
+
+// animatedTestGIF makes a GIF with the given number of 8x8 frames, each a different shade, and a delay of 3 + index.
+func animatedTestGIF(t *testing.T, frames int, side int) []byte {
+	t.Helper()
+
+	palette := color.Palette{color.Black, color.White, color.RGBA{R: 255, A: 255}}
+	animation := &gif.GIF{LoopCount: 2}
+
+	for index := range frames {
+		canvas := image.NewPaletted(image.Rect(0, 0, side, side), palette)
+		for pixel := range canvas.Pix {
+			canvas.Pix[pixel] = uint8(index % 3) // #nosec G115 -- the remainder is 0 to 2
+		}
+		animation.Image = append(animation.Image, canvas)
+		animation.Delay = append(animation.Delay, 3+index)
+	}
+
+	var buffer bytes.Buffer
+	require.NoError(t, gif.EncodeAll(&buffer, animation))
+	return buffer.Bytes()
+}
+
+// craftedGIF builds a GIF that claims a number of frames of a given size and has no picture data
+// in them.  It is a few hundred bytes, so it only shows how the scanner counts.
+func craftedGIF(frames int, width uint16, height uint16) []byte {
+
+	data := []byte("GIF89a")
+	data = append(data, 0x08, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00) // an 8x8 screen with no color table
+
+	for range frames {
+		data = append(data, 0x2C, 0, 0, 0, 0, byte(width), byte(width>>8), byte(height), byte(height>>8), 0x00)
+		data = append(data, 0x02, 0x00) // minimum code size and an empty run of data
+	}
+
+	return append(data, 0x3B)
+}
+
+func TestNormalize_MediaKeepsAnAnimatedGIFAnimated(t *testing.T) {
+
+	data := animatedTestGIF(t, 4, 8)
+
+	result, err := Normalize(context.Background(), data, Media)
+	require.NoError(t, err)
+	require.Equal(t, "image/gif", result.ContentType)
+
+	decoded, err := gif.DecodeAll(bytes.NewReader(result.Body))
+	require.NoError(t, err)
+	require.Len(t, decoded.Image, 4)
+	require.Equal(t, []int{3, 4, 5, 6}, decoded.Delay)
+	require.Equal(t, 2, decoded.LoopCount)
+}
+
+func TestNormalize_MediaDropsGIFComments(t *testing.T) {
+
+	data := animatedTestGIF(t, 2, 8)
+	comment := []byte{0x21, 0xFE, 0x0A}
+	comment = append(comment, []byte("GPS:51.5,-")...)
+	comment = append(comment, 0x00)
+
+	// Put the comment before the first picture, after the screen descriptor and color table
+	insert := bytes.IndexByte(data, 0x2C)
+	require.Positive(t, insert)
+	withComment := append(append(append([]byte{}, data[:insert]...), comment...), data[insert:]...)
+	require.Contains(t, string(withComment), "GPS:")
+
+	result, err := Normalize(context.Background(), withComment, Media)
+	require.NoError(t, err)
+	require.NotContains(t, string(result.Body), "GPS:")
+}
+
+func TestNormalize_OtherPurposesStillFlattenAnAnimatedGIF(t *testing.T) {
+
+	data := animatedTestGIF(t, 4, 8)
+
+	for _, purpose := range []Purpose{Avatar, Header, Preview} {
+		result, err := Normalize(context.Background(), data, purpose)
+		require.NoError(t, err, purpose)
+		require.NotEqual(t, "image/gif", result.ContentType, purpose)
+	}
+}
+
+func TestNormalize_MediaFlattensASingleFrameGIF(t *testing.T) {
+
+	result, err := Normalize(context.Background(), animatedTestGIF(t, 1, 8), Media)
+	require.NoError(t, err)
+	require.NotEqual(t, "image/gif", result.ContentType)
+}
+
+func TestNormalize_MediaFlattensAnAnimatedGIFWithTooManyFrames(t *testing.T) {
+
+	result, err := Normalize(context.Background(), animatedTestGIF(t, gifMaxFrames+1, 2), Media)
+	require.NoError(t, err)
+	require.NotEqual(t, "image/gif", result.ContentType, "over the frame limit, so only the first frame is kept")
+
+	result, err = Normalize(context.Background(), animatedTestGIF(t, gifMaxFrames, 2), Media)
+	require.NoError(t, err)
+	require.Equal(t, "image/gif", result.ContentType, "exactly at the limit still animates")
+}
+
+func TestNormalize_MediaFlattensAnAnimatedGIFThatIsTooBig(t *testing.T) {
+
+	// A canvas wider than the media side limit is scaled down as a still
+	result, err := Normalize(context.Background(), animatedTestGIF(t, 2, 2100), Media)
+	require.NoError(t, err)
+	require.NotEqual(t, "image/gif", result.ContentType)
+
+	config, _ := decodeConfig(t, result.Body)
+	require.Equal(t, 2048, config.Width)
+}
+
+func TestScanGIF_CountsFramesWithoutDecoding(t *testing.T) {
+
+	frames, ok := scanGIF(animatedTestGIF(t, 5, 8), gifMaxFrames, gifMaxArea)
+	require.True(t, ok)
+	require.Equal(t, 5, frames)
+
+	frames, ok = scanGIF(craftedGIF(3, 8, 8), gifMaxFrames, gifMaxArea)
+	require.True(t, ok)
+	require.Equal(t, 3, frames)
+}
+
+func TestScanGIF_RefusesTooManyFramesInFewBytes(t *testing.T) {
+
+	data := craftedGIF(5000, 1, 1)
+	require.Less(t, len(data), 100_000)
+
+	_, ok := scanGIF(data, gifMaxFrames, gifMaxArea)
+	require.False(t, ok)
+
+	// The same bytes through Normalize come back as a still or an error, never an animation
+	result, err := Normalize(context.Background(), data, Media)
+	if err == nil {
+		require.NotEqual(t, "image/gif", result.ContentType)
+	}
+}
+
+func TestScanGIF_RefusesTooMuchAreaInFewBytes(t *testing.T) {
+
+	// Three frames of 65535 x 65535 are a few dozen bytes
+	data := craftedGIF(3, 65535, 65535)
+	require.Less(t, len(data), 100)
+
+	_, ok := scanGIF(data, gifMaxFrames, gifMaxArea)
+	require.False(t, ok)
+
+	// Just under the limit is counted, just over is not
+	_, ok = scanGIF(craftedGIF(1, 8000, 8000), gifMaxFrames, gifMaxArea)
+	require.True(t, ok)
+	_, ok = scanGIF(craftedGIF(2, 8000, 4001), gifMaxFrames, gifMaxArea)
+	require.False(t, ok)
+}
+
+func TestScanGIF_RefusesMalformedFiles(t *testing.T) {
+
+	good := animatedTestGIF(t, 3, 8)
+
+	table := map[string][]byte{
+		"empty":             nil,
+		"not a gif":         []byte("PNG\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"),
+		"header only":       good[:13],
+		"cut mid picture":   good[:len(good)/2],
+		"no trailer":        good[:len(good)-1],
+		"unknown block":     append(append([]byte{}, good[:13]...), 0x99, 0x3B),
+		"no pictures":       append(append([]byte{}, good[:13]...), 0x3B),
+		"sub-block too far": append(append([]byte{}, good[:13]...), 0x21, 0xFE, 0xFF, 0x01),
+	}
+
+	for name, data := range table {
+		_, ok := scanGIF(data, gifMaxFrames, gifMaxArea)
+		require.False(t, ok, name)
+	}
+}
+
+func FuzzScanGIF(f *testing.F) {
+	f.Add(craftedGIF(2, 8, 8))
+	f.Add([]byte("GIF89a"))
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		frames, ok := scanGIF(data, gifMaxFrames, gifMaxArea)
+		if ok {
+			require.Positive(t, frames)
+			require.LessOrEqual(t, frames, gifMaxFrames)
+		}
+	})
+}
+
+func TestNormalize_MediaRedrawsPicturesAtItsOwnBound(t *testing.T) {
+
+	// Media keeps pictures up to 2048 on a side, where a preview stops at 1280
+	data := testPNG(t, 3000, 1000, 255)
+
+	result, err := Normalize(context.Background(), data, Media)
+	require.NoError(t, err)
+	config, _ := decodeConfig(t, result.Body)
+	require.Equal(t, 2048, config.Width)
+
+	preview, err := Normalize(context.Background(), data, Preview)
+	require.NoError(t, err)
+	config, _ = decodeConfig(t, preview.Body)
+	require.Equal(t, 1280, config.Width)
+
+	var buffer bytes.Buffer
+	require.NoError(t, jpeg.Encode(&buffer, image.NewRGBA(image.Rect(0, 0, 2500, 100)), nil))
+	redrawn, err := Normalize(context.Background(), buffer.Bytes(), Media)
+	require.NoError(t, err)
+	require.Equal(t, "image/jpeg", redrawn.ContentType)
+	config, _ = decodeConfig(t, redrawn.Body)
+	require.Equal(t, 2048, config.Width)
+}
+
+func TestNormalize_MediaStopsWhenTheContextIsDone(t *testing.T) {
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	result, err := Normalize(ctx, animatedTestGIF(t, 3, 8), Media)
+	require.Error(t, err)
+	require.Nil(t, result)
+}
