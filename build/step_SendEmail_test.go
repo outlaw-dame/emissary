@@ -9,6 +9,7 @@ import (
 
 	"github.com/EmissarySocial/emissary/model"
 	"github.com/EmissarySocial/emissary/service"
+	mockdb "github.com/benpate/data-mock"
 	"github.com/benpate/derp"
 	"github.com/stretchr/testify/require"
 )
@@ -116,8 +117,8 @@ func TestStepSendEmail_BuiltInRequiresUserBuilder(t *testing.T) {
 // TestStepSendEmail_TemplateEmailUsesGenericPath proves that a name outside the built-in list
 // routes to the Template-defined path, and NOT to the built-in one.
 //
-// The two paths differ in more than plumbing: the built-in path reports-and-continues, while
-// the Template path halts.  Misrouting a name would silently swap a form's failure mode.
+// The two paths differ in more than plumbing: the built-in path mints a credential for the User first.
+// Misrouting a name would send an email with no reset code in it, or refuse to send at all.
 func TestStepSendEmail_TemplateEmailUsesGenericPath(t *testing.T) {
 
 	step := StepSendEmail{Email: "contact-form"}
@@ -126,4 +127,50 @@ func TestStepSendEmail_TemplateEmailUsesGenericPath(t *testing.T) {
 	require.NotNil(t, result.Error)
 	require.NotContains(t, derp.Message(result.Error), "Invalid Builder",
 		"a Template-defined email must not route through the built-in path")
+}
+
+// stubUserEmailFactory adds a User service to stubEmailFactory
+type stubUserEmailFactory struct {
+	stubEmailFactory
+	userService *service.User
+}
+
+// User returns the stubbed user service. Implements the Factory interface.
+func (factory stubUserEmailFactory) User() *service.User {
+	return factory.userService
+}
+
+// TestStepSendEmail_BuiltInHaltsOnFailure proves that the administrator's "Reset Password" button
+// reports an email that could not be sent.
+//
+// It used to log the failure and answer 200, so an administrator on a server with no mail settings
+// was told nothing, and the new member never received a way to choose a password.
+func TestStepSendEmail_BuiltInHaltsOnFailure(t *testing.T) {
+
+	session, err := mockdb.New().Session(t.Context())
+	require.NoError(t, err)
+
+	for _, emailID := range []string{"welcome", "password-reset"} {
+
+		// A zero-value User service cannot send, which is all that this step needs to see
+		userService := service.NewUser()
+		user := model.NewUser()
+
+		builder := User{
+			_user: &user,
+			CommonWithTemplate: CommonWithTemplate{
+				Common: Common{
+					_factory: stubUserEmailFactory{userService: &userService},
+					_session: session,
+					_request: httptest.NewRequest(http.MethodPost, "/admin/users/"+user.UserID.Hex()+"/send-welcome", nil),
+				},
+			},
+		}
+
+		result := applyBehavior(StepSendEmail{Email: emailID}.Post(builder, io.Discard))
+
+		require.True(t, result.Halt, "%s must halt when it cannot be sent", emailID)
+		require.NotNil(t, result.Error, "%s", emailID)
+		require.Contains(t, derp.Message(result.Error), "Error sending email", "%s", emailID)
+	}
 }
