@@ -52,8 +52,8 @@ func (service *Domain) GetJSONLD(session data.Session) (mapof.Any, error) {
 		vocab.PropertyID:                actorID,
 		vocab.PropertyPreferredUsername: "application",
 		vocab.PropertyName:              service.Hostname(),
-		vocab.PropertyIcon:              readOnlyDomain.IconURL(),
-		vocab.PropertyImage:             readOnlyDomain.IconURL(),
+		vocab.PropertyIcon:              actorImage(readOnlyDomain.IconURL()),
+		vocab.PropertyImage:             actorImage(readOnlyDomain.IconURL()),
 		vocab.PropertyFollowing:         actorID + "/following",
 		vocab.PropertyFollowers:         actorID + "/followers",
 		vocab.PropertyLiked:             actorID + "/liked",
@@ -70,6 +70,18 @@ func (service *Domain) GetJSONLD(session data.Session) (mapof.Any, error) {
 	}
 
 	return result, nil
+}
+
+// actorImage returns a picture as the Image object that an actor's "icon" and "image" should be.
+//
+// TRAP: a bare URL is valid ActivityStreams, but not every server reads one.  buzzrelay parses "icon"
+// as an object only, so an actor with a bare URL is "Invalid actor" to it, and it answers 400 to every
+// Follow that actor sends.
+func actorImage(url string) mapof.Any {
+	return mapof.Any{
+		vocab.PropertyType: vocab.ObjectTypeImage,
+		vocab.PropertyURL:  url,
+	}
 }
 
 // ActorID returns the URL for this domain/actor

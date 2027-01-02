@@ -681,5 +681,17 @@ func (r *relay) fetch(actorID string, keyID string) (map[string]any, error) {
 	}
 
 	result := map[string]any{}
-	return result, json.NewDecoder(response.Body).Decode(&result)
+
+	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+		return nil, err
+	}
+
+	// buzzrelay parses "icon" into a struct, so an actor whose icon is a bare URL is invalid to it
+	if icon, exists := result["icon"]; exists && icon != nil {
+		if _, ok := icon.(map[string]any); !ok {
+			return nil, fmt.Errorf("actor %s has an icon that is not an object", actorID)
+		}
+	}
+
+	return result, nil
 }
