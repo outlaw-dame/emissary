@@ -74,11 +74,11 @@ func (step StepSendEmail) postBuiltIn(builder Builder) PipelineBehavior {
 		duration = model.PasswordResetDurationWelcome
 	}
 
-	// Report-and-continue: these run from admin/self flows where the reset code is still issued,
-	// so a bounced email is logged rather than failing the surrounding action.  This is the
-	// opposite of postTemplateEmail, where nothing else records that the message existed.
+	// RULE: a send failure halts the pipeline, as it does in postTemplateEmail.  The only callers are the
+	// administrator's "send" buttons, where the email IS the action: reporting and continuing answered 200, so
+	// an administrator on a server with no mail settings believed that a person had been sent a way to sign in.
 	if err := builder.factory().User().SendPasswordResetEmail(builder.session(), userBuilder._user, duration); err != nil {
-		derp.Report(derp.Wrap(err, location, "Sending email", step.Email, userBuilder._user.Username))
+		return Halt().WithError(derp.Wrap(err, location, "Error sending email", step.Email, userBuilder._user.Username))
 	}
 
 	// Banana
